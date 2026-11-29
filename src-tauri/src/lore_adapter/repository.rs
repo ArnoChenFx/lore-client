@@ -894,6 +894,94 @@ pub(super) fn enrich_workspace_status_content_classification(
     }
 }
 
+/// 完整 Status 把已暂存的整目录删除折叠为目录节点。
+///
+/// 以这些目录为根的只读 Status 会逐个报告其下被删除的文件，暂存区因此能按文件展示 Diff 和 Unstage。
+/// 读取失败时保留目录事件。
+fn expand_staged_directory_deletes(
+    repository_path: &str,
+    validated_repository_path: PathBuf,
+    result: LoreOperationResult,
+) -> LoreOperationResult {
+    if result.status != 0 {
+        return result;
+    }
+    let directories = result
+        .events
+        .iter()
+        .filter(|event| is_staged_status_event(event, "directory", "delete"))
+        .filter_map(|event| event.pointer("/data/path").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if directories.is_empty() {
+        return result;
+    }
+    let Ok(paths) = directories
+        .iter()
+        .map(lore_revision::util::path::RelativePath::new_from_initial_path)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return result;
+    };
+    let Ok(globals) = global_args(repository_path) else {
+        return result;
+    };
+    match run_operation("repository.status.deleted_directories", move |callback| {
+        run_read_only_repository_status(validated_repository_path, globals, Some(paths), callback)
+    }) {
+        Ok(expanded) if expanded.status == 0 => {
+            merge_staged_directory_deletes(result, &directories, expanded.events)
+        }
+        _ => result,
+    }
+}
+
+/// 用目录下已暂存的删除文件替换对应目录事件；没有取回文件的目录事件保持原样。
+pub(super) fn merge_staged_directory_deletes(
+    mut result: LoreOperationResult,
+    directories: &[String],
+    expanded_events: Vec<Value>,
+) -> LoreOperationResult {
+    let mut files_by_directory = BTreeMap::<&str, Vec<Value>>::new();
+    for event in expanded_events {
+        if !is_staged_status_event(&event, "file", "delete") {
+            continue;
+        }
+        let Some(path) = event.pointer("/data/path").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(directory) = directories.iter().find(|directory| {
+            path.strip_prefix(directory.as_str())
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        }) else {
+            continue;
+        };
+        files_by_directory
+            .entry(directory.as_str())
+            .or_default()
+            .push(event);
+    }
+
+    result.events = std::mem::take(&mut result.events)
+        .into_iter()
+        .flat_map(|event| {
+            let files = is_staged_status_event(&event, "directory", "delete")
+                .then(|| event.pointer("/data/path").and_then(Value::as_str))
+                .flatten()
+                .and_then(|path| files_by_directory.remove(path));
+            files.unwrap_or_else(|| vec![event])
+        })
+        .collect();
+    result
+}
+
+fn is_staged_status_event(event: &Value, node_type: &str, action: &str) -> bool {
+    event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusFile")
+        && event.pointer("/data/type").and_then(Value::as_str) == Some(node_type)
+        && event.pointer("/data/action").and_then(Value::as_str) == Some(action)
+        && event.pointer("/data/flagStaged").and_then(Value::as_bool) == Some(true)
+}
+
 /// 找出 Lore 仍报告为未暂存 Add、但工作区文件系统已经明确返回不存在的路径。
 ///
 /// 只接受通过仓库相对路径校验且 `symlink_metadata` 返回 NotFound 的证据。权限失败、
@@ -1149,6 +1237,7 @@ pub(super) fn rewrite_unstaged_structural_status_events(
 fn run_read_only_repository_status(
     repository_path: PathBuf,
     globals: LoreGlobalArgs,
+    paths: Option<Vec<lore_revision::util::path::RelativePath>>,
     callback: LoreEventCallback,
 ) -> i32 {
     let execution = Arc::new(lore_revision::interface::ExecutionContext::new_client(
@@ -1176,7 +1265,7 @@ fn run_read_only_repository_status(
 
             let result = lore_revision::repository::status::status_boxed(
                 repository,
-                None,
+                paths,
                 lore_revision::repository::status::StatusOptions {
                     staged: true,
                     /*
@@ -1220,6 +1309,7 @@ pub async fn lore_repository_status(
                 format!("Failed to normalize repository path for read-only status: {error}"),
             )
         })?;
+        let directory_status_path = validated_repository_path.clone();
         let result = run_operation("repository.status", move |callback| {
             /*
              * Lore 顶层 `repository::status(scan=1)` 会主动取得写令牌，并把扫描得到的
@@ -1232,8 +1322,10 @@ pub async fn lore_repository_status(
              * 远端元数据，应新增不包含 `changes` 的独立 DTO，不能用残缺 Status
              * 冒充完整快照。
              */
-            run_read_only_repository_status(validated_repository_path, globals, callback)
+            run_read_only_repository_status(validated_repository_path, globals, None, callback)
         })?;
+        let result =
+            expand_staged_directory_deletes(&repository_path, directory_status_path, result);
         let mut result = normalize_unstaged_structural_status(&repository_path, result);
         enrich_workspace_status_content_classification(&repository_path, &mut result.events);
         Ok(result)

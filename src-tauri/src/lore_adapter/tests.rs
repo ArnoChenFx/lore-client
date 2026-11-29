@@ -607,6 +607,47 @@ fn structural_status_preserves_real_staged_changes() {
 }
 
 #[test]
+fn staged_directory_delete_is_replaced_by_its_deleted_files() {
+    let status_event = |path: &str, node_type: &str, action: &str, staged: bool| {
+        serde_json::json!({
+            "tagName": "repositoryStatusFile",
+            "data": { "path": path, "type": node_type, "action": action, "flagStaged": staged }
+        })
+    };
+    let result = LoreOperationResult {
+        request_id: test_operation_context().request_id,
+        workspace_key: None,
+        operation: "repository.status",
+        status: 0,
+        duration_ms: 0,
+        events: vec![
+            status_event("Source/A.cpp", "file", "modify", true),
+            status_event("Source/Command", "directory", "delete", true),
+            status_event("Source/Empty", "directory", "delete", true),
+        ],
+    };
+    let directories = vec!["Source/Command".to_owned(), "Source/Empty".to_owned()];
+    let expanded_events = vec![
+        status_event("Source/Command/Relay.cpp", "file", "delete", true),
+        status_event("Source/Command/Relay.h", "file", "delete", true),
+        status_event("Source/CommandList.cpp", "file", "delete", true),
+        status_event("Source/Command/Unstaged.cpp", "file", "delete", false),
+    ];
+
+    let merged = merge_staged_directory_deletes(result, &directories, expanded_events);
+
+    assert_eq!(
+        merged.events,
+        vec![
+            status_event("Source/A.cpp", "file", "modify", true),
+            status_event("Source/Command/Relay.cpp", "file", "delete", true),
+            status_event("Source/Command/Relay.h", "file", "delete", true),
+            status_event("Source/Empty", "directory", "delete", true),
+        ]
+    );
+}
+
+#[test]
 fn structural_status_does_not_merge_across_stage_partitions() {
     let baseline_files = vec![RevisionTreeFile {
         path: "source.txt".to_owned(),

@@ -654,6 +654,42 @@ describe('Lore event adapter', () => {
     ])
   })
 
+  it('keeps a staged whole-directory deletion as a row and skips directories with changes below', () => {
+    const changes = parseChanges([
+      {
+        tagName: 'repositoryStatusFile',
+        data: { path: 'Source/Private/Command', size: 0, action: 'delete', type: 'directory', flagStaged: true }
+      },
+      {
+        tagName: 'repositoryStatusFile',
+        data: { path: 'Source/Old', size: 0, action: 'delete', type: 'directory', flagStaged: false }
+      },
+      {
+        tagName: 'repositoryStatusFile',
+        data: { path: 'Source/Old/Relay.cpp', size: 12, action: 'delete', type: 'file', flagStaged: false }
+      },
+      {
+        tagName: 'repositoryStatusFile',
+        data: { path: 'Source/Public', size: 0, action: 'modify', type: 'directory', flagStaged: true }
+      }
+    ])
+
+    expect(changes).toEqual([
+      expect.objectContaining({
+        id: 'Source/Private/Command',
+        path: 'Source/Private',
+        name: 'Command',
+        status: 'deleted',
+        staged: true
+      }),
+      expect.objectContaining({
+        id: 'Source/Old/Relay.cpp',
+        status: 'deleted',
+        staged: false
+      })
+    ])
+  })
+
   it('projects native history facts without reinterpreting the protocol', () => {
     const repository = parseRepository(repositoryPath, [
       {
