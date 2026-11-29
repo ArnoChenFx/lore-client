@@ -443,10 +443,28 @@ export function parseRevisionBisect(events: LoreEvent[]): LoreRevisionBisectResu
   }
 }
 
+/**
+ * 目录事件只在整目录删除且其下没有同一分区的变更时成行。
+ *
+ * Stage 整目录删除后 Lore 只报告目录本身，丢弃它会让待提交的删除在暂存区不可见。
+ */
 export function parseChanges(events: LoreEvent[]): ChangeFile[] {
-  return events
+  const statusEvents = events.filter((event) => event.tagName === 'repositoryStatusFile')
+  const directoriesWithChanges = new Set<string>()
+  for (const event of statusEvents) {
+    const path = readString(event.data.path)
+    const staged = readBoolean(event.data.flagStaged)
+    for (let index = path.indexOf('/'); index >= 0; index = path.indexOf('/', index + 1)) {
+      directoriesWithChanges.add(`${staged}:${path.slice(0, index)}`)
+    }
+  }
+
+  return statusEvents
     .filter(
-      (event) => event.tagName === 'repositoryStatusFile' && readString(event.data.type).toLowerCase() !== 'directory'
+      (event) =>
+        readString(event.data.type).toLowerCase() !== 'directory' ||
+        (readString(event.data.action).toLowerCase() === 'delete' &&
+          !directoriesWithChanges.has(`${readBoolean(event.data.flagStaged)}:${readString(event.data.path)}`))
     )
     .map((event, index): ChangeFile => {
       const fullPath = readString(event.data.path, `unknown-${index}`)
