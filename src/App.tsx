@@ -197,21 +197,11 @@ function App() {
     setAboutOpen,
     showUpdate
   } = useAppOverlayState()
-  const {
-    activeView,
-    setActiveView,
-    inspectorTab,
-    setInspectorTab,
-    revisionRevealRequest,
-    revealRevision,
-    handleSearchResult
-  } = useAppWorkspaceNavigation({
-    preferredInspectorTab: preferences.inspectorTab,
-    preferencesReady,
-    onInspectorTabPreferenceChange: (inspectorTab) => updatePreferences({ inspectorTab }),
-    onRevisionSelect: setSelectedRevisionId,
-    onBranchSelect: setSelectedBranchId
-  })
+  const { activeView, setActiveView, revisionRevealRequest, revealRevision, handleSearchResult } =
+    useAppWorkspaceNavigation({
+      onRevisionSelect: setSelectedRevisionId,
+      onBranchSelect: setSelectedBranchId
+    })
   const { toast, runtimeInfo, notify, closeToast } = useAppFeedback({
     updateState,
     preferencesError,
@@ -364,10 +354,7 @@ function App() {
   }, [activeSnapshot, selectedRevision])
   const {
     visibleInspectorFiles,
-    visibleRevisionFiles,
-    revisionTreeReady,
     inspectorRevision,
-    revisionChangesRevisionId,
     revisionChangesLoading,
     revisionChangesError,
     revisionDiffSource,
@@ -375,15 +362,12 @@ function App() {
     revisionDiffLoading,
     revisionDiffError,
     revisionDiffNotice,
-    revisionFilesLoading,
-    revisionFilesError,
     selectRevisionPrimaryChange,
     selectRevisionDiffSource
   } = useRevisionInspectorData({
     applicationMode,
     repositoryPath: activeRepository.path,
     selectedRevision,
-    inspectorTab,
     diffPreferences: preferences.diff,
     binaryDiffVisible: preferences.binaryDiffVisible,
     revisionChangesDiffVisible: preferences.revisionChangesDiffVisible,
@@ -1145,25 +1129,15 @@ function App() {
                   <Inspector
                     revision={inspectorRevision}
                     files={visibleInspectorFiles}
-                    treeFiles={visibleRevisionFiles}
-                    treeReady={revisionTreeReady}
-                    treeLoading={revisionFilesLoading}
-                    treeError={revisionFilesError}
                     diffs={revisionDiffs}
                     changeListLoading={revisionChangesLoading}
                     changeListError={revisionChangesError}
-                    changeListReady={
-                      applicationMode === 'browser-demo' || revisionChangesRevisionId === inspectorRevision?.id
-                    }
                     revisionDiffSource={revisionDiffSource}
                     onRevisionDiffSourceChange={selectRevisionDiffSource}
                     diffLoading={revisionDiffLoading}
                     diffError={revisionDiffError}
                     diffNotice={revisionDiffNotice}
-                    demoMode={applicationMode === 'browser-demo'}
                     repositoryPath={activeRepository.path}
-                    activeTab={inspectorTab}
-                    onTabChange={setInspectorTab}
                     onLoadBinaryPreview={applicationMode === 'tauri' ? loadActiveRepositoryBinaryPreview : undefined}
                     onLoadRevisionText={applicationMode === 'tauri' ? loadActiveRepositoryRevisionText : undefined}
                     onPrimaryChangeFile={selectRevisionPrimaryChange}
@@ -1175,7 +1149,6 @@ function App() {
                     }
                     externalDiffTools={availableExternalDiffTools}
                     onExternalDiff={(file, tool) => void openRevisionChangeExternally(file, tool)}
-                    onOpenOperations={() => setOperationsOpen(true)}
                   />
                 )}
               </>

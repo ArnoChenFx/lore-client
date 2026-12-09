@@ -50,8 +50,7 @@ describe('application workspace navigation', () => {
         value: change
       })
     ).toEqual({
-      view: 'changes',
-      inspectorTab: 'changes'
+      view: 'changes'
     })
   })
 

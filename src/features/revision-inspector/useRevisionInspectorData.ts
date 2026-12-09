@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { loadRevisionChanges, loadRevisionDiff, loadRevisionFiles } from '../../services/lore'
+import { loadRevisionChanges, loadRevisionDiff } from '../../services/lore'
 import {
   changeFilePath,
   createDiffReadPreferences,
@@ -9,15 +9,7 @@ import {
   readErrorMessage,
   shouldLoadRepositoryTextDiff
 } from '../../shared/lib'
-import type {
-  ApplicationMode,
-  ChangeFile,
-  ClientPreferences,
-  InspectorTab,
-  Revision,
-  RevisionFile,
-  WorkingTreeDiff
-} from '../../types'
+import type { ApplicationMode, ChangeFile, ClientPreferences, Revision, WorkingTreeDiff } from '../../types'
 import { loadRevisionDiffBaseline } from './revisionDiffBaseline'
 
 interface RevisionInspectorProjectionInput {
@@ -26,14 +18,10 @@ interface RevisionInspectorProjectionInput {
   demoRevisionFiles: ChangeFile[]
   revisionChanges: ChangeFile[]
   revisionChangesRevisionId: string
-  revisionFiles: RevisionFile[]
-  revisionFilesRevisionId: string
 }
 
 export interface RevisionInspectorProjection {
   visibleInspectorFiles: ChangeFile[]
-  visibleRevisionFiles: RevisionFile[]
-  revisionTreeReady: boolean
   inspectorRevision: Revision | null
 }
 
@@ -41,16 +29,14 @@ export interface RevisionInspectorProjection {
  * 把异步加载结果投影到当前 Revision。
  *
  * 请求期间旧 Revision 的列表仍可能保留在 React 状态中；投影层必须用
- * `revisionChangesRevisionId` / `revisionFilesRevisionId` 阻止旧内容串入新选区。
+ * `revisionChangesRevisionId` 阻止旧内容串入新选区。
  */
 export function projectRevisionInspector({
   applicationMode,
   selectedRevision,
   demoRevisionFiles,
   revisionChanges,
-  revisionChangesRevisionId,
-  revisionFiles,
-  revisionFilesRevisionId
+  revisionChangesRevisionId
 }: RevisionInspectorProjectionInput): RevisionInspectorProjection {
   const visibleInspectorFiles =
     applicationMode === 'browser-demo'
@@ -58,26 +44,10 @@ export function projectRevisionInspector({
       : revisionChangesRevisionId === selectedRevision?.id
         ? revisionChanges
         : []
-  const visibleRevisionFiles =
-    applicationMode === 'browser-demo'
-      ? demoRevisionFiles.map((file): RevisionFile => ({
-          id: `revision-tree-${file.id}`,
-          path: file.path,
-          name: file.name,
-          size: file.size ?? '—',
-          contentClassification: file.contentClassification
-        }))
-      : revisionFilesRevisionId === selectedRevision?.id
-        ? revisionFiles
-        : []
-  const revisionTreeReady =
-    applicationMode === 'browser-demo' || Boolean(selectedRevision && revisionFilesRevisionId === selectedRevision.id)
 
   if (!selectedRevision) {
     return {
       visibleInspectorFiles,
-      visibleRevisionFiles,
-      revisionTreeReady,
       inspectorRevision: null
     }
   }
@@ -100,8 +70,6 @@ export function projectRevisionInspector({
 
   return {
     visibleInspectorFiles,
-    visibleRevisionFiles,
-    revisionTreeReady,
     inspectorRevision
   }
 }
@@ -110,25 +78,10 @@ interface UseRevisionInspectorDataOptions {
   applicationMode: ApplicationMode
   repositoryPath: string
   selectedRevision: Revision | null
-  inspectorTab: InspectorTab
   diffPreferences: ClientPreferences['diff']
   binaryDiffVisible: boolean
   revisionChangesDiffVisible: boolean
   demoRevisionFiles: ChangeFile[]
-}
-
-/**
- * 声明每个 Inspector 标签唯一允许保留的大型资源。
- *
- * 概览只消费 Revision 摘要，不应继续持有完整变更清单或完整不可变文件树；变更与
- * 文件树也互不复用这些数组。显式策略既避免隐藏内容长期占用内存，也让测试能够锁定
- * 生命周期边界，而不是只验证旧数据没有被渲染出来。
- */
-export function revisionInspectorRetention(inspectorTab: InspectorTab) {
-  return {
-    changes: inspectorTab === 'changes',
-    files: inspectorTab === 'tree'
-  }
 }
 
 interface RevisionDiffRequestContext {
@@ -169,14 +122,13 @@ export function isRevisionDiffRequestCurrent({
 /**
  * 管理 Revision Inspector 的惰性数据与请求竞态。
  *
- * 变更清单、单文件 Diff 和完整文件树是三个独立读取面；各自使用请求序号，保证
- * 快速切换 Revision、标签或父节点时，较慢的旧响应不能覆盖当前上下文。
+ * 变更清单与单文件 Diff 是两个独立读取面；各自使用请求序号，保证快速切换
+ * Revision 或父节点时，较慢的旧响应不能覆盖当前上下文。
  */
 export function useRevisionInspectorData({
   applicationMode,
   repositoryPath,
   selectedRevision,
-  inspectorTab,
   diffPreferences,
   binaryDiffVisible,
   revisionChangesDiffVisible,
@@ -192,10 +144,6 @@ export function useRevisionInspectorData({
   const [revisionDiffs, setRevisionDiffs] = useState<WorkingTreeDiff[]>([])
   const [revisionDiffLoading, setRevisionDiffLoading] = useState(false)
   const [revisionDiffError, setRevisionDiffError] = useState<string | null>(null)
-  const [revisionFiles, setRevisionFiles] = useState<RevisionFile[]>([])
-  const [revisionFilesRevisionId, setRevisionFilesRevisionId] = useState('')
-  const [revisionFilesLoading, setRevisionFilesLoading] = useState(false)
-  const [revisionFilesError, setRevisionFilesError] = useState<string | null>(null)
   const { contextLines, ignoreWhitespaceEol, ignoreWhitespaceInline } = diffPreferences
   const diffReadPreferences = useMemo(
     () => createDiffReadPreferences(contextLines, ignoreWhitespaceEol, ignoreWhitespaceInline),
@@ -204,19 +152,16 @@ export function useRevisionInspectorData({
   )
   const revisionChangesRequestCounter = useRef(0)
   const revisionDiffRequestCounter = useRef(0)
-  const revisionFilesRequestCounter = useRef(0)
   const revisionChangesQueue = useRef(new LatestTaskQueue())
   const revisionDiffQueue = useRef(new LatestTaskQueue())
-  const revisionFilesQueue = useRef(new LatestTaskQueue())
 
   useEffect(() => {
-    const queues = [revisionChangesQueue.current, revisionDiffQueue.current, revisionFilesQueue.current]
+    const queues = [revisionChangesQueue.current, revisionDiffQueue.current]
     queues.forEach((queue) => queue.activate())
     return () => {
       // 先让所有仍在完成中的旧响应失效，再释放尚未开始的读取闭包。
       revisionChangesRequestCounter.current += 1
       revisionDiffRequestCounter.current += 1
-      revisionFilesRequestCounter.current += 1
       queues.forEach((queue) => queue.dispose())
     }
   }, [])
@@ -247,15 +192,6 @@ export function useRevisionInspectorData({
         setRevisionChangesRepositoryPath(repositoryPath)
         setRevisionChangesRevisionId(selectedRevision.id)
         setRevisionDiffSource(selectedRevision.parentIds[0] ?? null)
-        setRevisionChangesLoading(false)
-        return
-      }
-      if (!revisionInspectorRetention(inspectorTab).changes) {
-        setRevisionChanges([])
-        setRevisionChangesRepositoryPath('')
-        setRevisionChangesRevisionId('')
-        setRevisionDiffSource(null)
-        setRevisionPrimaryChangePath('')
         setRevisionChangesLoading(false)
         return
       }
@@ -293,7 +229,7 @@ export function useRevisionInspectorData({
           }
         })
     })()
-  }, [applicationMode, inspectorTab, repositoryPath, selectedRevision])
+  }, [applicationMode, repositoryPath, selectedRevision])
 
   useEffect(() => {
     revisionDiffRequestCounter.current += 1
@@ -324,7 +260,7 @@ export function useRevisionInspectorData({
           binaryDiffVisible
         )
       })
-      if (!selectedRevision || inspectorTab !== 'changes' || !revisionChangesDiffVisible || !requestContextCurrent) {
+      if (!selectedRevision || !revisionChangesDiffVisible || !requestContextCurrent) {
         setRevisionDiffs([])
         setRevisionDiffLoading(false)
         return
@@ -373,7 +309,6 @@ export function useRevisionInspectorData({
     binaryDiffVisible,
     demoRevisionFiles,
     diffReadPreferences,
-    inspectorTab,
     repositoryPath,
     revisionChangesDiffVisible,
     revisionChanges,
@@ -421,53 +356,6 @@ export function useRevisionInspectorData({
     [applicationMode, repositoryPath, selectedRevision]
   )
 
-  useEffect(() => {
-    revisionFilesRequestCounter.current += 1
-    const requestId = revisionFilesRequestCounter.current
-    const revisionId = selectedRevision?.id
-    revisionFilesQueue.current.cancelPending()
-
-    // 状态写入位于 effect 内联的 async 函数体中，执行时机与同步路径一致。
-    void (async () => {
-      setRevisionFilesError(null)
-
-      if (!revisionId || applicationMode === 'browser-demo') {
-        setRevisionFiles([])
-        setRevisionFilesRevisionId('')
-        setRevisionFilesLoading(false)
-        return
-      }
-      if (!revisionInspectorRetention(inspectorTab).files) {
-        setRevisionFiles([])
-        setRevisionFilesRevisionId('')
-        setRevisionFilesLoading(false)
-        return
-      }
-
-      setRevisionFiles([])
-      setRevisionFilesRevisionId('')
-      setRevisionFilesLoading(true)
-      await revisionFilesQueue.current
-        .run(() => loadRevisionFiles(repositoryPath, revisionId))
-        .then((files) => {
-          if (requestId === revisionFilesRequestCounter.current) {
-            setRevisionFiles(files)
-            setRevisionFilesRevisionId(revisionId)
-          }
-        })
-        .catch((error) => {
-          if (requestId === revisionFilesRequestCounter.current) {
-            setRevisionFilesError(readErrorMessage(error))
-          }
-        })
-        .finally(() => {
-          if (requestId === revisionFilesRequestCounter.current) {
-            setRevisionFilesLoading(false)
-          }
-        })
-    })()
-  }, [applicationMode, inspectorTab, repositoryPath, selectedRevision?.id])
-
   const projection = useMemo(
     () =>
       projectRevisionInspector({
@@ -475,19 +363,9 @@ export function useRevisionInspectorData({
         selectedRevision,
         demoRevisionFiles,
         revisionChanges,
-        revisionChangesRevisionId,
-        revisionFiles,
-        revisionFilesRevisionId
+        revisionChangesRevisionId
       }),
-    [
-      applicationMode,
-      demoRevisionFiles,
-      revisionChanges,
-      revisionChangesRevisionId,
-      revisionFiles,
-      revisionFilesRevisionId,
-      selectedRevision
-    ]
+    [applicationMode, demoRevisionFiles, revisionChanges, revisionChangesRevisionId, selectedRevision]
   )
 
   return {
@@ -501,8 +379,6 @@ export function useRevisionInspectorData({
     revisionDiffError,
     // 当前固定 Lore 没有额外 Diff notice；保留稳定字段供 Inspector 接口继续消费。
     revisionDiffNotice: null as string | null,
-    revisionFilesLoading,
-    revisionFilesError,
     selectRevisionPrimaryChange,
     selectRevisionDiffSource
   }
