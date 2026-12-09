@@ -1,14 +1,4 @@
-import {
-  ChevronRight,
-  Copy,
-  ExternalLink,
-  FileClock,
-  FileDiff,
-  FolderSearch,
-  ListTree,
-  RotateCcw,
-  Undo2
-} from 'lucide-react'
+import { ChevronRight, Copy, ExternalLink, FileClock, FileDiff, FolderSearch, RotateCcw, Undo2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -44,7 +34,6 @@ interface RevisionFileContextMenuProps {
   onClose: () => void
   onOpenChange: (file: ChangeFile) => void
   onExternalDiff: (file: ChangeFile, tool: ExternalDiffToolPreference) => void
-  onShowInTree: (files: RepositoryFileReference[], primaryFile: RepositoryFileReference) => void
   onRevealFile: (file: RepositoryFileReference) => void
   onHistory: (file: RepositoryFileReference) => void
   onResetFile: (files: RepositoryFileReference[], targetRevision: string, targetLabel: string) => void
@@ -63,17 +52,15 @@ export function getRevisionFileMenuLabels() {
 
 /** 把菜单能力集中为纯函数，防止完整树未变更文件再次被整个菜单拒之门外。 */
 export function revisionFileMenuCapabilities({
-  source,
   hasPrimaryChange,
   fileCount
 }: {
-  source: RevisionFileMenuRequest['source']
+  source?: RevisionFileMenuRequest['source']
   hasPrimaryChange: boolean
   fileCount: number
 }) {
   return {
     canOpenChange: hasPrimaryChange,
-    canShowInTree: source === 'changes',
     canOpenHistory: fileCount > 0,
     canReset: fileCount > 0
   }
@@ -131,7 +118,6 @@ export function RevisionFileContextMenu({
   onClose,
   onOpenChange,
   onExternalDiff,
-  onShowInTree,
   onRevealFile,
   onHistory,
   onResetFile,
@@ -375,17 +361,6 @@ export function RevisionFileContextMenu({
             <ChevronRight size={14} />
           </button>
         )}
-        <button
-          type="button"
-          role="menuitem"
-          disabled={!capabilities.canShowInTree}
-          title={capabilities.canShowInTree ? undefined : t('currentFileAlreadyCompleteFile_57b9')}
-          onMouseEnter={() => setSubmenuKind(null)}
-          onClick={() => closeThen(() => onShowInTree(request.files, primaryFile))}
-        >
-          <ListTree size={15} />
-          <span>{multiple ? t('status.showInFileTreeCount', { count: fileCount }) : t('showInFileTree')}</span>
-        </button>
         <button
           type="button"
           role="menuitem"

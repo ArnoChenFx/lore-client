@@ -1,20 +1,15 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useState } from 'react'
 
-import { useAdjustFromProps } from '../hooks/useAdjustFromProps'
-import type { InspectorTab, NavigationView, RevisionRevealRequest } from '../types'
+import type { NavigationView, RevisionRevealRequest } from '../types'
 import type { SearchResult } from './components/SearchDialog'
 
 interface UseAppWorkspaceNavigationOptions {
-  preferredInspectorTab: InspectorTab
-  preferencesReady: boolean
-  onInspectorTabPreferenceChange: (tab: InspectorTab) => void
   onRevisionSelect: (revisionId: string) => void
   onBranchSelect: (branchId: string) => void
 }
 
 export interface SearchNavigationTarget {
   view: NavigationView
-  inspectorTab?: InspectorTab
   revisionId?: string
   branchId?: string
 }
@@ -38,38 +33,17 @@ export function resolveSearchNavigation(result: SearchResult): SearchNavigationT
   if (result.kind === 'branch') {
     return { view: 'branches', branchId: result.value.id }
   }
-  return { view: 'changes', inspectorTab: 'changes' }
+  return { view: 'changes' }
 }
 
 /**
- * 管理一级工作区与 Inspector 标签的联合导航。
+ * 管理一级工作区与搜索结果的联合导航。
  *
- * 搜索结果可能同时改变一级视图和 Inspector 标签，因此两者由同一控制器原子协调；
  * 仓库对象的精确选中态仍留在 Repository Session，不在这里复制。
  */
-export function useAppWorkspaceNavigation({
-  preferredInspectorTab,
-  preferencesReady,
-  onInspectorTabPreferenceChange,
-  onRevisionSelect,
-  onBranchSelect
-}: UseAppWorkspaceNavigationOptions) {
+export function useAppWorkspaceNavigation({ onRevisionSelect, onBranchSelect }: UseAppWorkspaceNavigationOptions) {
   const [activeView, setActiveView] = useState<NavigationView>('history')
-  const [inspectorTab, setInspectorTabState] = useState<InspectorTab>(preferredInspectorTab)
   const [revisionRevealRequest, setRevisionRevealRequest] = useState<RevisionRevealRequest | null>(null)
-
-  const setInspectorTab = useCallback(
-    (tab: InspectorTab) => {
-      setInspectorTabState(tab)
-      onInspectorTabPreferenceChange(tab)
-    },
-    [onInspectorTabPreferenceChange]
-  )
-
-  // 偏好就绪后把持久化 Inspector 标签灌入本地状态；值相同时不会重复调整，用户手动切换不受影响。
-  useAdjustFromProps(`${preferencesReady}:${preferredInspectorTab}`, () => {
-    setInspectorTabState(preferredInspectorTab)
-  })
 
   const revealRevision = useCallback(
     (revisionId: string) => {
@@ -90,16 +64,13 @@ export function useAppWorkspaceNavigation({
       if (target.revisionId) revealRevision(target.revisionId)
       else setActiveView(target.view)
       if (target.branchId) onBranchSelect(target.branchId)
-      if (target.inspectorTab) setInspectorTab(target.inspectorTab)
     },
-    [onBranchSelect, revealRevision, setInspectorTab]
+    [onBranchSelect, revealRevision]
   )
 
   return {
     activeView,
     setActiveView,
-    inspectorTab,
-    setInspectorTab,
     revisionRevealRequest,
     revealRevision,
     handleSearchResult
