@@ -1,5 +1,5 @@
 export type NavigationView = 'history' | 'changes' | 'branches' | 'tags'
-export type InspectorTab = 'overview' | 'changes' | 'tree'
+export type InspectorTab = 'changes' | 'tree'
 
 /**
  * 跨工作区入口发出的 Revision 定位请求。

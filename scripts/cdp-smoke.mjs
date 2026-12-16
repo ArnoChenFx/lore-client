@@ -965,7 +965,7 @@ async function runFullSuite(context) {
   await delay(40)
 
   results.resizers = await cdp.evaluate(`(() => {
-    const resizers = Array.from(document.querySelectorAll(".pane-resizer"));
+    const resizers = Array.from(document.querySelectorAll(".workspace > .pane-resizer"));
     const workspace = document.querySelector(".workspace");
     const before = workspace?.style.gridTemplateColumns ?? "";
     resizers[0]?.dispatchEvent(new KeyboardEvent("keydown", {
@@ -989,7 +989,7 @@ async function runFullSuite(context) {
    */
   const stressPaneBoundary = async (index, delta, label) => {
     const start = await cdp.evaluate(`(() => {
-      const bounds = document.querySelectorAll(".pane-resizer")[${index}]
+      const bounds = document.querySelectorAll(".workspace > .pane-resizer")[${index}]
         ?.getBoundingClientRect();
       return bounds
         ? {
@@ -1029,7 +1029,7 @@ async function runFullSuite(context) {
       await delay(12)
       samples.push(
         await cdp.evaluate(`(() => {
-          const divider = document.querySelectorAll(".pane-resizer")[${index}];
+          const divider = document.querySelectorAll(".workspace > .pane-resizer")[${index}];
           return {
             left: divider?.getBoundingClientRect().left ?? 0,
             value: Number(divider?.getAttribute("aria-valuenow") ?? 0)
@@ -1046,7 +1046,7 @@ async function runFullSuite(context) {
     })
     await delay(30)
     await cdp.evaluate(
-      `document.querySelectorAll(".pane-resizer")[${index}]
+      `document.querySelectorAll(".workspace > .pane-resizer")[${index}]
         ?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`
     )
     await delay(30)
@@ -1085,7 +1085,7 @@ async function runFullSuite(context) {
   })()`)
   await delay(50)
   const mismatchedBoundaryStart = await cdp.evaluate(`(() => {
-    const divider = document.querySelectorAll(".pane-resizer")[1]
+    const divider = document.querySelectorAll(".workspace > .pane-resizer")[1]
       ?.getBoundingClientRect();
     return divider ? {
       x: Math.round(divider.left + divider.width / 2),
@@ -1122,7 +1122,7 @@ async function runFullSuite(context) {
   })
   results.paneBoundaryContainerBasis = await cdp.evaluate(`(() => {
     const workspace = document.querySelector(".workspace");
-    const dividers = document.querySelectorAll(".pane-resizer");
+    const dividers = document.querySelectorAll(".workspace > .pane-resizer");
     const sidebarWidth = Number(dividers[0]?.getAttribute("aria-valuenow") ?? 0);
     const inspectorWidth = Number(dividers[1]?.getAttribute("aria-valuenow") ?? 0);
     const containerWidth = workspace?.clientWidth ?? 0;
@@ -1147,7 +1147,7 @@ async function runFullSuite(context) {
       workspace.style.removeProperty("width");
       workspace.style.removeProperty("justify-self");
     }
-    document.querySelectorAll(".pane-resizer")[1]
+    document.querySelectorAll(".workspace > .pane-resizer")[1]
       ?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   })()`)
   await delay(50)
@@ -1179,7 +1179,7 @@ async function runFullSuite(context) {
 
   // 在宽窗口中真实向左拖动 Inspector 分割线，捕获固定最大宽度提前截断的问题。
   const inspectorDragStart = await cdp.evaluate(`(() => {
-    const resizers = document.querySelectorAll(".pane-resizer");
+    const resizers = document.querySelectorAll(".workspace > .pane-resizer");
     const divider = resizers[1]?.getBoundingClientRect();
     const inspector = document.querySelector(".inspector")?.getBoundingClientRect();
     const center = resizers[0] && divider
@@ -1219,7 +1219,7 @@ async function runFullSuite(context) {
     })
     await delay(20)
     inspectorDragSamples.push(
-      await cdp.evaluate(`document.querySelectorAll(".pane-resizer")[1]?.getBoundingClientRect().left ?? 0`)
+      await cdp.evaluate(`document.querySelectorAll(".workspace > .pane-resizer")[1]?.getBoundingClientRect().left ?? 0`)
     )
   }
   assert(
@@ -1237,7 +1237,7 @@ async function runFullSuite(context) {
   })
   await delay(60)
   const inspectorDividerAfterRelease = await cdp.evaluate(
-    `document.querySelectorAll(".pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
+    `document.querySelectorAll(".workspace > .pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
   )
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseMoved',
@@ -1248,7 +1248,7 @@ async function runFullSuite(context) {
   })
   await delay(60)
   const inspectorDividerAfterIdleMove = await cdp.evaluate(
-    `document.querySelectorAll(".pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
+    `document.querySelectorAll(".workspace > .pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
   )
   results.inspectorResizerRelease = {
     dragSamples: inspectorDragSamples,
@@ -1262,7 +1262,7 @@ async function runFullSuite(context) {
     )}`
   )
   results.inspectorResizerRange = await cdp.evaluate(`(() => {
-    const resizers = document.querySelectorAll(".pane-resizer");
+    const resizers = document.querySelectorAll(".workspace > .pane-resizer");
     const divider = resizers[1]?.getBoundingClientRect();
     const inspector = document.querySelector(".inspector")?.getBoundingClientRect();
     return divider && inspector
@@ -1290,7 +1290,7 @@ async function runFullSuite(context) {
    * 即使释放事件缺席，下一次 buttons=0 的移动也必须结束拖动，不能继续追鼠标。
    */
   const lostReleaseStart = await cdp.evaluate(`(() => {
-    const bounds = document.querySelectorAll(".pane-resizer")[1]
+    const bounds = document.querySelectorAll(".workspace > .pane-resizer")[1]
       ?.getBoundingClientRect();
     return bounds
       ? {
@@ -1317,7 +1317,7 @@ async function runFullSuite(context) {
   })
   await delay(30)
   const lostReleaseSettledLeft = await cdp.evaluate(
-    `document.querySelectorAll(".pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
+    `document.querySelectorAll(".workspace > .pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
   )
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseMoved',
@@ -1328,7 +1328,7 @@ async function runFullSuite(context) {
   })
   await delay(30)
   const lostReleaseIdleLeft = await cdp.evaluate(
-    `document.querySelectorAll(".pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
+    `document.querySelectorAll(".workspace > .pane-resizer")[1]?.getBoundingClientRect().left ?? 0`
   )
   await cdp.send('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
@@ -1348,7 +1348,7 @@ async function runFullSuite(context) {
     )}`
   )
   await cdp.evaluate(
-    `document.querySelectorAll(".pane-resizer")[1]
+    `document.querySelectorAll(".workspace > .pane-resizer")[1]
       ?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`
   )
   await delay(40)
@@ -1411,8 +1411,8 @@ async function runFullSuite(context) {
     'Inspector tab preferences must no longer be written to browser localStorage'
   )
 
-  // Revision Diff 隐藏时只保留文件浏览器；开关仍位于页签栏，可立即恢复右侧面板。
-  await cdp.evaluate(`document.querySelector('.inspector-tabs button[aria-label="隐藏 Diff 视图"]')?.click()`)
+  // Revision Diff 隐藏时只保留文件浏览器；开关位于检查器标题栏，可立即恢复右侧面板。
+  await cdp.evaluate(`document.querySelector('.inspector__identity button[aria-label="隐藏 Diff 视图"]')?.click()`)
   await delay(40)
   results.revisionDiffVisibilityToggle = await cdp.evaluate(`(() => {
     const workspace = document.querySelector(".revision-changes-workspace");
@@ -1422,7 +1422,7 @@ async function runFullSuite(context) {
       resizerHidden: !document.querySelector(".revision-changes-workspace > .pane-resizer"),
       browserFillsWorkspace: Boolean(workspace && browser) &&
         Math.abs(workspace.getBoundingClientRect().width - browser.getBoundingClientRect().width) <= 1,
-      restoreLabel: document.querySelector('.inspector-tabs button[aria-label="显示 Diff 视图"]')
+      restoreLabel: document.querySelector('.inspector__identity button[aria-label="显示 Diff 视图"]')
         ?.getAttribute("aria-label") ?? ""
     };
   })()`)
@@ -1435,7 +1435,7 @@ async function runFullSuite(context) {
       results.revisionDiffVisibilityToggle
     )}`
   )
-  await cdp.evaluate(`document.querySelector('.inspector-tabs button[aria-label="显示 Diff 视图"]')?.click()`)
+  await cdp.evaluate(`document.querySelector('.inspector__identity button[aria-label="显示 Diff 视图"]')?.click()`)
   await delay(40)
   results.revisionDiffVisibilityToggle.restored = await cdp.evaluate(
     `Boolean(document.querySelector(".revision-diff-pane")) &&
@@ -1646,7 +1646,7 @@ async function runFullSuite(context) {
     `The Diff-options popover stayed open after an outside click: ${JSON.stringify(results.diffOptionsOutsideDismiss)}`
   )
 
-  // 切换 Revision 只能更新内容，不能把用户选择的 Inspector Tab 重置为概览。
+  // 切换 Revision 只能更新内容，不能把用户选择的 Inspector Tab 重置到其他页签。
   await cdp.evaluate(`document.querySelectorAll(".revision-row")[1]?.click()`)
   await delay(60)
   results.inspectorTabPersistence = await cdp.evaluate(`({
@@ -1924,7 +1924,7 @@ async function runFullSuite(context) {
   })()`)
   assert(
     results.revisionFileTreeLocate.treeVisible &&
-      results.revisionFileTreeLocate.inspectorTabs === 3 &&
+      results.revisionFileTreeLocate.inspectorTabs === 2 &&
       results.revisionFileTreeLocate.selectedRows === 3 &&
       results.revisionFileTreeLocate.primaryRows === 1 &&
       results.revisionFileTreeLocate.actualPrimaryName === results.revisionFileTreeLocate.expectedPrimaryName,

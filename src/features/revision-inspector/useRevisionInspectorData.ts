@@ -120,9 +120,7 @@ interface UseRevisionInspectorDataOptions {
 /**
  * 声明每个 Inspector 标签唯一允许保留的大型资源。
  *
- * 概览只消费 Revision 摘要，不应继续持有完整变更清单或完整不可变文件树；变更与
- * 文件树也互不复用这些数组。显式策略既避免隐藏内容长期占用内存，也让测试能够锁定
- * 生命周期边界，而不是只验证旧数据没有被渲染出来。
+ * 提交说明直接读取修订消息。变更清单和完整文件树分别按需加载，切换时释放隐藏页的数据。
  */
 export function revisionInspectorRetention(inspectorTab: InspectorTab) {
   return {

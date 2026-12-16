@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-import type { DiffPreferences } from '../types'
+import type { DiffPreferences, InspectorTab } from '../types'
 import { DEFAULT_CLIENT_PREFERENCES, getClientPreferences, updateClientPreferences } from './preferences'
 
 describe('client preferences stored on disk', () => {
@@ -16,6 +16,14 @@ describe('client preferences stored on disk', () => {
     })
   })
 
+  it('opens Changes for the retired Overview preference and preserves File Tree', () => {
+    updateClientPreferences({ inspectorTab: 'tree' })
+    expect(getClientPreferences().inspectorTab).toBe('tree')
+    // Preferences saved by older clients can still contain this value.
+    updateClientPreferences({ inspectorTab: 'overview' as InspectorTab })
+    expect(getClientPreferences().inspectorTab).toBe('changes')
+  })
+
   it('covers all interface state previously persisted in separate stores', () => {
     expect(DEFAULT_CLIENT_PREFERENCES).toMatchObject({
       theme: 'system',
@@ -26,7 +34,7 @@ describe('client preferences stored on disk', () => {
         sidebarWidth: 244,
         inspectorWidth: 520
       },
-      inspectorTab: 'overview',
+      inspectorTab: 'changes',
       localChangesView: 'tree',
       localChangesCommitMessageHeight: 48,
       localChangesStagedView: 'tree',

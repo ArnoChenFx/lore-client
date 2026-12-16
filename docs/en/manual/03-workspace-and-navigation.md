@@ -66,7 +66,9 @@ Filtering never rewrites history or infers topology from Branch names.
 
 ## Inspector
 
-- **Overview**: Revision ID, identity, time, parents, and summary.
+The header shows the Revision number, ID, author and time. The Markdown message
+stays visible above both tabs. Select text to copy it.
+
 - **Changes**: real Diff against a selected parent; Merge Revisions can change baseline.
 - **File Tree**: complete immutable tree for the Revision.
 

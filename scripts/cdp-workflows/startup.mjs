@@ -2,6 +2,9 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
   results.initial = await cdp.evaluate(`({
     revisionRows: document.querySelectorAll(".revision-row").length,
     hasInspector: Boolean(document.querySelector(".inspector")),
+    hasDescription: Boolean(document.querySelector(".inspector__description")?.textContent.trim()),
+    changesShown: Boolean(document.querySelector(".revision-changes-workspace")),
+    inspectorTabCount: document.querySelectorAll(".inspector-tabs button").length,
     historyFooterRemoved: !document.querySelector(".history-footer"),
     historyGridRows:
       getComputedStyle(document.querySelector(".history-panel")).gridTemplateRows,
@@ -9,6 +12,10 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
   })`)
   assert(results.initial.revisionRows >= 10, 'Revision history was not fully rendered')
   assert(results.initial.hasInspector, 'The revision inspector was not rendered')
+  assert(
+    results.initial.hasDescription && results.initial.changesShown && results.initial.inspectorTabCount === 2,
+    'Expected the revision message above Changes and a separate File Tree tab'
+  )
   assert(
     results.initial.historyFooterRemoved && results.initial.historyGridRows.trim().split(/\s+/).length === 3,
     `The removed revision footer still occupies a history grid row: ${JSON.stringify(results.initial)}`

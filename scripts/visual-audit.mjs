@@ -711,7 +711,7 @@ async function collectUnexpectedDarkSurfaces(cdp, checkpoint) {
         fill: getComputedStyle(element).fill
       }));
 
-    const opaquePanelSections = [".revision-summary"]
+    const opaquePanelSections = [".inspector__description-markdown"]
       .map((selector) => document.querySelector(selector))
       .filter((element) => {
         if (!element || element.getBoundingClientRect().width === 0) return false;
@@ -1206,7 +1206,7 @@ async function auditLightThemeComponents(cdp) {
 
   // 宽窗口中把 Inspector 分割线显著向左拖动，验证动态上限下两侧内容仍可用。
   const inspectorSeparator = await cdp.evaluate(`(() => {
-    const bounds = document.querySelectorAll(".pane-resizer")[1]
+    const bounds = document.querySelectorAll(".workspace > .pane-resizer")[1]
       ?.getBoundingClientRect();
     return bounds ? {
       x: Math.round(bounds.left + bounds.width / 2),
@@ -1241,7 +1241,7 @@ async function auditLightThemeComponents(cdp) {
   await delay(60)
   checkpoints.push(await captureCheckpoint(cdp, 'inspector-expanded'))
   await cdp.evaluate(
-    `document.querySelectorAll(".pane-resizer")[1]
+    `document.querySelectorAll(".workspace > .pane-resizer")[1]
       ?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`
   )
   await delay(45)
@@ -1372,7 +1372,7 @@ async function auditLightThemeComponents(cdp) {
   )
   await assertInteractiveIconButton(
     cdp,
-    '.inspector-tabs__diff-toggle',
+    '.inspector__identity .diff-visibility-toggle',
     'Revision Diff visibility toggle',
     '.revision-change-browser__modes button.is-active'
   )

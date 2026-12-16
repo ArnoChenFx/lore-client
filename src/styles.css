@@ -1856,8 +1856,17 @@ button.sidebar__repo-mark:focus-visible {
 
 .inspector {
   display: grid;
-  grid-template-rows: 42px 35px minmax(0, 1fr);
+  grid-template-rows: 42px auto 32px minmax(0, 1fr);
   background: var(--bg-workspace);
+}
+
+.inspector--empty {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.inspector__identity > div {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .inspector__identity {
@@ -1919,9 +1928,184 @@ button.sidebar__repo-mark:focus-visible {
   font-size: 11px;
 }
 
+.inspector__description {
+  max-height: clamp(84px, 28vh, 240px);
+  overflow-y: auto;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-raised);
+  /*
+   * 应用外壳默认禁止文本选区；Revision 提交说明属于只读信息，
+   * 恢复原生选择便于直接框选复制。
+   */
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.inspector__description-markdown {
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.inspector__description-markdown > :first-child {
+  margin-top: 0;
+}
+
+.inspector__description-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.inspector__description-markdown p,
+.inspector__description-markdown ul,
+.inspector__description-markdown ol,
+.inspector__description-markdown blockquote,
+.inspector__description-markdown pre,
+.inspector__description-markdown table {
+  margin: 6px 0;
+}
+
+.inspector__description-markdown p {
+  white-space: pre-line;
+}
+
+.inspector__description-markdown h1,
+.inspector__description-markdown h2,
+.inspector__description-markdown h3,
+.inspector__description-markdown h4,
+.inspector__description-markdown h5,
+.inspector__description-markdown h6 {
+  margin: 6px 0 3px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1.35;
+}
+
+.inspector__description-markdown h1 {
+  font-size: 13px;
+}
+
+.inspector__description-markdown h2 {
+  font-size: 12.5px;
+}
+
+.inspector__description-markdown strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.inspector__description-markdown ul,
+.inspector__description-markdown ol {
+  padding-left: 18px;
+}
+
+.inspector__description-markdown li + li {
+  margin-top: 3px;
+}
+
+.inspector__description-markdown li > p {
+  margin: 1px 0;
+}
+
+.inspector__description-markdown a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.inspector__description-markdown a:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.inspector__description-markdown a:focus-visible {
+  outline: 1px solid var(--accent-solid);
+  outline-offset: 2px;
+}
+
+.inspector__description-markdown code {
+  padding: 0 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: var(--bg-control);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.inspector__description-markdown pre {
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-control);
+}
+
+.inspector__description-markdown pre code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  white-space: pre;
+}
+
+.inspector__description-markdown blockquote {
+  padding-left: 8px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--muted);
+}
+
+.inspector__description-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.inspector__description-markdown th,
+.inspector__description-markdown td {
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+
+.inspector__description-markdown th {
+  background: var(--bg-control);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.inspector__description-markdown hr {
+  height: 1px;
+  margin: 6px 0;
+  border: 0;
+  background: var(--line);
+}
+
+.inspector__description-markdown input[type='checkbox'] {
+  width: 13px;
+  height: 13px;
+  margin: 0 5px 0 0;
+  padding: 0;
+  vertical-align: -2px;
+}
+
+.inspector__description-fallback {
+  margin: 0;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.inspector__description-image-alt {
+  color: var(--faint);
+  font-style: italic;
+}
+
 .inspector-tabs {
   display: grid;
-  grid-template-columns: auto auto auto 1fr auto;
+  grid-template-columns: auto auto 1fr;
   align-items: stretch;
   padding-left: 7px;
   border-bottom: 1px solid var(--line);
@@ -1963,120 +2147,9 @@ button.sidebar__repo-mark:focus-visible {
   font-size: 10px;
 }
 
-.inspector-tabs__diff-toggle {
-  align-self: center;
-  margin: 0 6px 0 2px;
-}
-
-.inspector-tabs > button.diff-visibility-toggle.is-active::after {
-  content: none;
-}
-
 .inspector__body {
   min-height: 0;
   overflow: auto;
-}
-
-.overview-tab {
-  min-height: 100%;
-  padding: 14px;
-  background: var(--bg-workspace);
-  /*
-   * 应用外壳默认禁止文本选区；Revision 标题、描述与元数据是只读信息，
-   * 用户需要框选复制，因此在概览页恢复原生文本选择。
-   */
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-.revision-summary {
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--line);
-}
-
-.revision-summary__lead {
-  max-width: 680px;
-}
-
-.summary-kicker {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-bottom: 7px;
-  color: var(--accent);
-  font-family: var(--mono);
-  font-size: 10px;
-  letter-spacing: 0.12em;
-}
-
-.revision-summary h2 {
-  margin: 0;
-  color: var(--text);
-  font-size: clamp(14px, 1.2vw, 18px);
-  font-weight: 570;
-  letter-spacing: -0.015em;
-}
-
-.revision-summary p {
-  max-width: 660px;
-  margin: 8px 0 0;
-  color: var(--text-soft);
-  font-size: 12px;
-  line-height: 1.65;
-}
-
-.metadata-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px;
-  margin-top: 13px;
-}
-
-.metadata-grid article {
-  display: grid;
-  min-width: 0;
-  grid-template-columns: 19px minmax(0, 1fr);
-  gap: 3px 5px;
-  padding: 9px;
-  border: 1px solid var(--line-soft);
-  border-radius: 3px;
-  background: var(--bg-raised);
-}
-
-.metadata-grid article > svg {
-  grid-row: 1 / 3;
-  align-self: center;
-  color: var(--faint);
-}
-
-.metadata-grid article span {
-  color: var(--faint);
-  font-size: 10px;
-}
-
-.metadata-grid article strong {
-  overflow: hidden;
-  color: var(--text-soft);
-  font-size: 11px;
-  font-weight: 520;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.metadata-grid__identity {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.metadata-grid__identity small {
-  overflow: hidden;
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* ==========================================================================
@@ -13987,7 +14060,6 @@ html[data-theme='light'] .tag-row,
 html[data-theme='light'] .tag-source,
 html[data-theme='light'] .tag-details-grid article,
 html[data-theme='light'] .tag-details-message,
-html[data-theme='light'] .metadata-grid article,
 html[data-theme='light'] .changed-files,
 html[data-theme='light'] .diff-viewer,
 html[data-theme='light'] .real-data-notice,
@@ -14003,7 +14075,7 @@ html[data-theme='light'] .sidebar__filter,
 html[data-theme='light'] .inline-search,
 html[data-theme='light'] .inspector,
 html[data-theme='light'] .inspector__identity,
-html[data-theme='light'] .overview-tab,
+html[data-theme='light'] .inspector__description,
 html[data-theme='light'] .changed-files,
 html[data-theme='light'] .diff-viewer,
 html[data-theme='light'] .working-diff__viewport,
@@ -14017,11 +14089,6 @@ html[data-theme='light'] .tag-row.is-selected {
   color: var(--text);
 }
 
-html[data-theme='light'] .revision-summary h2 {
-  color: var(--text);
-}
-
-html[data-theme='light'] .revision-summary p,
 html[data-theme='light'] .sidebar__instance strong,
 html[data-theme='light'] .sidebar__instance span {
   color: var(--muted);

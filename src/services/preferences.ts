@@ -41,7 +41,7 @@ export const DEFAULT_CLIENT_PREFERENCES: ClientPreferences = {
     sidebarWidth: 244,
     inspectorWidth: 520
   },
-  inspectorTab: 'overview',
+  inspectorTab: 'changes',
   localChangesView: 'tree',
   localChangesStagedView: 'tree',
   localChangesStageSplit: 0.58,
@@ -247,6 +247,8 @@ function normalizePreferences(value: Partial<ClientPreferences> | null | undefin
   return {
     ...DEFAULT_CLIENT_PREFERENCES,
     ...value,
+    // 旧版 overview 已并入 changes，仍保留明确选择的完整文件树。
+    inspectorTab: value?.inspectorTab === 'tree' ? 'tree' : 'changes',
     version: DEFAULT_CLIENT_PREFERENCES.version,
     workspaceLayout: {
       ...DEFAULT_CLIENT_PREFERENCES.workspaceLayout,
@@ -377,7 +379,7 @@ function readLegacyPreferences(): Partial<ClientPreferences> {
 
   const inspectorTab = localStorage.getItem(LEGACY_KEYS.inspectorTab)
   if (inspectorTab === 'overview' || inspectorTab === 'changes' || inspectorTab === 'tree') {
-    result.inspectorTab = inspectorTab
+    result.inspectorTab = inspectorTab === 'tree' ? 'tree' : 'changes'
   }
   const localView = localStorage.getItem(LEGACY_KEYS.localChangesView)
   if (localView === 'flat' || localView === 'tree') {

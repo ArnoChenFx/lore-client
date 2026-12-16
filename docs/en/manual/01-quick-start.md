@@ -54,7 +54,7 @@ _Revision History keeps navigation, the Revision graph, and the Inspector visibl
 - **Left sidebar**: Local Changes, Revision History, Branch Overview, Tags, the Branch
   tree, and repository tools.
 - **Center workspace**: the selected primary view.
-- **Right Inspector**: Overview, Changes, and the complete file tree for a Revision.
+- **Right Inspector**: The Revision message, Changes, and the complete File Tree.
 
 The sidebar, center, Inspector, and the two Local Changes areas are resizable. Splitters
 support dragging, keyboard adjustment, and double-click reset. Sizes are remembered.

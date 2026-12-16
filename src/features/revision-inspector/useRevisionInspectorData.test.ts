@@ -77,7 +77,6 @@ describe('revision inspector projection', () => {
   })
 
   it('releases large resources when their inspector tab is inactive', () => {
-    expect(revisionInspectorRetention('overview')).toEqual({ changes: false, files: false })
     expect(revisionInspectorRetention('changes')).toEqual({ changes: true, files: false })
     expect(revisionInspectorRetention('tree')).toEqual({ changes: false, files: true })
   })

@@ -23,8 +23,12 @@ Display options control columns and lane mode.
 
 ## Inspector
 
-Overview shows identity, time, parents, and source. Author presentation follows one
-stable rule set:
+The Inspector opens Changes by default, including for users who previously selected
+Overview. The Markdown message above the file list and Diff supports lists and code.
+Images display their alternative text. Use File Tree to find files that did not change
+in this Revision.
+
+The author display depends on the recorded identity.
 
 - `Name <email>` shows the name and a separate email; the email supplies Gravatar.
 - An email-only identity shows the complete email once as the author while still using

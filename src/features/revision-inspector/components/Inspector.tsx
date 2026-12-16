@@ -5,7 +5,6 @@ import {
   ChevronsDown,
   ChevronsUp,
   CircleDot,
-  Clock3,
   Copy,
   File,
   FileJson2,
@@ -13,11 +12,8 @@ import {
   Files,
   Folder,
   GitCommitHorizontal,
-  GitMerge,
-  Layers3,
   PanelRightClose,
-  PanelRightOpen,
-  UserRound
+  PanelRightOpen
 } from 'lucide-react'
 import {
   useCallback,
@@ -29,6 +25,8 @@ import {
   type MouseEvent as ReactMouseEvent
 } from 'react'
 import { useTranslation } from 'react-i18next'
+import Markdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 import { useClientPreferences } from '../../../hooks/useClientPreferences'
 import { t } from '../../../i18n'
@@ -219,15 +217,11 @@ export function collectRevisionDirectoryPaths(root: RevisionTreeDirectory): stri
 export function InspectorTabs({
   activeTab,
   filesChanged,
-  diffVisible,
-  onTabChange,
-  onToggleDiff
+  onTabChange
 }: {
   activeTab: InspectorTab
   filesChanged?: number
-  diffVisible: boolean
   onTabChange: (tab: InspectorTab) => void
-  onToggleDiff: () => void
 }) {
   /*
    * 标签文案必须用 useTranslation 的响应式 t：模块级 t 不订阅语言变化，
@@ -236,7 +230,6 @@ export function InspectorTabs({
    */
   const { t } = useTranslation()
   const tabs: Array<{ id: InspectorTab; label: string; count?: number }> = [
-    { id: 'overview', label: t('overview') },
     { id: 'changes', label: t('changes'), count: filesChanged },
     { id: 'tree', label: t('fileTree') }
   ]
@@ -247,6 +240,7 @@ export function InspectorTabs({
         <button
           key={tab.id}
           type="button"
+          aria-current={activeTab === tab.id ? 'page' : undefined}
           className={activeTab === tab.id ? 'is-active' : ''}
           onClick={() => onTabChange(tab.id)}
         >
@@ -254,59 +248,44 @@ export function InspectorTabs({
           {tab.count !== undefined && <small>{tab.count}</small>}
         </button>
       ))}
-      <span />
-      {activeTab === 'changes' && (
-        <IconButton
-          className="diff-visibility-toggle inspector-tabs__diff-toggle"
-          icon={diffVisible ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />}
-          label={t(diffVisible ? 'hideDiffView' : 'showDiffView')}
-          aria-pressed={diffVisible}
-          onClick={onToggleDiff}
-        />
-      )}
     </nav>
   )
 }
 
-export function OverviewTab({ revision }: { revision: Revision }) {
+/**
+ * Revision 提交说明来自仓库历史，按 Markdown 渲染但保持与更新说明一致的安全边界：
+ * 禁用原始 HTML，链接在独立新窗口打开，图片仅展示替代文本避免触发外部请求。
+ */
+const revisionDescriptionMarkdownComponents: Components = {
+  a({ children, href, title }) {
+    return (
+      <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    )
+  },
+  img({ alt }) {
+    return alt ? <span className="inspector__description-image-alt">{alt}</span> : null
+  }
+}
+
+export function RevisionDescription({ revision }: { revision: Revision }) {
   const { t } = useTranslation()
   const presentation = revisionPresentation(revision, t)
-  return (
-    <div className="overview-tab">
-      <section className="revision-summary">
-        <div className="revision-summary__lead">
-          <span className="summary-kicker">
-            {revision.parentCount > 1 ? <GitMerge size={13} /> : <GitCommitHorizontal size={13} />}
-            {t('revision')}
-          </span>
-          <h2>{presentation.title}</h2>
-          <p>{presentation.description}</p>
-        </div>
-      </section>
+  const message = revision.title.trim()
 
-      <section className="metadata-grid">
-        <article>
-          <UserRound size={14} />
-          <span>{t('author')}</span>
-          <div className="metadata-grid__identity">
-            <strong title={presentation.author}>{presentation.author}</strong>
-            {shouldDisplayRevisionAuthorEmail(presentation.author, revision.authorEmail) && (
-              <small title={revision.authorEmail}>{revision.authorEmail}</small>
-            )}
-          </div>
-        </article>
-        <article>
-          <Clock3 size={14} />
-          <span>{t('created')}</span>
-          <strong>{presentation.timestamp}</strong>
-        </article>
-        <article>
-          <GitMerge size={14} />
-          <span>{t('parentRevision')}</span>
-          <strong>{t('status.countOnly', { count: revision.parentCount })}</strong>
-        </article>
-      </section>
-    </div>
+  return (
+    <section className="inspector__description" aria-label={t('revision')}>
+      {message ? (
+        <div className="inspector__description-markdown">
+          <Markdown remarkPlugins={[remarkGfm]} components={revisionDescriptionMarkdownComponents} skipHtml>
+            {message}
+          </Markdown>
+        </div>
+      ) : (
+        <p className="inspector__description-fallback">{presentation.description}</p>
+      )}
+    </section>
   )
 }
 
@@ -765,7 +744,7 @@ export function Inspector({
 
   if (!revision) {
     return (
-      <aside className="inspector" aria-label={t('revisionInspector')}>
+      <aside className="inspector inspector--empty" aria-label={t('revisionInspector')}>
         <div className="empty-state">
           <GitCommitHorizontal size={24} />
           <strong>{t('thisRepositoryHasNoRevisions')}</strong>
@@ -802,27 +781,32 @@ export function Inspector({
               )}
             </span>
             <span className="inspector__revision-meta">
+              <span>#{revision.revisionNumber}</span>
               <code>{revision.shortId}</code>
               <time dateTime={presentation.dateTime}>{presentation.timestamp}</time>
             </span>
           </div>
           <IconButton icon={<Copy size={14} />} label={t('copyFullRevisionId')} onClick={() => void copyRevisionId()} />
+          {activeTab === 'changes' && (
+            <IconButton
+              className="diff-visibility-toggle"
+              icon={
+                preferences.revisionChangesDiffVisible ? <PanelRightClose size={14} /> : <PanelRightOpen size={14} />
+              }
+              label={t(preferences.revisionChangesDiffVisible ? 'hideDiffView' : 'showDiffView')}
+              aria-pressed={preferences.revisionChangesDiffVisible}
+              onClick={() => updatePreferences({ revisionChangesDiffVisible: !preferences.revisionChangesDiffVisible })}
+            />
+          )}
         </header>
-
+        <RevisionDescription key={revision.id} revision={revision} />
         <InspectorTabs
           activeTab={activeTab}
           filesChanged={changeListReady ? revision.filesChanged : undefined}
-          diffVisible={preferences.revisionChangesDiffVisible}
           onTabChange={onTabChange}
-          onToggleDiff={() =>
-            updatePreferences({
-              revisionChangesDiffVisible: !preferences.revisionChangesDiffVisible
-            })
-          }
         />
 
         <div className="inspector__body">
-          {activeTab === 'overview' && <OverviewTab revision={revision} />}
           {activeTab === 'changes' && (
             <RevisionChangesWorkspace
               repositoryPath={repositoryPath}

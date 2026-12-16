@@ -237,7 +237,7 @@ impl Default for ClientPreferences {
             automatically_check_for_updates: true,
             default_identity: String::new(),
             workspace_layout: WorkspaceLayoutPreference::default(),
-            inspector_tab: "overview".to_owned(),
+            inspector_tab: "changes".to_owned(),
             local_changes_view: "tree".to_owned(),
             local_changes_staged_view: "tree".to_owned(),
             local_changes_stage_split: 0.58,
@@ -465,6 +465,7 @@ fn is_rgb_hex_color(value: &str) -> bool {
 fn validate_preferences(preferences: &ClientPreferences) -> Result<(), LoreCommandError> {
     let valid_theme = matches!(preferences.theme.as_str(), "system" | "dark" | "light");
     let valid_language = matches!(preferences.language.as_str(), "zh-CN" | "en-US");
+    // 允许读取旧版 overview，前端在加载偏好时将它迁移到 changes。
     let valid_inspector = matches!(
         preferences.inspector_tab.as_str(),
         "overview" | "changes" | "tree"
