@@ -1981,6 +1981,12 @@ button.sidebar__repo-mark:focus-visible {
   min-height: 100%;
   padding: 14px;
   background: var(--bg-workspace);
+  /*
+   * 应用外壳默认禁止文本选区；Revision 标题、描述与元数据是只读信息，
+   * 用户需要框选复制，因此在概览页恢复原生文本选择。
+   */
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .revision-summary {
