@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 import i18n from '../i18n'
 import type {
+  LinkPinConflict,
   LoreOperationResult,
   LoreRevisionHistoryEntry,
   LoreRevisionHistoryResult,
@@ -23,6 +24,7 @@ let repositoryStatusEvents: Array<{ tagName: string; data: Record<string, unknow
 let branchListEvents: Array<{ tagName: string; data: Record<string, unknown> }> = []
 // mock 的冲突会话响应只覆盖断言需要的字段，保留"任意响应"的 mock 语义。
 interface MockConflictSessionResponse {
+  linkConflicts?: LinkPinConflict[]
   kind: string
   currentRevision: string
   stagedRevision: string
@@ -51,6 +53,8 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
 
 const {
   cloneRepository,
+  createBranchFromSource,
+  runScopeRequest,
   hydrateRemoteRepositoryDetails,
   initializeRepository,
   isAuthenticationRequiredError,
@@ -533,6 +537,31 @@ describe('repository snapshot branch loading', () => {
     ])
   })
 
+  it('uses server scope IDs for lifecycle changes and forwards an explicit creation scope', async () => {
+    const request = { action: 'archive', id: 'scope-id' } as const
+    invokeMock.mockResolvedValueOnce({
+      operation: 'scope.archive',
+      status: 0,
+      events: [{ tagName: 'scopeArchive', data: { id: 'scope-id', name: '', archived: true } }]
+    })
+    expect(await runScopeRequest('/repo', request)).toEqual({ id: 'scope-id', name: '', archived: true })
+    expect(invokeMock).toHaveBeenCalledWith('lore_scope', ipcArgs({ repositoryPath: '/repo', request }))
+    invokeMock.mockResolvedValueOnce({ operation: 'branch.create-from', status: 0, events: [] })
+    await createBranchFromSource('/repo', 'lighting', 'main', 'rev-a', 'work', 'rev-b', ' art ')
+    expect(invokeMock).toHaveBeenCalledWith(
+      'lore_branch_create_from',
+      ipcArgs({
+        repositoryPath: '/repo',
+        branch: 'lighting',
+        sourceBranch: 'main',
+        sourceRevision: 'rev-a',
+        previousBranch: 'work',
+        previousRevision: 'rev-b',
+        scope: 'art'
+      })
+    )
+  })
+
   it('requests complete status and archived local branches without a scan mode', async () => {
     await loadRepositorySnapshot('E:\\Worlds\\RealLore')
 
@@ -546,7 +575,8 @@ describe('repository snapshot branch loading', () => {
       'lore_branch_list',
       ipcArgs({
         repositoryPath: 'E:\\Worlds\\RealLore',
-        includeArchived: true
+        includeArchived: true,
+        includeRemote: false
       })
     )
   })
@@ -1321,6 +1351,7 @@ describe('repository snapshot branch loading', () => {
         layerRepository: 'world-lighting',
         layerMetadataKey: 'build-id',
         useSharedStore: true,
+        storeLimits: null,
         sharedStorePath: 'D:\\LoreStore ',
         dependencyRootFiles: ['Content/World.umap'],
         dependencyTags: ['runtime'],
@@ -1516,6 +1547,31 @@ describe('repository snapshot branch loading', () => {
         targetPath: 'next/file.txt'
       })
     )
+  })
+
+  it('loads remote branches only with online status and retains a link-only merge', async () => {
+    Object.assign(repositoryStatusEvents[0].data, {
+      remoteAvailable: 1,
+      remoteAuthorized: 1,
+      revisionStaged: 'staged',
+      revisionMerged: 'incoming'
+    })
+    const mine = { revision: 'a', branch: 'main', sourcePath: 'Art', flags: 0 }
+    conflictSessionResponse = {
+      kind: 'merge',
+      currentRevision: 'old-revision',
+      stagedRevision: 'staged',
+      incomingRevision: 'incoming',
+      linkConflicts: [{ linkPath: 'Content/Art', mine, theirs: { ...mine, revision: 'b' } }]
+    }
+    const snapshot = await loadRepositorySnapshot('/project')
+    expect(invokeMock).toHaveBeenCalledWith(
+      'lore_branch_list',
+      ipcArgs({ repositoryPath: '/project', includeArchived: true, includeRemote: true })
+    )
+    expect(snapshot.conflictSession?.linkConflicts).toEqual(conflictSessionResponse.linkConflicts)
+    expect(snapshot.repository.unresolvedConflictCount).toBe(1)
+    expect(snapshot.changes).toHaveLength(0)
   })
 
   it('restores a persistent conflict session into the snapshot when status contains conflict files', async () => {

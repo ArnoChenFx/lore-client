@@ -161,6 +161,20 @@ pub async fn lore_shared_store_info(
     .await
 }
 
+/// 0 沿用 Lore 默认值。IPC 以 MiB 传递大小，避免 JavaScript 大整数丢失字节精度。
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreLimits {
+    max_size_mib: u32,
+    max_capacity: u64,
+}
+
+impl StoreLimits {
+    fn max_size(&self) -> u64 {
+        u64::from(self.max_size_mib) * 1024 * 1024
+    }
+}
+
 /// 创建并登记远端对应的设备级 Shared Store。
 ///
 /// `parent_path` 是用户选择的既有父目录；Lore 会在其下创建按远端隔离的目录，
@@ -171,8 +185,10 @@ pub async fn lore_shared_store_create(
     remote_url: String,
     parent_path: Option<String>,
     make_default: bool,
+    store_limits: Option<StoreLimits>,
 ) -> Result<LoreOperationResult, LoreCommandError> {
     let remote_url = validate_server_url(&remote_url)?;
+    let limits = store_limits.unwrap_or_default();
     let parent_path = match parent_path.filter(|path| !path.is_empty()) {
         Some(path) => Some(display_path_without_windows_verbatim_prefix(
             &validate_existing_directory(&path, "Shared Store parent directory")?,
@@ -187,6 +203,8 @@ pub async fn lore_shared_store_create(
                     remote_url: remote_url.into(),
                     path: parent_path.unwrap_or_default().into(),
                     make_default: u8::from(make_default),
+                    max_size: limits.max_size(),
+                    max_capacity: limits.max_capacity,
                 },
                 callback,
             ))
@@ -562,6 +580,7 @@ pub async fn lore_repository_clone(
     layer_metadata_key: Option<String>,
     use_shared_store: bool,
     shared_store_path: Option<String>,
+    store_limits: Option<StoreLimits>,
     dependency_root_files: Vec<String>,
     dependency_tags: Vec<String>,
     dependency_recursive: bool,
@@ -569,6 +588,10 @@ pub async fn lore_repository_clone(
     user_id: Option<String>,
 ) -> Result<LoreCloneResult, LoreCommandError> {
     let repository_url = build_repository_url(&server_url, &repository_name)?;
+    // 共享 Store 统一从 shared_store.toml 读取限制。
+    let limits = store_limits
+        .filter(|_| !use_shared_store)
+        .unwrap_or_default();
     let destination = validate_clone_destination(&destination_parent, &directory_name)?;
     let view_path = validate_optional_file(view_path, "Selective sync rules file")?;
     let target_revision = validate_optional_clone_target(target_revision)?;
@@ -621,6 +644,8 @@ pub async fn lore_repository_clone(
                         LoreSharedStoreMode::Inherit
                     },
                     shared_store_path: shared_store_path.unwrap_or_default().into(),
+                    max_size: limits.max_size(),
+                    max_capacity: limits.max_capacity,
                     root_files: to_lore_array(dependency_root_files),
                     dependency_tags: to_lore_array(dependency_tags),
                     dependency_recursive: u8::from(dependency_recursive),

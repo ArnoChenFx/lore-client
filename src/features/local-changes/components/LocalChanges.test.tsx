@@ -97,6 +97,56 @@ describe('local changes tree toolbar', () => {
     expect(html).not.toContain('change-file-row__delta')
   })
 
+  it('keeps a link-only merge blocked until the last pin is resolved', () => {
+    const noop = () => undefined
+    const mine = { revision: 'aa11223344', branch: 'main', sourcePath: 'Art', flags: 0 }
+    const render = (unresolved: boolean) =>
+      renderToStaticMarkup(
+        <LocalChanges
+          repositoryPath="E:/Repositories/demo"
+          repositoryIdentity="Arno <arno@example.com>"
+          branches={branches}
+          currentBranch="main"
+          files={[]}
+          conflictSession={{
+            kind: 'merge',
+            linkConflicts: unresolved
+              ? [{ linkPath: 'Shared', mine, theirs: { ...mine, revision: 'bb88990011' } }]
+              : [],
+            currentRevision: 'current-revision',
+            stagedRevision: 'staged-revision',
+            incomingRevision: 'incoming-revision'
+          }}
+          selectedIds={[]}
+          busy={false}
+          refreshing={false}
+          refreshAvailable={true}
+          onRefresh={noop}
+          onSelectionChange={noop}
+          onStageFiles={noop}
+          onStageAll={noop}
+          onCreateRevision={noop}
+          onOpenFile={noop}
+          onExternalDiff={noop}
+          onRevealFile={noop}
+          onFileHistory={noop}
+          onDiscardFiles={noop}
+          onIgnoreFiles={noop}
+          onSavePatch={noop}
+          onConflictAction={noop}
+          onAbortConflict={noop}
+          onNotify={noop}
+        />
+      )
+    const open = render(true)
+    expect(open).toContain('Link conflict · Shared')
+    expect(open).toContain('Use current version · aa112233')
+    expect(open).toContain('Use incoming version · bb889900')
+    expect(open).not.toContain('Mark resolved')
+    expect(open).not.toContain('<button type="button">Commit</button>')
+    expect(render(false)).toContain('<button type="button">Commit</button>')
+  })
+
   it('provides a default message and enables the final revision after all conflicts are resolved', () => {
     const noop = () => undefined
     const resolvedFiles: ChangeFile[] = [

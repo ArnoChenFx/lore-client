@@ -2,13 +2,12 @@ import { GitBranch, GitCommitHorizontal, LoaderCircle, Plus, Radio, X } from 'lu
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { t } from '../../../i18n'
 import type { BranchCreationSource } from '../../../types'
 
 interface BranchCreateDialogProps {
   busy: boolean
   source: BranchCreationSource
-  onCreate: (name: string) => void
+  onCreate: (name: string, scope: string) => void
   onClose: () => void
 }
 
@@ -16,6 +15,7 @@ interface BranchCreateDialogProps {
 export function BranchCreateDialog({ busy, source, onCreate, onClose }: BranchCreateDialogProps) {
   const { t } = useTranslation()
   const [name, setName] = useState('')
+  const [scope, setScope] = useState('')
   const sourceDescription =
     source.kind === 'revision'
       ? t('createFromTheSelectedRevision')
@@ -36,7 +36,7 @@ export function BranchCreateDialog({ busy, source, onCreate, onClose }: BranchCr
         className="task-dialog compact-dialog"
         onSubmit={(event) => {
           event.preventDefault()
-          if (name.trim()) onCreate(name.trim())
+          if (!busy && name.trim()) onCreate(name.trim(), scope.trim())
         }}
       >
         <header className="task-dialog__header">
@@ -80,6 +80,17 @@ export function BranchCreateDialog({ busy, source, onCreate, onClose }: BranchCr
             />
             <small>{t('creationWorkspaceAttachNewBranch_02b4')}</small>
           </label>
+          <label className="field-stack">
+            <span>{t('branchScope')}</span>
+            <input
+              value={scope}
+              disabled={busy}
+              onChange={(event) => setScope(event.target.value)}
+              placeholder={t('branchScopeInherit')}
+              spellCheck={false}
+            />
+            <small>{t('branchScopeHint')}</small>
+          </label>
         </div>
         <footer className="task-dialog__footer">
           <button type="button" onClick={onClose} disabled={busy}>
@@ -87,7 +98,7 @@ export function BranchCreateDialog({ busy, source, onCreate, onClose }: BranchCr
           </button>
           <button className="is-primary" type="submit" disabled={busy || !name.trim()}>
             {busy ? <LoaderCircle className="is-spinning" size={14} /> : <Plus size={14} />}
-            创建
+            {t('createBranch')}
           </button>
         </footer>
       </form>

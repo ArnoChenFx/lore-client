@@ -15,7 +15,16 @@ import { useTranslation } from 'react-i18next'
 
 import { useAdjustFromProps } from '../../../hooks/useAdjustFromProps'
 import { parseRepositoryFilePathLines, readErrorMessage } from '../../../shared/lib'
-import { CheckboxInput, IconButton, NumberInput, TextButton, TextInput } from '../../../shared/ui'
+import {
+  StoreLimitFields,
+  defaultStoreLimits,
+  validStoreLimits,
+  CheckboxInput,
+  IconButton,
+  NumberInput,
+  TextButton,
+  TextInput
+} from '../../../shared/ui'
 import type { LoreCloneOptions, LoreSharedStoreInfo, RemoteRepository } from '../../../types'
 
 interface CloneDialogProps {
@@ -57,6 +66,7 @@ interface CloneSubmissionInput {
   layerMetadataKey: string
   useSharedStore: boolean
   sharedStorePath?: string
+  storeLimits?: LoreCloneOptions['storeLimits']
   dependencyRootFiles: string
   dependencyTags: string
   dependencyRecursive: boolean
@@ -84,6 +94,7 @@ export function buildCloneSubmission(input: CloneSubmissionInput) {
       useSharedStore: input.useSharedStore,
       // Shared Store 未启用时不得发送路径，避免 Rust 端把残留输入误解为有效配置。
       sharedStorePath: input.useSharedStore ? input.sharedStorePath || undefined : undefined,
+      storeLimits: input.useSharedStore ? undefined : input.storeLimits,
       revision: targetRevision || undefined,
       bare: input.bare,
       directFileWrite: materializeFiles && input.directFileWrite,
@@ -150,6 +161,8 @@ export function CloneDialog({
     ) ?? null
   const automaticSharedStore = sharedStoreInfo?.useAutomatically ?? false
   const [useSharedStore, setUseSharedStore] = useState(() => automaticSharedStore || Boolean(matchingStore))
+  const [storeLimits, setStoreLimits] = useState(defaultStoreLimits)
+  const limitsValid = useSharedStore || validStoreLimits(storeLimits)
   const [sharedStorePath, setSharedStorePath] = useState(() => matchingStore?.containerPath ?? '')
 
   // 仓库选择变化时重置默认目录名。
@@ -201,7 +214,7 @@ export function CloneDialog({
         aria-labelledby="clone-dialog-title"
         onSubmit={(event) => {
           event.preventDefault()
-          if (parent && directoryName) {
+          if (parent && directoryName && limitsValid && !busy) {
             const submission = buildCloneSubmission({
               viewPath,
               targetRevision,
@@ -211,6 +224,7 @@ export function CloneDialog({
               layerMetadataKey,
               useSharedStore,
               sharedStorePath,
+              storeLimits,
               dependencyRootFiles,
               dependencyTags,
               dependencyRecursive,
@@ -382,6 +396,11 @@ export function CloneDialog({
                 <small>{t('cloneSharedStorePathDescription')}</small>
               </label>
 
+              {useSharedStore ? (
+                <small>{t('sharedStoreLimitHint')}</small>
+              ) : (
+                <StoreLimitFields limits={storeLimits} onChange={setStoreLimits} disabled={busy} />
+              )}
               <fieldset className="clone-advanced">
                 <legend>
                   <SlidersHorizontal size={15} />
@@ -536,7 +555,7 @@ export function CloneDialog({
           <TextButton onClick={onClose} disabled={busy}>
             {t('cancel')}
           </TextButton>
-          <TextButton variant="primary" type="submit" disabled={busy || !parent || !directoryName}>
+          <TextButton variant="primary" type="submit" disabled={busy || !parent || !directoryName || !limitsValid}>
             {busy ? <LoaderCircle className="is-spinning" size={15} /> : <GitFork size={15} />}
             {busy ? t('cloning') : t('startClone')}
           </TextButton>

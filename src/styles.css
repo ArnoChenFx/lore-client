@@ -2073,187 +2073,6 @@ button.sidebar__repo-mark:focus-visible {
   white-space: nowrap;
 }
 
-.provenance-card {
-  margin-top: 13px;
-  padding: 11px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--bg-subtle);
-}
-
-.provenance-card header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.provenance-card header > div {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.provenance-card header svg {
-  color: var(--accent);
-}
-
-.provenance-card header strong {
-  font-size: 11px;
-  font-weight: 560;
-}
-
-.provenance-card header > span {
-  color: var(--faint);
-  font-size: 10px;
-}
-
-.provenance-track {
-  display: flex;
-  height: 6px;
-  margin-top: 11px;
-  overflow: hidden;
-  border-radius: 1px;
-  background: var(--bg-selected);
-}
-
-.provenance-track span:nth-child(1) {
-  background: var(--accent-strong);
-}
-
-.provenance-track span:nth-child(2) {
-  background: var(--accent-solid);
-}
-
-.provenance-track span:nth-child(3) {
-  background: var(--accent-muted);
-}
-
-.provenance-legend {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 9px;
-}
-
-.provenance-legend span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--faint);
-  font-size: 10px;
-}
-
-.provenance-legend i {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-}
-
-.provenance-legend .is-local {
-  background: var(--accent-strong);
-}
-
-.provenance-legend .is-remote {
-  background: var(--accent-solid);
-}
-
-.provenance-legend .is-new {
-  background: var(--accent-muted);
-}
-
-.provenance-legend b {
-  color: var(--text-soft);
-  font-family: var(--mono);
-  font-weight: 500;
-}
-
-.activity-section {
-  margin-top: 13px;
-}
-
-.activity-section > header {
-  display: flex;
-  height: 29px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.activity-section > header strong {
-  font-size: 11px;
-  font-weight: 560;
-}
-
-.activity-section > header button {
-  color: var(--text-soft);
-  font-size: 11px;
-}
-
-.activity-section ol {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.activity-section li {
-  position: relative;
-  display: grid;
-  grid-template-columns: 25px minmax(0, 1fr) auto;
-  align-items: center;
-  min-height: 43px;
-  border-top: 1px solid var(--line-soft);
-}
-
-.activity-section li:not(:last-child)::after {
-  position: absolute;
-  top: 30px;
-  bottom: -13px;
-  left: 10px;
-  width: 1px;
-  background: var(--line);
-  content: '';
-}
-
-.activity-dot {
-  z-index: 1;
-  display: grid;
-  width: 21px;
-  height: 21px;
-  place-items: center;
-  border: 1px solid var(--line-strong);
-  border-radius: 50%;
-  background: var(--bg-panel);
-  color: var(--muted);
-}
-
-.activity-dot.is-success {
-  border-color: var(--success-border);
-  color: var(--success);
-}
-
-.activity-dot.is-sync {
-  /* 同步活动尚未表达成功或失败时保持中性，避免把过程图标误读为选中。 */
-  border-color: var(--line-strong);
-  color: var(--text-soft);
-}
-
-.activity-section li > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.activity-section li strong {
-  font-size: 11px;
-  font-weight: 520;
-}
-
-.activity-section li small,
-.activity-section li time {
-  color: var(--faint);
-  font-size: 10px;
-}
-
 /* ==========================================================================
    检查器：变更、二进制属性差异与文件树
    ========================================================================== */
@@ -3733,6 +3552,19 @@ button.sidebar__repo-mark:focus-visible {
   margin: 0;
   color: var(--warning);
   font-size: 10px;
+}
+
+.conflict-resolution__links {
+  display: grid;
+  gap: 4px;
+  max-height: 144px;
+  overflow: auto;
+  font-size: 11px;
+}
+
+.conflict-resolution__links code {
+  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .conflict-resolution__actions {
@@ -8614,6 +8446,26 @@ body.is-resizing-panes {
   font-weight: 650;
 }
 
+.store-limit-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 12px;
+}
+
+.store-limit-fields input {
+  width: 100%;
+}
+
+.store-limit-fields > small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.store-limit-fields > small[role='alert'] {
+  color: var(--danger);
+}
+
 .clone-options {
   margin: 2px 0 14px;
   border: 1px solid var(--line);
@@ -11869,7 +11721,7 @@ body.is-resizing-panes {
 
 .branch-collaboration__summary {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -14130,7 +13982,6 @@ html[data-theme='light'] .tag-source,
 html[data-theme='light'] .tag-details-grid article,
 html[data-theme='light'] .tag-details-message,
 html[data-theme='light'] .metadata-grid article,
-html[data-theme='light'] .provenance-card,
 html[data-theme='light'] .changed-files,
 html[data-theme='light'] .diff-viewer,
 html[data-theme='light'] .real-data-notice,
@@ -14147,8 +13998,6 @@ html[data-theme='light'] .inline-search,
 html[data-theme='light'] .inspector,
 html[data-theme='light'] .inspector__identity,
 html[data-theme='light'] .overview-tab,
-html[data-theme='light'] .provenance-card,
-html[data-theme='light'] .activity-dot,
 html[data-theme='light'] .changed-files,
 html[data-theme='light'] .diff-viewer,
 html[data-theme='light'] .working-diff__viewport,

@@ -65,7 +65,11 @@ pub(super) fn close_revision_tree(handle: LoreRevisionTree) {
     let _ = run_operation("revision_tree.close", move |callback| {
         lore::runtime().block_on(lore::revision_tree::close::close(
             LoreGlobalArgs::default(),
-            LoreRevisionTreeCloseArgs { id: 1, handle },
+            LoreRevisionTreeCloseArgs {
+                id: 1,
+                handle,
+                skip_flush: 0,
+            },
             callback,
         ))
     });
@@ -76,7 +80,10 @@ pub(super) fn close_revision_storage(handle: LoreStore) {
     let _ = run_operation("storage.close", move |callback| {
         lore::runtime().block_on(lore::storage::close::close(
             LoreGlobalArgs::default(),
-            LoreStorageCloseArgs { handle },
+            LoreStorageCloseArgs {
+                handle,
+                skip_flush: 0,
+            },
             callback,
         ))
     });

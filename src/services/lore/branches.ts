@@ -3,6 +3,8 @@ import { t } from '../../i18n'
 import type {
   OperationContext,
   Branch,
+  BranchScope,
+  ScopeRequest,
   LoreBranchDiff,
   LoreBranchDiffChange,
   LoreBranchInfo,
@@ -142,6 +144,7 @@ export async function createBranchFromSource(
   sourceRevision: string,
   previousBranch: string,
   previousRevision: string,
+  scope: string,
   operationContext?: OperationContext
 ): Promise<LoreOperationResult> {
   return runOperation(
@@ -152,7 +155,8 @@ export async function createBranchFromSource(
       sourceBranch,
       sourceRevision,
       previousBranch,
-      previousRevision
+      previousRevision,
+      scope: scope.trim() || null
     },
     operationContext
   )
@@ -318,6 +322,7 @@ function branchSyncProjection(
 
 export function parseBranchInfo(infoEvents: LoreEvent[], protectionEvents: LoreEvent[]): LoreBranchInfo {
   const data = eventData(infoEvents, 'branchInfo') ?? {}
+  const scope = eventData(infoEvents, 'branchScope')
   const protection = protectionEvents.find(
     (event) => event.tagName === 'metadata' && readString(event.data.key) === 'protect'
   )
@@ -325,6 +330,7 @@ export function parseBranchInfo(infoEvents: LoreEvent[], protectionEvents: LoreE
     id: readString(data.id),
     name: readString(data.name),
     category: readString(data.category),
+    scope: readString(scope?.name) || readString(scope?.scope) || undefined,
     latest: readString(data.latest),
     latestRemote: readString(data.latestRemote),
     parent: readString(data.parent),
@@ -373,4 +379,20 @@ export function parseBranchDiff(events: LoreEvent[], source: string, target: str
     })
     .filter((conflict) => conflict.path.length > 0)
   return { source, target, changes, conflicts }
+}
+
+/** 所有写操作返回服务器实际应用后的作用域，归档后仍可用 ID 查询或恢复。 */
+export async function runScopeRequest(
+  repositoryPath: string,
+  request: ScopeRequest,
+  operationContext?: OperationContext
+): Promise<BranchScope> {
+  const result = await runOperation('lore_scope', { repositoryPath, request }, operationContext)
+  const tag = { info: 'scopeInfo', create: 'scopeCreate', rename: 'scopeRename', archive: 'scopeArchive' }[
+    request.action
+  ]
+  const scope = eventData(result.events, tag)
+  const id = readString(scope?.id)
+  if (!id) throw new Error(t('missingScopeResult'))
+  return { id, name: readString(scope?.name), archived: readBoolean(scope?.archived) }
 }

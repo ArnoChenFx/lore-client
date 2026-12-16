@@ -4,8 +4,11 @@ import { useTranslation } from 'react-i18next'
 
 import { SelectInput } from '../../../shared/ui'
 import type { Branch, LoreBranchDiff, LoreBranchInfo, LoreBranchLatestEntry } from '../../../types'
+import type { RepositoryToolsDialogProps } from '../types'
+import { ScopeManager } from './ScopeManager'
 
 interface BranchCollaborationPanelProps {
+  onScope?: RepositoryToolsDialogProps['onScope']
   repositoryRevision: string
   branches: Branch[]
   disabled: boolean
@@ -126,6 +129,7 @@ export function BranchCollaborationPanel({
   disabled,
   onLoadBranch,
   onLoadDiff,
+  onScope,
   onSetProtected,
   onReset
 }: BranchCollaborationPanelProps) {
@@ -254,6 +258,10 @@ export function BranchCollaborationPanel({
                 <strong>{info.category || '—'}</strong>
               </span>
               <span>
+                <small>{t('branchScopeLabel')}</small>
+                <strong title={info.scope}>{info.scope || '—'}</strong>
+              </span>
+              <span>
                 <small>{t('latestRevision')}</small>
                 <code title={info.latest}>{info.latest.slice(0, 12)}</code>
               </span>
@@ -316,6 +324,14 @@ export function BranchCollaborationPanel({
           </footer>
         </div>
       </section>
+
+      {onScope && (
+        <ScopeManager
+          disabled={disabled || pending}
+          onScope={onScope}
+          onChanged={() => refreshBranch(selectedBranch)}
+        />
+      )}
 
       <section className="composition-manager">
         <header className="composition-manager__header">

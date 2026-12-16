@@ -80,6 +80,7 @@ Rescans configured Stores, size, file count, directory existence, and scan error
 | **Target server**                 | Required, e.g. `lore://127.0.0.1:41337`; used only for this creation. |
 | **Device-level parent directory** | Optional; blank uses Lore’s default location.                         |
 | **Choose/Clear**                  | Select or reset the parent.                                           |
+| **Size and fragment limits** | Optional. Defaults are 10,240 MiB and 2,000,000 fragments. |
 | **Create Shared Store**           | Create, then reload status; disabled with no target server.           |
 
 This server does not edit repository configuration or the server browser’s temporary

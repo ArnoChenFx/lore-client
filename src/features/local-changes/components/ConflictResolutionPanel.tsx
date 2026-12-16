@@ -1,14 +1,15 @@
 import { AlertTriangle, Check, RefreshCw, RotateCcw, ShieldX, Undo2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import type { ChangeFile, ConflictAction, ConflictSession } from '../../../types'
+import type { ChangeFile, ConflictAction, ConflictSelection, ConflictSession } from '../../../types'
 
 interface ConflictResolutionPanelProps {
   session: ConflictSession | null
+  readyToCommit: boolean
   conflictFiles: ChangeFile[]
   selectedConflictFiles: ChangeFile[]
   busy: boolean
-  onAction: (action: Exclude<ConflictAction, 'abort'>, files: ChangeFile[]) => void
+  onAction: (action: Exclude<ConflictAction, 'abort'>, selection: ConflictSelection) => void
   onAbort: () => void
 }
 
@@ -34,6 +35,7 @@ function operationLabelKey(kind: ConflictSession['kind'] | 'unknown') {
  */
 export function ConflictResolutionPanel({
   session,
+  readyToCommit,
   conflictFiles,
   selectedConflictFiles,
   busy,
@@ -49,7 +51,7 @@ export function ConflictResolutionPanel({
   const selectedUnresolved = selectedConflictFiles.filter((file) => file.conflictUnresolved)
   const selectedResolved = selectedConflictFiles.filter((file) => !file.conflictUnresolved)
   const recognized = Boolean(session && session.kind !== 'unknown')
-  const readyToCommit = recognized && conflictFiles.length > 0 && unresolvedFiles.length === 0
+  const links = session?.linkConflicts ?? []
   const fileActionDisabled = busy || !recognized
 
   return (
@@ -65,16 +67,18 @@ export function ConflictResolutionPanel({
               ? t('createRevisionToFinishConflictOperation')
               : t('status.conflictOperationSummary', {
                   operation,
-                  unresolved: unresolvedFiles.length,
-                  total: conflictFiles.length
+                  unresolved: unresolvedFiles.length + links.length,
+                  total: conflictFiles.length + links.length
                 })}
           </small>
         </span>
-        <em>
-          {selectedConflictFiles.length > 0
-            ? t('status.selectedConflictFiles', { count: selectedConflictFiles.length })
-            : t('selectConflictFilesToContinue')}
-        </em>
+        {conflictFiles.length > 0 && (
+          <em>
+            {selectedConflictFiles.length > 0
+              ? t('status.selectedConflictFiles', { count: selectedConflictFiles.length })
+              : t('selectConflictFilesToContinue')}
+          </em>
+        )}
       </div>
 
       {!recognized && (
@@ -84,49 +88,81 @@ export function ConflictResolutionPanel({
         </p>
       )}
 
-      <div className="conflict-resolution__actions">
-        <div role="group" aria-label={t('conflictResolution')}>
-          <button
-            type="button"
-            disabled={fileActionDisabled || selectedUnresolved.length === 0}
-            onClick={() => onAction('resolve', selectedUnresolved)}
-          >
-            <Check size={13} />
-            {t('markConflictResolved')}
-          </button>
-          <button
-            type="button"
-            disabled={fileActionDisabled || selectedUnresolved.length === 0}
-            onClick={() => onAction('mine', selectedUnresolved)}
-          >
-            <Undo2 size={13} />
-            {t('useCurrentVersion')}
-          </button>
-          <button
-            type="button"
-            disabled={fileActionDisabled || selectedUnresolved.length === 0}
-            onClick={() => onAction('theirs', selectedUnresolved)}
-          >
-            <RefreshCw size={13} />
-            {t('useIncomingVersion')}
-          </button>
-          <button
-            type="button"
-            disabled={fileActionDisabled || selectedResolved.length === 0}
-            onClick={() => onAction('unresolve', selectedResolved)}
-          >
-            <RotateCcw size={13} />
-            {t('markConflictUnresolved')}
-          </button>
-          <button
-            type="button"
-            disabled={fileActionDisabled || selectedConflictFiles.length === 0}
-            onClick={() => onAction('restart', selectedConflictFiles)}
-          >
-            <RefreshCw size={13} />
-            {t('restartSelectedConflict')}
-          </button>
+      {links.length > 0 && (
+        <div className="conflict-resolution__links">
+          {links.map((link) => (
+            <div className="conflict-resolution__actions" key={link.linkPath}>
+              <code title={link.linkPath}>
+                {t('linkPinConflict')} · {link.linkPath}
+              </code>
+              <div role="group" aria-label={link.linkPath}>
+                {(['mine', 'theirs'] as const).map((side) => (
+                  <button
+                    key={side}
+                    type="button"
+                    disabled={busy || kind !== 'merge'}
+                    title={t('status.linkSideDetails', {
+                      branch: link[side].branch,
+                      revision: link[side].revision,
+                      path: link[side].sourcePath || '/',
+                      flags: link[side].flags
+                    })}
+                    onClick={() => onAction(side, link)}
+                  >
+                    {side === 'mine' ? t('useCurrentVersion') : t('useIncomingVersion')} ·{' '}
+                    {link[side].revision.slice(0, 8)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
+      )}
+      <div className="conflict-resolution__actions">
+        {conflictFiles.length > 0 && (
+          <div role="group" aria-label={t('conflictResolution')}>
+            <button
+              type="button"
+              disabled={fileActionDisabled || selectedUnresolved.length === 0}
+              onClick={() => onAction('resolve', selectedUnresolved)}
+            >
+              <Check size={13} />
+              {t('markConflictResolved')}
+            </button>
+            <button
+              type="button"
+              disabled={fileActionDisabled || selectedUnresolved.length === 0}
+              onClick={() => onAction('mine', selectedUnresolved)}
+            >
+              <Undo2 size={13} />
+              {t('useCurrentVersion')}
+            </button>
+            <button
+              type="button"
+              disabled={fileActionDisabled || selectedUnresolved.length === 0}
+              onClick={() => onAction('theirs', selectedUnresolved)}
+            >
+              <RefreshCw size={13} />
+              {t('useIncomingVersion')}
+            </button>
+            <button
+              type="button"
+              disabled={fileActionDisabled || selectedResolved.length === 0}
+              onClick={() => onAction('unresolve', selectedResolved)}
+            >
+              <RotateCcw size={13} />
+              {t('markConflictUnresolved')}
+            </button>
+            <button
+              type="button"
+              disabled={fileActionDisabled || selectedConflictFiles.length === 0}
+              onClick={() => onAction('restart', selectedConflictFiles)}
+            >
+              <RefreshCw size={13} />
+              {t('restartSelectedConflict')}
+            </button>
+          </div>
+        )}
         <button type="button" className="conflict-resolution__abort" disabled={busy || !recognized} onClick={onAbort}>
           <ShieldX size={13} />
           {t('abortConflictOperation')}

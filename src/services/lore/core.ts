@@ -129,7 +129,8 @@ export async function getLoreRuntimeInfo(): Promise<LoreRuntimeInfo> {
   if (!isTauri()) {
     return {
       integrationMode: 'browser-demo',
-      libraryVersion: '0.8.6',
+      // 浏览器没有加载原生库，不能把演示数据的版本当作当前 Lore Core。
+      libraryVersion: '—',
       sourceRevision: 'demo'
     }
   }
@@ -349,6 +350,12 @@ type LocalizedLoreErrorCodeKey =
   | 'loreErrorNotAuthenticated'
   | 'loreErrorNotAuthorized'
   | 'loreErrorSlowDown'
+  | 'loreErrorNotSupported'
+  | 'loreErrorServiceUnavailable'
+  | 'loreErrorBranchAdvanced'
+  | 'loreErrorLinkPinsDiverge'
+  | 'loreErrorWouldBlock'
+  | 'loreErrorOversized'
 
 function localizedLoreErrorCodeKey(code: number): LocalizedLoreErrorCodeKey | null {
   // 认证与鉴权：Lore v0.14.0 起，被服务器或认证服务拒绝的请求统一报 NotAuthenticated(16) 或
@@ -362,22 +369,27 @@ function localizedLoreErrorCodeKey(code: number): LocalizedLoreErrorCodeKey | nu
   // LocalModifications：Layer/Link 移除、同步等在存在暂存工作或本地修改时拒绝。
   if (code === 44) return 'loreErrorLocalModifications'
   if (code === 52) return 'loreErrorLinkDivergent'
+  if (code === 9) return 'loreErrorNotSupported'
+  if (code === 32) return 'loreErrorServiceUnavailable'
+  if (code === 41) return 'loreErrorBranchAdvanced'
+  if (code === 53) return 'loreErrorLinkPinsDiverge'
+  if (code === 55) return 'loreErrorWouldBlock'
+  if (code === 118) return 'loreErrorOversized'
   return null
 }
 
 function readLoreErrorMessage(result: LoreOperationResult): string {
-  const errorEvent = result.events.find((event) => event.tagName === 'error')
-  const eventMessage = typeof errorEvent?.data.errorInner === 'string' ? errorEvent.data.errorInner : undefined
-
-  const complete = result.events.find((event) => event.tagName === 'complete')
+  // 组合操作可能包含成功的 checkout 和恢复。只读取失败的 Complete，避免遮住真正的错误。
+  const complete = result.events.find(
+    (event) => event.tagName === 'complete' && event.data.status !== 0 && isRecord(event.data.error)
+  )
   const detail = complete?.data.error
+  const message = isRecord(detail)
+    ? ['message', 'inner', 'context'].map((key) => detail[key]).find((value) => typeof value === 'string' && value)
+    : undefined
+  const legacy = result.events.find((event) => event.tagName === 'error')?.data.errorInner
   const detailMessage =
-    eventMessage ??
-    (isRecord(detail)
-      ? ['message', 'inner', 'context']
-          .map((key) => (typeof detail[key] === 'string' && detail[key] ? String(detail[key]) : ''))
-          .find(Boolean)
-      : undefined)
+    typeof legacy === 'string' && legacy ? legacy : typeof message === 'string' ? message : undefined
 
   /*
    * 已知 FFI 码优先渲染为本地化主文案，后面保留上游详情：拒绝类错误（如 Layer

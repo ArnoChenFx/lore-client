@@ -25,6 +25,21 @@ export type ConflictAction = 'resolve' | 'mine' | 'theirs' | 'unresolve' | 'rest
 /** 远端连接状态；把无远端、网络不可达与认证失败分开，供恢复策略精确决策。 */
 export type RepositoryRemoteState = 'local' | 'offline' | 'unauthorized' | 'online'
 
+interface LinkPinSide {
+  revision: string
+  branch: string
+  sourcePath: string
+  flags: number
+}
+
+export interface LinkPinConflict {
+  linkPath: string
+  mine: LinkPinSide
+  theirs: LinkPinSide
+}
+
+export type ConflictSelection = ChangeFile[] | LinkPinConflict
+
 /**
  * 当前仓库的冲突会话。
  *
@@ -32,6 +47,7 @@ export type RepositoryRemoteState = 'local' | 'offline' | 'unauthorized' | 'onli
  * 重启、仓库切换或外部 Lore 操作后仍能重新识别。
  */
 export interface ConflictSession {
+  linkConflicts?: LinkPinConflict[]
   kind: ConflictOperationKind
   /** 冲突开始时工作区附着的本地 Revision，用作外部 Merge 的 LOCAL。 */
   currentRevision: string
@@ -205,8 +221,21 @@ export interface Branch {
   creatorIdentity?: string
 }
 
+export interface BranchScope {
+  id: string
+  name: string
+  archived: boolean
+}
+
+export type ScopeRequest =
+  | { action: 'info'; scope: string }
+  | { action: 'create'; name: string; id?: string }
+  | { action: 'rename'; name: string; id: string }
+  | { action: 'archive'; id: string }
+
 /** BranchInfo 与保护元数据合并后的稳定协作详情。 */
 export interface LoreBranchInfo {
+  scope?: string
   id: string
   name: string
   category: string
@@ -737,8 +766,15 @@ export interface LoreRepositoryInitializeOptions {
   sharedStorePath?: string
 }
 
+/** Store 大小单位为 MiB，容量单位为片段数。0 使用 Lore 默认值。 */
+export interface StoreLimits {
+  maxSizeMib: number
+  maxCapacity: number
+}
+
 /** Clone 中对 Shared Store 的显式选择；空路径表示使用对应远端的默认 Store。 */
 export interface LoreCloneOptions {
+  storeLimits?: StoreLimits
   useSharedStore: boolean
   sharedStorePath?: string
   /** 留空时由 Lore 解析默认分支的最新 Revision；也可以传 Branch 名称。 */

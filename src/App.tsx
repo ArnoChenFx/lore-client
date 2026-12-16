@@ -764,7 +764,8 @@ function App() {
                 onChooseExternalDiffExecutable: selectExternalDiffExecutable,
                 onRefreshSharedStores: sharedStores.refresh,
                 onChooseSharedStoreParent: sharedStores.chooseParent,
-                onCreateSharedStore: (remoteUrl, parentPath) => void sharedStores.create(remoteUrl, parentPath),
+                onCreateSharedStore: (remoteUrl, parentPath, limits) =>
+                  void sharedStores.create(remoteUrl, parentPath, limits),
                 onSharedStoreAutomaticChange: (enabled) => void sharedStores.setAutomatic(enabled),
                 sharedStoreRegistry: sharedStores.registry,
                 sharedStoreRegistryBusy: sharedStores.registryBusy,
@@ -837,7 +838,7 @@ function App() {
             ? {
                 busy: busyAction === 'createBranch',
                 source: branchCreateSource,
-                onCreate: (name) => void createNewBranch(name),
+                onCreate: (name, scope) => void createNewBranch(name, scope),
                 onClose: closeBranchCreateDialog
               }
             : null
@@ -1160,7 +1161,6 @@ function App() {
                     diffLoading={revisionDiffLoading}
                     diffError={revisionDiffError}
                     diffNotice={revisionDiffNotice}
-                    demoMode={applicationMode === 'browser-demo'}
                     repositoryPath={activeRepository.path}
                     activeTab={inspectorTab}
                     onTabChange={setInspectorTab}
@@ -1175,7 +1175,6 @@ function App() {
                     }
                     externalDiffTools={availableExternalDiffTools}
                     onExternalDiff={(file, tool) => void openRevisionChangeExternally(file, tool)}
-                    onOpenOperations={() => setOperationsOpen(true)}
                   />
                 )}
               </>

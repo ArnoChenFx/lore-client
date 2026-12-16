@@ -93,6 +93,10 @@ operation-specific editable message. The session ends only after that succeeds.
 
 Both show repository, operation, and overwrite/recovery impact before running.
 
+A Link conflict can appear without any file conflict. In Local Changes, check the
+mount path and the two revision IDs. Choose the current or incoming pin for each
+mount, then commit the merge. Finish or abort the merge before downgrading Lore.
+
 ## Discard risk
 
 Discard writes to local files and generally cannot be undone in Lore Client. Verify the

@@ -55,6 +55,7 @@ import type {
   Branch,
   ChangeFile,
   ConflictAction,
+  ConflictSelection,
   ConflictSession,
   ExternalDiffToolPreference,
   LoreFileLock,
@@ -103,7 +104,7 @@ interface LocalChangesProps {
   onAcquireFileLocks?: (files: ChangeFile[]) => void
   onReleaseFileLocks?: (files: ChangeFile[]) => void
   onOpenLockManager?: () => void
-  onConflictAction: (action: Exclude<ConflictAction, 'abort'>, files: ChangeFile[]) => void
+  onConflictAction: (action: Exclude<ConflictAction, 'abort'>, selection: ConflictSelection) => void
   onAbortConflict: () => void
   onNotify: (title: string, detail: string, tone?: ToastMessage['tone']) => void
 }
@@ -650,7 +651,8 @@ export function LocalChanges({
   const conflictReadyToCommit = Boolean(
     conflictSession &&
     conflictSession.kind !== 'unknown' &&
-    conflictFiles.length > 0 &&
+    (conflictFiles.length > 0 || conflictSession.kind === 'merge') &&
+    !conflictSession.linkConflicts?.length &&
     unresolvedConflictFiles.length === 0
   )
   const repositoryCommitIdentity = repositoryIdentity?.trim() ?? ''
@@ -679,7 +681,7 @@ export function LocalChanges({
     conflictReadyToCommit && !messageOverridden && !message.trim() ? defaultConflictRevisionMessage : message
   const canCreateRevision =
     (!conflictActive || conflictReadyToCommit) &&
-    files.some((file) => file.staged) &&
+    (files.some((file) => file.staged) || (conflictReadyToCommit && conflictSession?.kind === 'merge')) &&
     Boolean(effectiveRevisionMessage.trim()) &&
     Boolean(effectiveCommitIdentity)
   const refreshLabel = refreshing
@@ -967,6 +969,7 @@ export function LocalChanges({
 
       <ConflictResolutionPanel
         session={conflictSession}
+        readyToCommit={conflictReadyToCommit}
         conflictFiles={conflictFiles}
         selectedConflictFiles={selectedConflictFiles}
         busy={busy}

@@ -1,6 +1,5 @@
 import {
   Binary,
-  Check,
   ChevronDown,
   ChevronRight,
   ChevronsDown,
@@ -15,7 +14,6 @@ import {
   Folder,
   GitCommitHorizontal,
   GitMerge,
-  HardDrive,
   Layers3,
   PanelRightClose,
   PanelRightOpen,
@@ -76,7 +74,6 @@ interface InspectorProps {
   diffLoading: boolean
   diffError: string | null
   diffNotice: string | null
-  demoMode: boolean
   repositoryPath: string
   activeTab: InspectorTab
   onTabChange: (tab: InspectorTab) => void
@@ -90,7 +87,6 @@ interface InspectorProps {
   onResetFile: (files: RepositoryFileReference[], targetRevision: string, targetLabel: string) => void
   externalDiffTools?: ExternalDiffToolPreference[]
   onExternalDiff?: (file: ChangeFile, tool: ExternalDiffToolPreference) => void
-  onOpenOperations: () => void
 }
 
 const statusLabels = {
@@ -272,15 +268,7 @@ export function InspectorTabs({
   )
 }
 
-export function OverviewTab({
-  revision,
-  demoMode,
-  onOpenOperations
-}: {
-  revision: Revision
-  demoMode: boolean
-  onOpenOperations: () => void
-}) {
+export function OverviewTab({ revision }: { revision: Revision }) {
   const { t } = useTranslation()
   const presentation = revisionPresentation(revision, t)
   return (
@@ -318,79 +306,6 @@ export function OverviewTab({
           <strong>{t('status.countOnly', { count: revision.parentCount })}</strong>
         </article>
       </section>
-
-      {demoMode && (
-        <>
-          <section className="provenance-card">
-            <header>
-              <div>
-                <strong>{t('contentSource')}</strong>
-              </div>
-              <span>{t('immutableStorage')}</span>
-            </header>
-            <div className="provenance-track">
-              <span style={{ width: '62%' }} />
-              <span style={{ width: '24%' }} />
-              <span style={{ width: '14%' }} />
-            </div>
-            <div className="provenance-legend">
-              <span>
-                <i className="is-local" />
-                {t('localReuse')} <b>62%</b>
-              </span>
-              <span>
-                <i className="is-remote" />
-                {t('remoteFetch')} <b>24%</b>
-              </span>
-              <span>
-                <i className="is-new" />
-                {t('newChunks')} <b>14%</b>
-              </span>
-            </div>
-          </section>
-
-          <section className="activity-section">
-            <header>
-              <strong>{t('revisionActivity')}</strong>
-              <button type="button" onClick={onOpenOperations}>
-                {t('viewFullEvent')}
-              </button>
-            </header>
-            <ol>
-              <li>
-                <span className="activity-dot is-success">
-                  <Check size={11} />
-                </span>
-                <div>
-                  <strong>{t('integrityVerificationCompleted')}</strong>
-                  <small>{t('all1482ChunksAreAddressable')}</small>
-                </div>
-                <time>15:38</time>
-              </li>
-              <li>
-                <span className="activity-dot is-sync">
-                  <HardDrive size={11} />
-                </span>
-                <div>
-                  <strong>{t('writeToSharedStorage')}</strong>
-                  <small>{t('added207MbReused892Mb')}</small>
-                </div>
-                <time>15:37</time>
-              </li>
-              <li>
-                <span className="activity-dot">
-                  <GitCommitHorizontal size={11} />
-                </span>
-                <div>
-                  <strong>{t('advanceBranchTip')}</strong>
-                  <small>world/lighting-pass</small>
-                </div>
-                <time>15:37</time>
-              </li>
-            </ol>
-          </section>
-        </>
-      )}
     </div>
   )
 }
@@ -399,7 +314,6 @@ function FileTreeTab({
   files,
   changeFiles,
   repositoryName,
-  demoMode,
   loading,
   error,
   selectedFileId,
@@ -413,7 +327,6 @@ function FileTreeTab({
   files: RevisionFile[]
   changeFiles: ChangeFile[]
   repositoryName: string
-  demoMode: boolean
   loading: boolean
   error: string | null
   selectedFileId: string
@@ -428,7 +341,6 @@ function FileTreeTab({
   const selectedIds = new Set(selectedFileIds)
   const [rootExpanded, setRootExpanded] = useState(true)
   const [collapsedDirectories, setCollapsedDirectories] = useState<Set<string>>(() => new Set())
-  const [unchangedExpanded, setUnchangedExpanded] = useState(false)
   const tree = useMemo(() => buildRevisionTree(files), [files])
   const directoryPaths = useMemo(() => collectRevisionDirectoryPaths(tree), [tree])
   const changesByPath = useMemo(
@@ -551,23 +463,21 @@ function FileTreeTab({
           <IconButton
             icon={<ChevronsDown size={14} />}
             label={t('expandAllFolders')}
-            disabled={directoryPaths.length === 0 && !demoMode}
+            disabled={directoryPaths.length === 0}
             onClick={() => {
               // 批量展开只恢复可见性；主要文件、多选数组和定位上下文保持原样。
               setRootExpanded(true)
               setCollapsedDirectories(new Set())
-              if (demoMode) setUnchangedExpanded(true)
             }}
           />
           <IconButton
             icon={<ChevronsUp size={14} />}
             label={t('collapseAllFolders')}
-            disabled={directoryPaths.length === 0 && !demoMode}
+            disabled={directoryPaths.length === 0}
             onClick={() => {
               // 仓库根保持展开，使用户仍能看到一级目录并选择下一步展开位置。
               setRootExpanded(true)
               setCollapsedDirectories(new Set(directoryPaths))
-              setUnchangedExpanded(false)
             }}
           />
           <button
@@ -625,28 +535,6 @@ function FileTreeTab({
         )}
         {rootExpanded && !loading && !error && tree.directories.map((directory) => renderDirectory(directory, 0))}
         {rootExpanded && !loading && !error && tree.files.map((file) => renderFile(file, 0))}
-        {rootExpanded && demoMode && (
-          <>
-            <button
-              type="button"
-              className="file-tree__row is-collapsed"
-              role="treeitem"
-              aria-expanded={unchangedExpanded}
-              aria-level={2}
-              onClick={() => setUnchangedExpanded((value) => !value)}
-            >
-              {unchangedExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              <Folder size={14} />
-              <strong>{t('remainingUnchangedContent')}</strong>
-              <span>{t('msg12842Items')}</span>
-            </button>
-            {unchangedExpanded && (
-              <div className="file-tree__empty-row" role="note">
-                {t('browserDemoDataLoadUnchanged_c4d8')}
-              </div>
-            )}
-          </>
-        )}
       </div>
     </div>
   )
@@ -668,7 +556,6 @@ export function Inspector({
   revisionDiffSource,
   onRevisionDiffSourceChange,
   diffNotice,
-  demoMode,
   repositoryPath,
   activeTab,
   onTabChange,
@@ -680,8 +567,7 @@ export function Inspector({
   onFileHistory,
   onResetFile,
   externalDiffTools = [],
-  onExternalDiff = () => undefined,
-  onOpenOperations
+  onExternalDiff = () => undefined
 }: InspectorProps) {
   /* 与 InspectorTabs 一致：组件文案必须响应语言变化，不用冻结的模块级 t。 */
   const { t } = useTranslation()
@@ -936,9 +822,7 @@ export function Inspector({
         />
 
         <div className="inspector__body">
-          {activeTab === 'overview' && (
-            <OverviewTab revision={revision} demoMode={demoMode} onOpenOperations={onOpenOperations} />
-          )}
+          {activeTab === 'overview' && <OverviewTab revision={revision} />}
           {activeTab === 'changes' && (
             <RevisionChangesWorkspace
               repositoryPath={repositoryPath}
@@ -969,7 +853,6 @@ export function Inspector({
                   .split(/[\\/]/)
                   .at(-1) ?? t('loreRepository')
               }
-              demoMode={demoMode}
               loading={treeLoading}
               error={treeError}
               selectedFileId={treeSelection.primaryId}

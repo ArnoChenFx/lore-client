@@ -711,10 +711,7 @@ async function collectUnexpectedDarkSurfaces(cdp, checkpoint) {
         fill: getComputedStyle(element).fill
       }));
 
-    const opaquePanelSections = [
-      ".revision-summary",
-      ".activity-section"
-    ]
+    const opaquePanelSections = [".revision-summary"]
       .map((selector) => document.querySelector(selector))
       .filter((element) => {
         if (!element || element.getBoundingClientRect().width === 0) return false;

@@ -24,11 +24,12 @@ describe('Revision Inspector history localization', () => {
       ],
       repository
     )[0]!
-    const render = () =>
-      renderToStaticMarkup(<OverviewTab revision={revision} demoMode={false} onOpenOperations={() => undefined} />)
+    const render = () => renderToStaticMarkup(<OverviewTab revision={revision} />)
 
     try {
       const english = render()
+      expect(english).not.toContain('provenance-card')
+      expect(english).not.toContain('activity-section')
       expect(english).toContain('Unknown author')
       expect(english).toContain('Unknown time')
 

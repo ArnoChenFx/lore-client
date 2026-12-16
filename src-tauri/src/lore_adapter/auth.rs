@@ -73,6 +73,7 @@ pub async fn lore_auth_local_user_info(
                     // 账户页只需要显示名，任何 Token 内容都不得进入事件流或 IPC。
                     with_identity_token: 0,
                     with_access_token: 0,
+                    with_claims: 0,
                 },
                 callback,
             ))
@@ -152,6 +153,7 @@ pub async fn lore_auth_repository_local_user_info(
                     // 本地缓存降级只需要显示名，Token 内容永远不能进入事件流。
                     with_identity_token: 0,
                     with_access_token: 0,
+                    with_claims: 0,
                 },
                 callback,
             ))

@@ -36,6 +36,7 @@ import type {
   ApplicationMode,
   ChangeFile,
   ConflictAction,
+  ConflictSelection,
   DiffPreferences,
   ExternalDiffToolPreference,
   FileHistoryEntry,
@@ -258,9 +259,9 @@ export function useLocalChangeActions({
     [activeSnapshot, applicationMode, runRepositoryMutation, upsertSnapshot]
   )
 
-  /** 对明确选中的冲突文件执行 Lore 原生解决动作。 */
+  /** 对明确选中的冲突文件或单个挂载点执行 Lore 原生解决动作。 */
   const resolveConflictFiles = useCallback(
-    async (action: Exclude<ConflictAction, 'abort'>, files: ChangeFile[]) => {
+    async (action: Exclude<ConflictAction, 'abort'>, selection: ConflictSelection) => {
       const session = activeSnapshot?.conflictSession
       if (applicationMode !== 'tauri') {
         notify(t('browserDemoMode'), t('browserDemoModeReadLocal_fca5'), 'warning')
@@ -271,7 +272,17 @@ export function useLocalChangeActions({
         return
       }
 
-      const paths = [...new Set(files.filter((file) => file.conflict).map(changeFilePath))]
+      const link = !Array.isArray(selection)
+      if (
+        link &&
+        (session.kind !== 'merge' ||
+          (action !== 'mine' && action !== 'theirs') ||
+          !session.linkConflicts?.includes(selection))
+      )
+        return
+      const paths = link
+        ? [selection.linkPath]
+        : [...new Set(selection.filter((file) => file.conflict).map(changeFilePath))]
       if (paths.length === 0) {
         notify(t('conflictResolution'), t('selectConflictFilesToContinue'), 'warning')
         return
@@ -294,7 +305,9 @@ export function useLocalChangeActions({
         conflictActionLabelKey(action),
         (repository, operationContext) =>
           runConflictAction(repository.path, operation, action, paths, operationContext),
-        operationMessage('status.conflictFilesUpdated', { count: paths.length }),
+        link
+          ? operationMessage('status.linkPinResolved', { path: selection.linkPath })
+          : operationMessage('status.conflictFilesUpdated', { count: paths.length }),
         'changes'
       )
     },

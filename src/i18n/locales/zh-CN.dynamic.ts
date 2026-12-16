@@ -275,6 +275,8 @@ const zhCNDynamic = {
     demoWouldPushToRemote: '桌面应用会把 {{name}} 推送到 Lore 远端',
     demoWouldMergeInto: '桌面应用会把 {{source}} 合并到 {{target}}',
     demoWouldArchiveBranch: '桌面应用会归档分支 {{name}}',
+    linkSideDetails: '分支 {{branch}} · 修订 {{revision}} · 来源 {{path}} · 标志 {{flags}}',
+    linkPinResolved: '已解决 {{path}} 的链接冲突',
     conflictFilesUpdated_one: '已更新 {{count}} 个冲突文件',
     conflictFilesUpdated_other: '已更新 {{count}} 个冲突文件',
     conflictFilesNeedResolution_one: '检测到 {{count}} 个未解决冲突文件，已打开冲突处理。',
@@ -334,6 +336,8 @@ const zhCNDynamic = {
     removeFileDependency: '确定移除 {{source}} → {{dependency}} 的依赖关系？',
     dependencyDrivenSync:
       '确定按 {{count}} 个根文件同步当前工作区？递归深度为 {{depth}}；不在依赖闭包中的文件可能不再物化。',
+    archiveScope: '归档远端作用域“{{name}}”（{{id}}）？其名称将被释放，现有分支保留。请保存 ID 以便恢复。',
+    renameScope: '将远端作用域“{{name}}”重命名为“{{newName}}”？',
     protectBranch: '确定保护分支“{{branch}}”？后续写入将受 Lore 的保护策略约束。',
     unprotectBranch: '确定移除分支“{{branch}}”的保护？后续写入将不再受该保护标记约束。',
     resetBranchLatest:

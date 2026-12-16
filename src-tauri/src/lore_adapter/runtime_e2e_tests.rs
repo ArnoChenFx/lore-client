@@ -1,4 +1,4 @@
-//! Runtime checks that need no Lore server.
+//! Runtime checks against local repositories and an optional disposable Lore server.
 //!
 //! These drive the same Tauri command functions the IPC layer calls, against real
 //! repositories, real child processes and real symlinks. They cover the external merge
@@ -744,4 +744,313 @@ fn instance_clone_matches_the_real_lore_event_contract() {
     // The destination exists now, so the Rust boundary refuses another clone to it.
     let error = clone(true, true).expect_err("an existing destination is refused");
     assert_eq!(error.code, "instance_clone_destination_exists");
+}
+
+fn anonymous_test_server() -> String {
+    let server =
+        std::env::var("LORE_TEST_SERVER").expect("Set LORE_TEST_SERVER to a local Lore server");
+    assert!(server
+        .strip_prefix("lore://127.0.0.1:")
+        .is_some_and(|port| port.parse::<u16>().is_ok()));
+    server
+}
+
+/// Requires a disposable, anonymous local v0.15 server. Run separately with LORE_TEST_SERVER set.
+#[test]
+#[ignore]
+fn anonymous_server_lists_both_branch_locations_and_creates_a_scoped_branch() {
+    let server = anonymous_test_server();
+    let root = tempfile::tempdir().unwrap();
+    let global = root.path().join("global");
+    let repository = root.path().join("project");
+    std::fs::create_dir_all(&global).unwrap();
+    std::fs::create_dir_all(&repository).unwrap();
+    let _global_path = GlobalPathGuard::set(&global);
+    let _operation_scope = test_operation_scope();
+    let path = repository.to_string_lossy().into_owned();
+    let name = format!("smoke-{}", unix_time_millis().unwrap());
+    let init = initialize_repository(&path, &name, "", "tester", None, false, None).unwrap();
+    assert_eq!(init.result.status, 0);
+    let published =
+        publish_repository(&path, &name, "", "tester", None, &server, "main", None).unwrap();
+    assert!(published.pushed, "{:?}", published.failure_message);
+    let branches = list_branches(global_args(&path).unwrap(), true, true).unwrap();
+    assert!(
+        published_branch_tips_are_zero(&branches, "main"),
+        "{:?}",
+        branches.events
+    );
+    std::fs::write(repository.join("readme.txt"), "hello").unwrap();
+    let staged = tauri::async_runtime::block_on(super::workspace::lore_stage(
+        test_operation_context(),
+        path.clone(),
+        vec!["readme.txt".to_owned()],
+    ))
+    .unwrap();
+    assert_eq!(staged.status, 0);
+    let commit = tauri::async_runtime::block_on(super::operations::lore_commit(
+        test_operation_context(),
+        path.clone(),
+        "Initial revision".to_owned(),
+        Some("tester".to_owned()),
+    ))
+    .unwrap();
+    let revision = event(&commit, "revisionCommitRevision").unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let scope_request = |request| {
+        let response = tauri::async_runtime::block_on(lore_scope(
+            test_operation_context(),
+            path.clone(),
+            request,
+        ))
+        .unwrap();
+        assert_eq!(response.status, 0, "{:?}", response.events);
+        response
+    };
+    let scope = scope_request(ScopeRequest::Create {
+        name: "art".into(),
+        id: None,
+    });
+    let id = event(&scope, "scopeCreate").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let info = scope_request(ScopeRequest::Info {
+        scope: "art".into(),
+    });
+    assert_eq!(event(&info, "scopeInfo").unwrap()["id"], id);
+    let create = run_branch_create_from(
+        path.clone(),
+        "lighting".into(),
+        "main".into(),
+        revision.clone(),
+        "main".into(),
+        revision,
+        "art".into(),
+    )
+    .unwrap();
+    assert_eq!(create.status, 0, "{:?}", create.events);
+    assert_eq!(event(&create, "branchScope").unwrap()["name"], "art");
+    let branches = list_branches(global_args(&path).unwrap(), false, true).unwrap();
+    assert!(branches
+        .events
+        .iter()
+        .any(|e| e["tagName"] == "branchListEntry"
+            && e["data"]["location"] == "local"
+            && e["data"]["name"] == "lighting"));
+    assert!(branches
+        .events
+        .iter()
+        .any(|e| e["tagName"] == "branchListEntry"
+            && e["data"]["location"] == "remote"
+            && e["data"]["name"] == "main"));
+    let renamed = scope_request(ScopeRequest::Rename {
+        id: id.clone(),
+        name: "art2".into(),
+    });
+    assert_eq!(event(&renamed, "scopeRename").unwrap()["name"], "art2");
+    let archived = scope_request(ScopeRequest::Archive { id: id.clone() });
+    assert_eq!(event(&archived, "scopeArchive").unwrap()["archived"], true);
+    let restored = scope_request(ScopeRequest::Create {
+        name: "art".into(),
+        id: Some(id.clone()),
+    });
+    assert_eq!(event(&restored, "scopeCreate").unwrap()["id"], id);
+}
+
+/// Build a divergent mount with the official CLI and exercise the desktop merge path.
+/// Run alone with LORE_TEST_SERVER set and the matching v0.15.0 CLI on PATH.
+#[test]
+#[ignore]
+fn anonymous_server_resolves_link_only_merge_after_reloading_status() {
+    use super::operations::{lore_branch_merge, lore_conflict_action, lore_conflict_session};
+    use tauri::async_runtime::block_on;
+
+    let server = anonymous_test_server();
+    let root = tempfile::tempdir().unwrap();
+    let global = root.path().join("global");
+    let parent = root.path().join("parent");
+    let child = root.path().join("child");
+    for directory in [&global, &parent, &child] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let _global_path = GlobalPathGuard::set(&global);
+    let cli = |directory: &Path, args: &[&str]| {
+        let output = Command::new("lore")
+            .args(args)
+            .current_dir(directory)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let id = unix_time_millis().unwrap();
+    let child_name = format!("child-{id}");
+    cli(
+        &child,
+        &["repository", "create", &format!("{server}/{child_name}")],
+    );
+    cli(
+        &parent,
+        &["repository", "create", &format!("{server}/parent-{id}")],
+    );
+    let publish_child = |content: &str| {
+        std::fs::write(child.join("note.txt"), content).unwrap();
+        cli(&child, &["stage", "note.txt"]);
+        cli(&child, &["commit", content]);
+        cli(&child, &["push"]);
+    };
+    publish_child("initial");
+    cli(
+        &parent,
+        &[
+            "link",
+            "add",
+            "Shared",
+            &child_name,
+            "",
+            "--disable-branching",
+        ],
+    );
+    cli(&parent, &["commit", "Mount child"]);
+    cli(&parent, &["push"]);
+    cli(&parent, &["branch", "create", "alternative"]);
+    publish_child("theirs");
+    cli(&parent, &["link", "update", "Shared"]);
+    cli(&parent, &["commit", "alternative"]);
+    cli(&parent, &["branch", "switch", "main"]);
+    publish_child("mine");
+    cli(&parent, &["link", "update", "Shared"]);
+    cli(&parent, &["commit", "primary"]);
+
+    let path = parent.to_string_lossy().into_owned();
+    let merge = block_on(lore_branch_merge(
+        test_operation_context(),
+        path.clone(),
+        "alternative".into(),
+    ))
+    .unwrap();
+    assert_eq!(merge.status, 0, "{:?}", merge.events);
+    let session = || {
+        block_on(lore_conflict_session(
+            test_operation_context(),
+            path.clone(),
+        ))
+        .unwrap()
+    };
+    let open = session().expect("a divergent link must keep the merge open");
+    assert_eq!(open.kind, LoreConflictOperationKind::Merge);
+    assert_eq!(open.link_conflicts.len(), 1);
+    let link = &open.link_conflicts[0];
+    assert_eq!(link.link_path, "Shared");
+    assert_ne!(link.mine.revision, link.theirs.revision);
+    let resolved = block_on(lore_conflict_action(
+        test_operation_context(),
+        path.clone(),
+        open.kind,
+        LoreConflictAction::Theirs,
+        vec![link.link_path.clone()],
+    ))
+    .unwrap();
+    assert_eq!(resolved.status, 0, "{:?}", resolved.events);
+    assert!(session().unwrap().link_conflicts.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(parent.join("Shared/note.txt")).unwrap(),
+        "theirs"
+    );
+    let committed = block_on(lore_commit(
+        test_operation_context(),
+        path.clone(),
+        "Finish merge".into(),
+        Some("tester".into()),
+    ))
+    .unwrap();
+    assert_eq!(committed.status, 0, "{:?}", committed.events);
+    assert!(session().is_none());
+}
+
+/// Exercise the IPC object shape and verify both files written by Lore, including MiB conversion.
+#[test]
+#[ignore]
+fn anonymous_server_persists_private_and_shared_store_limits() {
+    use lore_revision::shared_store::shared_store_subdir_for_remote;
+    use tauri::async_runtime::block_on;
+
+    let server = anonymous_test_server();
+    let root = tempfile::tempdir().unwrap();
+    let global = root.path().join("global");
+    let store = root.path().join("store");
+    let project = root.path().join("project");
+    for directory in [&global, &store, &project] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let _global_path = GlobalPathGuard::set(&global);
+    let name = format!("store-{}", unix_time_millis().unwrap());
+    let path = project.to_string_lossy().into_owned();
+    let _operation_scope = test_operation_scope();
+    let init = initialize_repository(&path, &name, "", "tester", None, false, None).unwrap();
+    assert_eq!(init.result.status, 0);
+    let published =
+        publish_repository(&path, &name, "", "tester", None, &server, "main", None).unwrap();
+    assert!(published.pushed, "{:?}", published.failure_message);
+
+    let limits = || {
+        serde_json::from_value(serde_json::json!({
+            "maxSizeMib": 8192, "maxCapacity": 3000000
+        }))
+        .unwrap()
+    };
+    let check = |file: PathBuf, table: &str| {
+        let config = std::fs::read_to_string(file)
+            .unwrap()
+            .parse::<toml_edit::DocumentMut>()
+            .unwrap();
+        assert_eq!(config[table]["max_size"].as_integer(), Some(8_i64 << 30));
+        assert_eq!(config[table]["max_capacity"].as_integer(), Some(3000000));
+    };
+    let cloned = block_on(lore_repository_clone(
+        test_operation_context(),
+        server.clone(),
+        name,
+        root.path().to_string_lossy().into_owned(),
+        "copy".into(),
+        None,
+        None,
+        false,
+        false,
+        None,
+        None,
+        false,
+        None,
+        Some(limits()),
+        vec![],
+        vec![],
+        false,
+        0,
+        None,
+    ))
+    .unwrap();
+    assert_eq!(cloned.result.status, 0, "{:?}", cloned.result.events);
+    check(root.path().join("copy/.lore/config.toml"), "store");
+
+    let created = block_on(lore_shared_store_create(
+        test_operation_context(),
+        server.clone(),
+        Some(store.to_string_lossy().into_owned()),
+        false,
+        Some(limits()),
+    ))
+    .unwrap();
+    assert_eq!(created.status, 0, "{:?}", created.events);
+    check(
+        store
+            .join(shared_store_subdir_for_remote(&server))
+            .join("shared_store/shared_store.toml"),
+        "store_config",
+    );
 }

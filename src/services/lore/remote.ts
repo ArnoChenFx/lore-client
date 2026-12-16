@@ -129,6 +129,7 @@ export async function cloneRepository(
       layerMetadataKey: options.layer?.metadataKey?.trim() || null,
       useSharedStore: options.useSharedStore,
       sharedStorePath: options.sharedStorePath || null,
+      storeLimits: options.useSharedStore ? null : (options.storeLimits ?? null),
       dependencyRootFiles: options.dependency?.rootFiles ?? [],
       dependencyTags: options.dependency?.tags ?? [],
       dependencyRecursive: options.dependency?.recursive ?? false,

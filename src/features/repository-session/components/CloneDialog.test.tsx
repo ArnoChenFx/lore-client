@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import i18n from '../../../i18n'
+import { validStoreLimits } from '../../../shared/ui'
 import {
   buildCloneSubmission,
   CloneDialog,
@@ -102,6 +103,15 @@ describe('Clone option availability', () => {
 })
 
 describe('Clone submission normalization', () => {
+  it('accepts Lore defaults and rejects unsafe or ineffective limits', () => {
+    expect(validStoreLimits({ maxSizeMib: 0, maxCapacity: 0 })).toBe(true)
+    expect(validStoreLimits({ maxSizeMib: 1024, maxCapacity: 1048576 })).toBe(true)
+    expect(validStoreLimits({ maxSizeMib: 0, maxCapacity: 1048575 })).toBe(false)
+    expect(validStoreLimits({ maxSizeMib: 1.2, maxCapacity: 0 })).toBe(false)
+    expect(validStoreLimits({ maxSizeMib: 2 ** 32, maxCapacity: 0 })).toBe(false)
+    expect(validStoreLimits({ maxSizeMib: 0, maxCapacity: 2 ** 53 })).toBe(false)
+  })
+
   it('keeps safe advanced options and deduplicates dependency inputs', () => {
     expect(
       buildCloneSubmission({
@@ -112,6 +122,7 @@ describe('Clone submission normalization', () => {
         layerRepository: ' world-lighting ',
         layerMetadataKey: ' build-id ',
         useSharedStore: true,
+        storeLimits: { maxSizeMib: 1024, maxCapacity: 2000000 },
         sharedStorePath: 'C:\\LoreStore',
         dependencyRootFiles: 'Content/World.umap\nContent/World.umap\nContent/Hero.uasset',
         dependencyTags: 'runtime, runtime, high-resolution',
@@ -122,6 +133,7 @@ describe('Clone submission normalization', () => {
       viewPath: ' C:\\views\\game.view ',
       options: {
         useSharedStore: true,
+        storeLimits: undefined,
         sharedStorePath: 'C:\\LoreStore',
         revision: 'release/1.0',
         bare: false,
@@ -172,6 +184,7 @@ describe('Clone submission normalization', () => {
         layerRepository: 'world-lighting',
         layerMetadataKey: 'build-id',
         useSharedStore: false,
+        storeLimits: { maxSizeMib: 5000, maxCapacity: 0 },
         dependencyRootFiles: 'Content/World.umap',
         dependencyTags: 'runtime',
         dependencyRecursive: true,
@@ -182,6 +195,7 @@ describe('Clone submission normalization', () => {
       options: {
         useSharedStore: false,
         sharedStorePath: undefined,
+        storeLimits: { maxSizeMib: 5000, maxCapacity: 0 },
         revision: 'main',
         bare: true,
         directFileWrite: false,

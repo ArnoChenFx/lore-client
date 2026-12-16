@@ -46,6 +46,7 @@ import {
   selectInstanceCloneParentDirectory,
   setRepositoryAuthAccountBinding,
   setBranchProtected,
+  runScopeRequest,
   syncRepository,
   updateLink,
   updateRepositoryConfig,
@@ -58,6 +59,7 @@ import { createOperationContext, withOperationRequest } from '../../services/ope
 import { changeFilePath, LatestTaskQueue, readErrorMessage, repositoryPathKey } from '../../shared/lib'
 import type {
   ApplicationMode,
+  BranchScope,
   InstanceCloneRequest,
   OperationContext,
   LoreDependencyGraphQuery,
@@ -1213,6 +1215,24 @@ export function useRepositoryToolsController({
         ),
       onLoadBranchCollaboration: (branch) => loadBranchCollaboration(repository.path, branch),
       onLoadBranchDiff: (source, target, path) => loadBranchDiff(repository.path, source, target, path),
+      onScope: async (request) => {
+        if (request.action === 'info') return runScopeRequest(repository.path, request)
+        const label = {
+          create: 'loreOperation.createScope',
+          rename: 'loreOperation.renameScope',
+          archive: 'loreOperation.archiveScope'
+        }[request.action]
+        let result: BranchScope | null = null
+        const success = await runRepositoryMutation(
+          label,
+          async (target, context) => {
+            result = await runScopeRequest(target.path, request, context)
+            return result
+          },
+          request.action === 'archive' ? request.id : request.name
+        )
+        return success ? result : null
+      },
       onSetBranchProtected: setActiveBranchProtected,
       onResetBranchLatest: resetActiveBranchLatest,
       onLoadRevisionInfo: (revision) => loadRevisionInfo(repository.path, revision),

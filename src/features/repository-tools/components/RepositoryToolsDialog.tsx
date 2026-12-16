@@ -119,6 +119,7 @@ export function RepositoryToolsDialog({
   onLoadBranchDiff = async () => {
     throw new Error('Branch diff is unavailable')
   },
+  onScope,
   onSetBranchProtected = async () => false,
   onResetBranchLatest = async () => false,
   onLoadRevisionInfo = async () => {
@@ -1514,6 +1515,8 @@ export function RepositoryToolsDialog({
             )}
             {tab === 'collaboration' && (
               <BranchCollaborationPanel
+                key={repository.path}
+                onScope={onScope}
                 repositoryRevision={currentRevisionId ?? ''}
                 branches={branches}
                 disabled={loading || !compositionAvailable}

@@ -27,6 +27,7 @@ export {
   resetBranchLatest,
   revertRevision,
   setBranchProtected,
+  runScopeRequest,
   switchBranch
 } from './branches'
 export {

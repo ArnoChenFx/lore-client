@@ -196,7 +196,7 @@ export function useAppVersionActions({
   }, [])
 
   const createNewBranch = useCallback(
-    async (name: string) => {
+    async (name: string, scope: string) => {
       const source = state.branchCreateSource
       if (!activeSnapshot || !source) return
       const previousRevision = activeSnapshot.repository.revision
@@ -235,6 +235,7 @@ export function useAppVersionActions({
             source.revision,
             repository.branch,
             previousRevision,
+            scope,
             operationContext
           ),
         operationMessage('status.createdBranchAttached', {

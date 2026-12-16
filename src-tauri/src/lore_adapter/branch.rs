@@ -10,20 +10,65 @@ pub async fn lore_branch_list(
     operation_context: OperationContext,
     repository_path: String,
     include_archived: bool,
+    include_remote: bool,
 ) -> Result<LoreOperationResult, LoreCommandError> {
     run_lore_task(operation_context, move || {
-        let globals = global_args(&repository_path)?;
+        list_branches(
+            global_args(&repository_path)?,
+            include_archived,
+            include_remote,
+        )
+    })
+    .await
+}
+
+/// v0.15.0 每次只能列出一侧。两次调用使用同一账户，归档只适用于本地。
+pub(super) fn list_branches(
+    mut globals: LoreGlobalArgs,
+    include_archived: bool,
+    include_remote: bool,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    let list = |globals, archived| {
         run_operation("branch.list", move |callback| {
             lore::runtime().block_on(lore::branch::list(
                 globals,
-                LoreBranchListArgs {
-                    archived: u8::from(include_archived),
-                },
+                LoreBranchListArgs { archived },
                 callback,
             ))
         })
-    })
-    .await
+    };
+    globals.remote = 0;
+    let mut local = list(globals.clone(), u8::from(include_archived))?;
+    if include_remote && local.status == 0 {
+        globals.remote = 1;
+        let remote = list(globals, 0)?;
+        append_remote_branches(&mut local, remote);
+    }
+    Ok(local)
+}
+
+/// 远端在 Status 后掉线时保留本地列表。失败或不完整的结果不能证明某个分支仅存在于本地。
+pub(super) fn append_remote_branches(local: &mut LoreOperationResult, remote: LoreOperationResult) {
+    local.duration_ms += remote.duration_ms;
+    if remote.status != 0 {
+        log::warn!("Remote branch list unavailable (status {})", remote.status);
+        return;
+    }
+    // 保留一个 Complete，避免组合操作的结束事件出现在远端条目之前。
+    let end = local
+        .events
+        .iter()
+        .position(|event| event["tagName"] == "complete")
+        .unwrap_or(local.events.len());
+    local.events.splice(
+        end..end,
+        remote.events.into_iter().filter(|event| {
+            matches!(
+                event["tagName"].as_str(),
+                Some("branchListBegin" | "branchListEntry" | "branchListEnd")
+            )
+        }),
+    );
 }
 
 /// 读取单个 Branch 的上游信息。
@@ -337,6 +382,7 @@ pub(super) fn read_branch_latest_history(
 /// 因此组合命令先安全切换到来源，再创建新 Branch；创建失败时尽力恢复调用前
 /// 的 Branch/Revision。所有切换都关闭 `reset`，不会静默丢弃 Stage 内容。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn lore_branch_create_from(
     operation_context: OperationContext,
     repository_path: String,
@@ -345,12 +391,20 @@ pub async fn lore_branch_create_from(
     source_revision: String,
     previous_branch: String,
     previous_revision: String,
+    scope: Option<String>,
 ) -> Result<LoreOperationResult, LoreCommandError> {
     let branch = validate_branch_name(&branch)?;
     let source_branch = validate_branch_name(&source_branch)?;
     let source_revision = validate_revision(&source_revision)?;
     let previous_branch = validate_branch_name(&previous_branch)?;
     let previous_revision = validate_revision(&previous_revision)?;
+    let scope = scope.unwrap_or_default().trim().to_owned();
+    if scope.chars().any(char::is_control) {
+        return Err(LoreCommandError::new(
+            "invalid_branch_scope",
+            "Invalid scope name or ID",
+        ));
+    }
 
     run_lore_task(operation_context, move || {
         run_branch_create_from(
@@ -360,6 +414,7 @@ pub async fn lore_branch_create_from(
             source_revision,
             previous_branch,
             previous_revision,
+            scope,
         )
     })
     .await
@@ -373,6 +428,7 @@ pub(super) fn run_branch_create_from(
     source_revision: String,
     previous_branch: String,
     previous_revision: String,
+    scope: String,
 ) -> Result<LoreOperationResult, LoreCommandError> {
     let context = current_operation_context()?;
     let started_at = Instant::now();
@@ -433,6 +489,7 @@ pub(super) fn run_branch_create_from(
                     branch: branch.into(),
                     category: LoreString::default(),
                     id: LoreString::default(),
+                    scope: scope.into(),
                 },
                 callback,
             ))
@@ -477,4 +534,72 @@ pub(super) fn run_branch_create_from(
         duration_ms: started_at.elapsed().as_millis(),
         events,
     })
+}
+
+/// Scope 的重命名与归档只接受已查询到的稳定 ID，避免名称被重新占用时操作错误对象。
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+pub enum ScopeRequest {
+    Info { scope: String },
+    Create { name: String, id: Option<String> },
+    Rename { id: String, name: String },
+    Archive { id: String },
+}
+
+#[tauri::command]
+pub async fn lore_scope(
+    operation_context: OperationContext,
+    repository_path: String,
+    request: ScopeRequest,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    use lore::scope::*;
+    let name = |value| {
+        composition::required_composition_value(value, "Scope name or ID").map(LoreString::from)
+    };
+    let id =
+        |value| composition::required_composition_value(value, "Scope ID").map(LoreString::from);
+    run_lore_task(operation_context, move || {
+        let globals = global_args(&repository_path)?;
+        match request {
+            ScopeRequest::Info { scope } => {
+                let args = LoreScopeInfoArgs {
+                    scope: name(scope)?,
+                };
+                run_operation("scope.info", move |callback| {
+                    lore::runtime().block_on(info(globals, args, callback))
+                })
+            }
+            ScopeRequest::Create {
+                name: value,
+                id: restore,
+            } => {
+                let args = LoreScopeCreateArgs {
+                    name: name(value)?,
+                    id: restore.map(id).transpose()?.unwrap_or_default(),
+                };
+                run_operation("scope.create", move |callback| {
+                    lore::runtime().block_on(create(globals, args, callback))
+                })
+            }
+            ScopeRequest::Rename {
+                id: key,
+                name: value,
+            } => {
+                let args = LoreScopeRenameArgs {
+                    id: id(key)?,
+                    name: name(value)?,
+                };
+                run_operation("scope.rename", move |callback| {
+                    lore::runtime().block_on(rename(globals, args, callback))
+                })
+            }
+            ScopeRequest::Archive { id: key } => {
+                let args = LoreScopeArchiveArgs { id: id(key)? };
+                run_operation("scope.archive", move |callback| {
+                    lore::runtime().block_on(archive(globals, args, callback))
+                })
+            }
+        }
+    })
+    .await
 }

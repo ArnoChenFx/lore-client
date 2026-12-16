@@ -516,6 +516,25 @@ pub struct LoreConflictSession {
     pub current_revision: String,
     pub staged_revision: String,
     pub incoming_revision: Option<String>,
+    #[serde(default)]
+    pub link_conflicts: Vec<LinkPinConflict>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkPinConflict {
+    link_path: String,
+    mine: LinkPinSide,
+    theirs: LinkPinSide,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkPinSide {
+    revision: String,
+    branch: String,
+    source_path: String,
+    flags: u32,
 }
 
 /// Lore Client 对外提供的冲突动作集合。

@@ -115,9 +115,33 @@ bun tauri build --debug --no-bundle
    `{ "data": [16 个字节] }`，不是十六进制字符串）。运行当前固定版本章节里点名的、默认被忽略的
    真实 Lore 契约测试，并比对真实事件与前端解析器。
 
-### 内嵌 Lore v0.14.0
+### 内嵌 Lore v0.15.0
 
-两个 Lore 依赖均固定到官方 `v0.14.0` 标签的提交
+两个 Git 依赖都固定到官方 [v0.15.0](https://github.com/EpicGames/lore/releases/tag/v0.15.0)
+提交 `ff0e65de98db84c8d258d2739a9335c029aaf0e2`。上游 workspace 声明的版本为
+`0.14.1-nightly`。两份 vendored 补丁与 v0.14.0 一致。
+
+- **分支列表。** 先读取本地及已归档分支，在线时再通过 `LoreGlobalArgs.remote` 单独查询远端。
+  远端读取失败时保留本地列表，不能据此判断分支仅存在于本地。发布空仓库时仍须两侧均返回零指针才能跳过推送。
+- **作用域。** 创建分支时留空即继承来源分支的作用域。指定作用域和管理作用域需要新版服务器。
+  分支元数据键 `scope` 已保留。
+- **合并。** 即使没有冲突文件，也要检查暂存修订和合并来源，通过 `merge_conflicts_list` 读取未解决的
+  Link 挂载冲突。降级前须完成或中止涉及 Link 的合并。
+- **存储。** IPC 使用 MiB，适配层转换为字节。零值使用上游默认值。共享 Store 统一使用
+  `shared_store.toml`。关闭 Tree 和 Storage 均等待刷盘。身份查询不请求令牌或声明。
+- **错误。** 从失败的 Complete 事件提取详情，正数错误码与 `LoreErrorCode::from_ffi_code` 逐项比对。
+  若升级后旧版服务返回错误 32，可运行 `lore service stop` 再重试。
+- **原生构建。** 上游更新了 rpmalloc 和 Windows 静态 SWFS 库。SWFS 要求 EpicVFS 0.48.0。
+  客户端的常规克隆仍使用普通文件系统。
+
+在 `src-tauri` 下运行 `cargo test --lib instance_clone_matches_the_real_lore -- --ignored --test-threads=1`。
+将配套 Lore CLI 加入 `PATH`，启动仅监听本机的临时匿名 v0.15.0 服务器，然后运行
+`LORE_TEST_SERVER=lore://127.0.0.1:41337 cargo test --lib anonymous_server_ -- --ignored --test-threads=1`。
+这些测试会在临时服务器创建仓库，验证发布、分支列表、作用域、存储上限和纯 Link 冲突处理。
+
+### 历史升级记录 v0.14.0
+
+当时两个 Lore 依赖均固定到官方 `v0.14.0` 标签的提交
 `317f48b918f0b4d43de104d99e80ac4a57b697df`，原版本为 `v0.13.0`
 （`9e0b4519a8a246e471d01853955f63bf0cecbeca`）。标签内 workspace 声明的版本为
 `0.13.1-nightly`，发布版本以源码提交号为准；此次升级不包含 main 上未发布的变更。

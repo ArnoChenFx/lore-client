@@ -56,9 +56,10 @@ describe('commit author and email editors', () => {
       />
     )
 
-    expect(html).toContain('aria-label="Per-file preview limit"')
-    expect(html).toContain('min="0.01"')
-    expect(html).not.toContain(' max=')
-    expect(html).toContain('value="64"')
+    const preview = html.match(/<input[^>]*aria-label="Per-file preview limit"[^>]*>/)?.[0]
+    expect(preview).toBeDefined()
+    expect(preview).toContain('min="0.01"')
+    expect(preview).not.toContain(' max=')
+    expect(preview).toContain('value="64"')
   })
 })

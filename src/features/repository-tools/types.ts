@@ -1,5 +1,7 @@
 import type {
   Branch,
+  BranchScope,
+  ScopeRequest,
   InstanceCloneRequest,
   LoreAuthIdentity,
   LoreBranchDiff,
@@ -110,6 +112,7 @@ export interface RepositoryToolsDialogProps {
   onDependencySync?: (options: LoreDependencySelection) => Promise<boolean>
   onLoadBranchCollaboration?: (branch: string) => Promise<{ info: LoreBranchInfo; latest: LoreBranchLatestEntry[] }>
   onLoadBranchDiff?: (source: string, target: string, path?: string) => Promise<LoreBranchDiff>
+  onScope?: (request: ScopeRequest) => Promise<BranchScope | null>
   onSetBranchProtected?: (branch: string, protectedValue: boolean) => Promise<boolean>
   onResetBranchLatest?: (
     branch: string,

@@ -32,13 +32,24 @@ import {
   isExternalToolConfigured
 } from '../../shared/lib'
 import { formatCommitIdentity, parseCommitIdentity } from '../../shared/lib'
-import { CheckboxInput, NumberInput, RevisionAuthorAvatar, SelectInput, TextButton, TextInput } from '../../shared/ui'
+import {
+  StoreLimitFields,
+  defaultStoreLimits,
+  validStoreLimits,
+  CheckboxInput,
+  NumberInput,
+  RevisionAuthorAvatar,
+  SelectInput,
+  TextButton,
+  TextInput
+} from '../../shared/ui'
 import type {
   ApplicationLogInfo,
   ExternalDiffToolKind,
   ExternalDiffToolPreference,
   LanguagePreference,
   LoreSharedStoreInfo,
+  StoreLimits,
   LoreSharedStoreRegistry,
   ThemePreference
 } from '../../types'
@@ -70,7 +81,7 @@ interface SettingsDialogProps {
   initialSharedStoreRemoteUrl?: string
   onRefreshSharedStores?: () => void
   onChooseSharedStoreParent?: () => Promise<string | null>
-  onCreateSharedStore?: (remoteUrl: string, parentPath: string) => void
+  onCreateSharedStore?: (remoteUrl: string, parentPath: string, limits: StoreLimits) => void
   onSharedStoreAutomaticChange?: (enabled: boolean) => void
   /** Shared Store 注册表（`shared_store list`）快照与按需读取状态。 */
   sharedStoreRegistry?: LoreSharedStoreRegistry | null
@@ -133,6 +144,7 @@ export function SettingsDialog({
   const { t } = useTranslation()
   const [identity, setIdentity] = useState(() => parseCommitIdentity(defaultIdentity))
   const [sharedStoreRemoteUrl, setSharedStoreRemoteUrl] = useState(initialSharedStoreRemoteUrl)
+  const [storeLimits, setStoreLimits] = useState(defaultStoreLimits)
   const [sharedStoreParent, setSharedStoreParent] = useState('')
   const [activeCategory, setActiveCategory] = useState<SettingsCategory>(initialCategory)
   const [selectedDiffToolId, setSelectedDiffToolId] = useState(externalDiffTools[0]?.id ?? '')
@@ -787,10 +799,11 @@ export function SettingsDialog({
                       </TextButton>
                     </div>
                   </div>
+                  <StoreLimitFields limits={storeLimits} onChange={setStoreLimits} disabled={sharedStoreBusy} />
                   <TextButton
                     variant="primary"
-                    disabled={sharedStoreBusy || !sharedStoreRemoteUrl.trim()}
-                    onClick={() => onCreateSharedStore(sharedStoreRemoteUrl.trim(), sharedStoreParent)}
+                    disabled={sharedStoreBusy || !sharedStoreRemoteUrl.trim() || !validStoreLimits(storeLimits)}
+                    onClick={() => onCreateSharedStore(sharedStoreRemoteUrl.trim(), sharedStoreParent, storeLimits)}
                   >
                     {sharedStoreBusy ? <LoaderCircle className="is-spinning" size={14} /> : <Database size={14} />}
                     {t('createSharedStore')}

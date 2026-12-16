@@ -80,7 +80,13 @@ describe('Lore event adapter', () => {
     const cases = [
       [16, 'loreErrorNotAuthenticated'],
       [17, 'loreErrorNotAuthorized'],
-      [31, 'loreErrorSlowDown']
+      [31, 'loreErrorSlowDown'],
+      [9, 'loreErrorNotSupported'],
+      [32, 'loreErrorServiceUnavailable'],
+      [41, 'loreErrorBranchAdvanced'],
+      [53, 'loreErrorLinkPinsDiverge'],
+      [55, 'loreErrorWouldBlock'],
+      [118, 'loreErrorOversized']
     ] as const
     const detail = 'Not allowed'
     for (const language of ['en-US', 'zh-CN']) {
@@ -99,6 +105,21 @@ describe('Lore event adapter', () => {
         expect(error.message).not.toContain(key)
       }
     }
+  })
+
+  it('preserves the failed Complete between the checkout and restore of a branch', () => {
+    const error = new LoreOperationError({
+      requestId: 'scope',
+      workspaceKey: null,
+      operation: 'branch.create-from',
+      status: 79,
+      durationMs: 3,
+      events: [0, 79, 0].map((status) => ({
+        tagName: 'complete',
+        data: { status, error: { errorCode: status, message: status ? 'Scope not found' : '' } }
+      }))
+    })
+    expect(error.message).toBe('Scope not found')
   })
 
   it('does not relabel a lost connection as an authentication problem', async () => {
@@ -332,6 +353,13 @@ describe('Lore event adapter', () => {
       }
     ]
 
+    expect(
+      parseRepository(
+        repositoryPath,
+        [{ tagName: 'repositoryStatusRevision', data: { remoteAvailable: 0, remoteUnauthenticated: 1 } }],
+        { remoteUrl: 'lore://example.com/repository' }
+      ).remoteState
+    ).toBe('unauthorized')
     expect(parseRepository(repositoryPath, statusEvent(false, false)).remoteState).toBe('local')
     expect(
       parseRepository(repositoryPath, statusEvent(false, false), {
@@ -766,7 +794,8 @@ describe('Lore event adapter', () => {
               created: 42,
               archived: false
             }
-          }
+          },
+          { tagName: 'branchScope', data: { scope: 'scope-id', name: 'art' } }
         ],
         [
           {
@@ -786,7 +815,8 @@ describe('Lore event adapter', () => {
       creator: 'user-id',
       created: 42,
       archived: false,
-      protected: true
+      protected: true,
+      scope: 'art'
     })
 
     expect(

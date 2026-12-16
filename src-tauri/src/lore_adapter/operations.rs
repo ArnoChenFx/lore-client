@@ -312,21 +312,23 @@ fn recover_conflict_session(
     status: &LoreOperationResult,
 ) -> Result<Option<LoreConflictSession>, LoreCommandError> {
     ensure_conflict_read_succeeded(status, "Read conflict status")?;
-    if !status.events.iter().any(|event| {
+    let has_file_conflicts = status.events.iter().any(|event| {
         event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusFile")
             && event.pointer("/data/flagConflict").is_some_and(|value| {
                 value.as_bool().unwrap_or(false) || value.as_u64().is_some_and(|flag| flag != 0)
             })
-    }) {
-        return Ok(None);
-    }
+    });
 
     let Some((current_revision, staged_revision, incoming_revision)) =
         conflict_revision_ids(&status.events)
     else {
         return Ok(None);
     };
-    if is_zero_hash(&staged_revision) || staged_revision == current_revision {
+    // Link 的挂载冲突不一定生成文件事件。已解决的合并也需保留会话，直到提交或中止。
+    if (!has_file_conflicts && incoming_revision.is_none())
+        || is_zero_hash(&staged_revision)
+        || staged_revision == current_revision
+    {
         return Ok(None);
     }
 
@@ -346,12 +348,46 @@ fn recover_conflict_session(
     })?;
     ensure_conflict_read_succeeded(&info, "Read conflict revision information")?;
 
+    let kind = classify_conflict_operation(&info.events, incoming_revision.as_deref());
+    let link_conflicts = if kind == LoreConflictOperationKind::Merge {
+        let globals = global_args(repository_path)?;
+        let conflicts = run_operation("conflict.session.merge-list", move |callback| {
+            lore::runtime().block_on(lore::branch::merge_conflicts_list(
+                globals,
+                lore::branch::LoreBranchMergeConflictsListArgs {},
+                callback,
+            ))
+        })?;
+        ensure_conflict_read_succeeded(&conflicts, "List merge conflicts")?;
+        parse_link_conflicts(&conflicts.events)?
+    } else {
+        Vec::new()
+    };
     Ok(Some(LoreConflictSession {
-        kind: classify_conflict_operation(&info.events, incoming_revision.as_deref()),
+        kind,
+        link_conflicts,
         current_revision,
         staged_revision,
         incoming_revision,
     }))
+}
+
+/// 若上游改变了挂载冲突的结构，禁止把解析失败当作“已全部解决”。
+pub(super) fn parse_link_conflicts(
+    events: &[Value],
+) -> Result<Vec<LinkPinConflict>, LoreCommandError> {
+    events
+        .iter()
+        .filter(|event| event["tagName"] == "branchMergeLinkPinConflict")
+        .map(|event| {
+            serde_json::from_value(event["data"].clone()).map_err(|error| {
+                LoreCommandError::new(
+                    "invalid_link_conflict",
+                    format!("Invalid link conflict: {error}"),
+                )
+            })
+        })
+        .collect()
 }
 
 /// 对当前冲突会话执行一个经过类型和路径验证的真实 Lore 动作。

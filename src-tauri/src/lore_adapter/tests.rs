@@ -2309,6 +2309,7 @@ fn conflict_resolution_preconditions_reject_stale_content_and_session() {
         current_revision: "current".to_owned(),
         staged_revision: "staged".to_owned(),
         incoming_revision: Some("incoming".to_owned()),
+        link_conflicts: Vec::new(),
     };
     let changed_session = LoreConflictSession {
         staged_revision: "new-staged".to_owned(),
@@ -4542,6 +4543,7 @@ fn real_lore_repository_can_be_created_and_events_read() {
         source_revision.clone(),
         "main".to_owned(),
         source_revision.clone(),
+        String::new(),
     )
     .expect("Creating a branch from a revision should return a structured result");
     assert_eq!(branch_result.request_id, operation_context.request_id);
@@ -4570,6 +4572,7 @@ fn real_lore_repository_can_be_created_and_events_read() {
         source_revision.clone(),
         "feature/from-revision".to_owned(),
         source_revision.clone(),
+        String::new(),
     )
     .expect("Duplicate branch creation should also return a structured result");
     assert_eq!(duplicate_result.request_id, operation_context.request_id);
@@ -4956,4 +4959,85 @@ fn workspace_identity_validation_preserves_real_trailing_spaces() {
         validate_existing_directory(spaced.to_str().unwrap(), "Workspace").unwrap(),
         expected
     );
+}
+
+#[test]
+fn named_ffi_codes_match_the_embedded_lore_enum() {
+    use lore_revision::event::LoreErrorCode;
+    for code in 1..=255 {
+        let upstream = LoreErrorCode::from_ffi_code(code);
+        let expected = (upstream != LoreErrorCode::Internal).then(|| format!("{upstream:?}"));
+        assert_eq!(
+            lore_error_code_name(code),
+            expected.as_deref(),
+            "code {code}"
+        );
+    }
+}
+
+#[test]
+fn remote_list_failure_is_not_evidence_of_an_empty_remote() {
+    let result = |status, events| LoreOperationResult {
+        request_id: test_operation_context().request_id,
+        workspace_key: None,
+        operation: "branch.list",
+        status,
+        duration_ms: 1,
+        events,
+    };
+    let complete = serde_json::json!({"tagName":"complete","data":{"status":0}});
+    let mut local = result(
+        0,
+        vec![
+            branch_list_entry("local", "main", "id", ZERO_HASH),
+            complete.clone(),
+        ],
+    );
+    let begin = serde_json::json!({"tagName":"branchListBegin","data":{"location":"remote"}});
+    let end = serde_json::json!({"tagName":"branchListEnd","data":{"location":"remote","count":0}});
+    append_remote_branches(
+        &mut local,
+        result(
+            29,
+            vec![
+                begin.clone(),
+                branch_list_entry("remote", "main", "id", ZERO_HASH),
+            ],
+        ),
+    );
+    assert_eq!(local.events.len(), 2);
+    assert!(!published_branch_tips_are_zero(&local, "main"));
+    append_remote_branches(
+        &mut local,
+        result(0, vec![begin.clone(), end.clone(), complete.clone()]),
+    );
+    assert_eq!(local.events[1..], [begin, end, complete]);
+    assert_eq!(local.duration_ms, 3);
+}
+
+#[test]
+fn merge_link_conflict_retains_mount_and_both_pins_from_lore() {
+    use lore_revision::branch::merge::{
+        LoreBranchMergeLinkPinConflictEventData, LoreLinkPinSideData,
+    };
+    let event = LoreEvent::BranchMergeLinkPinConflict(LoreBranchMergeLinkPinConflictEventData {
+        link_path: "Content/Shared".into(),
+        repository: Default::default(),
+        mine: LoreLinkPinSideData {
+            source_path: "Art".into(),
+            ..Default::default()
+        },
+        theirs: LoreLinkPinSideData {
+            flags: 1,
+            ..Default::default()
+        },
+    });
+    let conflicts = operations::parse_link_conflicts(&[serialize_lore_event(&event)]).unwrap();
+    assert_eq!(conflicts[0].link_path, "Content/Shared");
+    assert_eq!(conflicts[0].mine.source_path, "Art");
+    assert_eq!(conflicts[0].theirs.flags, 1);
+    assert!(operations::parse_link_conflicts(&[serde_json::json!({
+        "tagName":"branchMergeLinkPinConflict", "data":{}
+    })])
+    .is_err());
 }

@@ -80,6 +80,12 @@ The dialog displays source Branch, source Revision, and new name. Creating from 
 uses the selected Revision’s real source Branch. Creating from a Branch uses its exact
 Latest. On success, the workspace attaches to the new Branch.
 
+**Branch scope** is optional. Leave it blank to inherit the source scope, or enter a
+live scope name or ID on a server that supports scopes. In **Repository Tools →
+Branch Collaboration**, look up a scope by name or ID before renaming or archiving it.
+Archiving frees the name and keeps the branches. Save the ID, then look it up and
+enter a new name to restore it. The default scope is read-only.
+
 ## Tags
 
 Tag List shows name, target, description, and update time. Rows use the same folder-first

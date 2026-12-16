@@ -90,6 +90,12 @@ returns an explicit Clone error.
 Shared Store changes Fragment placement/reuse only. The new Instance still owns separate
 Branch, View, staging, and local changes. Unchecking does not delete an existing Store.
 
+### Store limits
+
+For a private Store, set the size in MiB and the maximum fragment count. Leave
+the fields empty for 10 GiB and 2,000,000 fragments. A Shared Store uses the
+limits set when it was created, shared by all its instances.
+
 ## Advanced Clone modes
 
 ### Bare Clone

@@ -369,16 +369,7 @@ pub(super) fn push_newly_created_repository_branch(
     let mut push_globals = global_args(repository_path)?;
     // 发布是一个原子用户流程；即使偏好落盘稍有延迟，Push 也必须沿用本次明确账户。
     push_globals.identity = auth_identity.into();
-    let branch_list_result = run_operation("branch.list.publish-preflight", {
-        let list_globals = push_globals.clone();
-        move |callback| {
-            lore::runtime().block_on(lore::branch::list(
-                list_globals,
-                LoreBranchListArgs { archived: 0 },
-                callback,
-            ))
-        }
-    })?;
+    let branch_list_result = list_branches(push_globals.clone(), false, true)?;
     if published_branch_tips_are_zero(&branch_list_result, &branch) {
         /*
          * 在线 Create 已保证新远端的同名默认 Branch 也是空历史。此时没有任何

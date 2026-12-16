@@ -285,6 +285,8 @@ const enUSDynamic = {
     demoWouldPushToRemote: 'The desktop app would push {{name}} to the Lore remote',
     demoWouldMergeInto: 'The desktop app would merge {{source}} into {{target}}',
     demoWouldArchiveBranch: 'The desktop app would archive branch {{name}}',
+    linkSideDetails: 'Branch {{branch}} · Revision {{revision}} · Source {{path}} · Flags {{flags}}',
+    linkPinResolved: 'Resolved link conflict at {{path}}',
     conflictFilesUpdated_one: 'Updated {{count}} conflict file',
     conflictFilesUpdated_other: 'Updated {{count}} conflict files',
     conflictFilesNeedResolution_one: 'Detected {{count}} unresolved conflict file and opened conflict resolution.',
@@ -352,6 +354,9 @@ const enUSDynamic = {
     removeFileDependency: 'Remove the dependency relationship {{source}} → {{dependency}}?',
     dependencyDrivenSync:
       'Sync the current workspace from {{count}} root files with a recursion depth of {{depth}}? Files outside the dependency closure may no longer be materialized.',
+    archiveScope:
+      'Archive remote scope “{{name}}” ({{id}})? This frees the name and keeps its branches. Save the ID to restore it.',
+    renameScope: 'Rename remote scope “{{name}}” to “{{newName}}”?',
     protectBranch: 'Protect branch “{{branch}}”? Future writes will be constrained by Lore protection policy.',
     unprotectBranch:
       'Remove protection from branch “{{branch}}”? Future writes will no longer be constrained by this flag.',

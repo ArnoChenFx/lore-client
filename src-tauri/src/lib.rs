@@ -130,6 +130,7 @@ pub fn run() {
             lore_adapter::history::lore_revision_restore,
             lore_adapter::branch::lore_branch_list,
             lore_adapter::branch::lore_branch_info,
+            lore_adapter::branch::lore_scope,
             lore_adapter::branch::lore_branch_protection_info,
             lore_adapter::branch::lore_branch_diff,
             lore_adapter::branch::lore_branch_latest_list,

@@ -12,6 +12,7 @@ import { readErrorMessage } from '../../shared/lib'
 import type {
   ApplicationMode,
   LoreSharedStoreInfo,
+  StoreLimits,
   LoreSharedStoreRegistry,
   OperationContext,
   OperationDetail
@@ -167,7 +168,7 @@ export function useSharedStoreController({
 
   /** 创建成功后重读 Lore 全局配置，不在前端局部伪造 Store 列表。 */
   const create = useCallback(
-    async (remoteUrl: string, parentPath: string) => {
+    async (remoteUrl: string, parentPath: string, limits?: StoreLimits) => {
       if (!mounted.current) return
       if (applicationMode !== 'tauri') {
         notify(t('browserDemoMode'), t('startDesktopAppManageSharedStores'), 'warning')
@@ -176,7 +177,7 @@ export function useSharedStoreController({
       if (!beginMutation()) return
       const operation = beginOperation('createSharedStore', remoteUrl)
       try {
-        await createSharedStore(remoteUrl, parentPath, true, operation.context)
+        await createSharedStore(remoteUrl, parentPath, true, limits, operation.context)
         if (!mounted.current) return
         await readInfo(operation.context)
         if (!mounted.current) return

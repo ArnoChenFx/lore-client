@@ -11,6 +11,7 @@ import type {
   LoreRepositoryInitializeResult,
   LoreRepositoryPublishResult,
   LoreSharedStoreInfo,
+  StoreLimits,
   LoreSharedStoreRegistry,
   Repository,
   RepositoryDirectoryProbe,
@@ -249,6 +250,7 @@ export async function createSharedStore(
   remoteUrl: string,
   parentPath: string,
   makeDefault: boolean,
+  storeLimits?: StoreLimits,
   operationContext?: OperationContext
 ): Promise<LoreOperationResult> {
   return runOperation(
@@ -256,7 +258,8 @@ export async function createSharedStore(
     {
       remoteUrl,
       parentPath: parentPath || null,
-      makeDefault
+      makeDefault,
+      storeLimits
     },
     operationContext
   )
@@ -292,11 +295,14 @@ export async function loadRepositorySnapshot(
     /*
      * 冲突类型不能从 React 发起操作时的临时状态推断。Rust 会读取真实 staged
      * Revision，即使应用重启或冲突由外部 Lore 命令产生，也能恢复当前会话。
-     * 普通 Stage 也有 staged Revision；只有 Status 明确报告冲突文件时才追加查询。
+     * Link 挂载冲突可能没有文件事件。只在有文件冲突或非空的暂存合并时追加查询。
      */
-    const conflictSession = changes.some((file) => file.conflict)
-      ? await loadConflictSession(repositoryPath, requestContext)
-      : null
+    const revision = eventData(status.events, 'repositoryStatusRevision')
+    const merging = readRevisionId(revision?.revisionStaged) && readRevisionId(revision?.revisionMerged)
+    const conflictSession =
+      merging || changes.some((file) => file.conflict)
+        ? await loadConflictSession(repositoryPath, requestContext)
+        : null
     /*
      * Branch 列表同时提供移动指针 latest。必须先于历史读取它，才能在工作区停在旧
      * Revision 时仍从当前 Branch tip 向父节点遍历，而不是把旧 HEAD 当成历史上界。
@@ -307,7 +313,8 @@ export async function loadRepositorySnapshot(
       {
         repositoryPath,
         // Lore 仅在显式开启后附加已归档本地分支；侧栏会把它们投影到独立只读分组。
-        includeArchived: true
+        includeArchived: true,
+        includeRemote: statusRepository.remoteState === 'online'
       },
       requestContext
     )
@@ -332,6 +339,9 @@ export async function loadRepositorySnapshot(
     const config = await loadRepositoryConfig(repositoryPath, requestContext)
 
     const repository = parseRepository(repositoryPath, status.events, config)
+    const linkCount = conflictSession?.linkConflicts?.length ?? 0
+    repository.conflictCount += linkCount
+    repository.unresolvedConflictCount += linkCount
     const branches = parseBranches(branchList.events, repository)
 
     return {
@@ -363,13 +373,20 @@ export function parseRepository(
     (event) => event.tagName === 'repositoryStatusFile' && readBoolean(event.data.flagConflict)
   )
   const remoteAvailable = readBoolean(status?.remoteAvailable)
+  const remoteUnauthenticated = readBoolean(status?.remoteUnauthenticated)
   const remoteAuthorized = readBoolean(status?.remoteAuthorized)
   const online = remoteAvailable && remoteAuthorized
   /*
    * `remote_url` 是“是否配置远端”的权威来源；Status 只描述本次连接结果。
    * 少数只消费 Status 的调用没有配置投影，因此成功连接本身也足以证明存在远端。
    */
-  const remoteState = online ? 'online' : !config.remoteUrl ? 'local' : remoteAvailable ? 'unauthorized' : 'offline'
+  const remoteState = online
+    ? 'online'
+    : !config.remoteUrl
+      ? 'local'
+      : remoteAvailable || remoteUnauthenticated
+        ? 'unauthorized'
+        : 'offline'
   const hasSyncEvidence =
     status != null && isBooleanEvidence(status.isLocalAhead) && isBooleanEvidence(status.isRemoteAhead)
   const currentBranchSyncState =

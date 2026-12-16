@@ -1147,6 +1147,7 @@ pub(super) fn lore_error_code_name(code: i32) -> Option<&'static str> {
         30 => "Maintenance",
         31 => "SlowDown",
         32 => "ServiceUnavailable",
+        33 => "Cancelled",
         // 仓库状态（40–55）
         40 => "NothingStaged",
         41 => "BranchAdvanced",
@@ -1161,10 +1162,14 @@ pub(super) fn lore_error_code_name(code: i32) -> Option<&'static str> {
         // 挂载点仍被占用：虚拟克隆的 Instance move/delete 会拒绝被 shell 等进程持有的挂载。
         51 => "MountsBusy",
         52 => "LinkDivergent",
+        53 => "LinkPinsDiverge",
+        54 => "RepositoryRenameIncomplete",
+        55 => "WouldBlock",
         // 已存在（56–63）
         56 => "AlreadyLinked",
         57 => "BranchAlreadyExists",
         58 => "RepositoryAlreadyExists",
+        59 => "AlreadyExists",
         // 未找到（79–99）
         79 => "NotFound",
         80 => "AddressNotFound",

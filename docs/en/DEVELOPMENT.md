@@ -122,9 +122,38 @@ semantics at once. Work through it in this order:
    contract test named in the section for the pinned version and compare real events
    with the frontend parsers.
 
-### Embedded Lore v0.14.0
+### Embedded Lore v0.15.0
 
-Both Lore dependencies are pinned to the official `v0.14.0` tag's commit,
+Both Git dependencies use [v0.15.0](https://github.com/EpicGames/lore/releases/tag/v0.15.0)
+at `ff0e65de98db84c8d258d2739a9335c029aaf0e2`. The upstream workspace reports
+`0.14.1-nightly`. Both vendored patches are unchanged from v0.14.0.
+
+- **Branches.** List local branches (including archives) and request remote branches
+  separately with `LoreGlobalArgs.remote`. A failed remote read provides no evidence
+  of branch absence. Publish skips the initial push only after both sides report a zero tip.
+- **Scopes.** Branch creation inherits the source scope when the field is blank.
+  The remote resolves explicit scopes and handles scope management. The branch
+  metadata key `scope` is reserved.
+- **Merge.** Check the staged and merged revisions even without conflicted files.
+  Read the pending Link pins via `merge_conflicts_list`. Finish or abort any merge
+  involving Links before downgrading.
+- **Storage.** Size limits cross IPC in MiB and are converted to bytes. Zero selects
+  the upstream default. Shared Stores use `shared_store.toml`. Both close calls
+  wait for flushing. Identity lookups request neither tokens nor claims.
+- **Failures.** Read the failing Complete event. Compare the adapter's positive
+  error codes against `LoreErrorCode::from_ffi_code`. A service from another build
+  can return code 32. Stop it with `lore service stop` after upgrading.
+- **Native builds.** Upstream changed rpmalloc and the Windows SWFS libraries.
+  SWFS requires EpicVFS 0.48.0. Ordinary clones continue to use the regular filesystem.
+
+From `src-tauri`, run `cargo test --lib instance_clone_matches_the_real_lore -- --ignored --test-threads=1`.
+For the anonymous smoke tests, put the matching Lore CLI on `PATH`, start a disposable v0.15.0 server on loopback and run
+`LORE_TEST_SERVER=lore://127.0.0.1:41337 cargo test --lib anonymous_server_ -- --ignored --test-threads=1`.
+These tests create disposable repositories and exercise Publish, branch listing, scopes, store limits and a Link-only merge.
+
+### Previous upgrade to Lore v0.14.0
+
+The v0.14.0 upgrade pinned both Lore dependencies to
 `317f48b918f0b4d43de104d99e80ac4a57b697df` (previously `v0.13.0`,
 `9e0b4519a8a246e471d01853955f63bf0cecbeca`). The tag declares `0.13.1-nightly`
 in its workspace; the source revision identifies the release. Unreleased
