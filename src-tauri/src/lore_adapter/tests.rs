@@ -607,6 +607,114 @@ fn structural_status_preserves_real_staged_changes() {
 }
 
 #[test]
+fn staged_directory_delete_exposes_nested_files_and_allows_individual_unstage() {
+    use tauri::async_runtime::block_on;
+    let _scope = test_operation_scope();
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let path = repo.to_string_lossy().into_owned();
+    initialize_repository(&path, "nested-delete", "", "tester", None, false, None).unwrap();
+    std::fs::create_dir_all(repo.join("Assets/Art/Light")).unwrap();
+    let files = ["Assets/a.txt", "Assets/Art/b.txt", "Assets/Art/Light/c.txt"];
+    for file in files {
+        std::fs::write(repo.join(file), file).unwrap();
+    }
+    std::fs::write(repo.join("README.md"), "unchanged").unwrap();
+    let stage_all = || {
+        assert_eq!(
+            block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+                .unwrap()
+                .status,
+            0
+        )
+    };
+    stage_all();
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Initial".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    std::fs::rename(repo.join("Assets"), root.path().join("removed")).unwrap();
+    stage_all();
+    let staged = || {
+        let status = block_on(lore_repository_status(
+            test_operation_context(),
+            path.clone(),
+        ))
+        .unwrap();
+        assert_eq!(status.status, 0);
+        status
+            .events
+            .into_iter()
+            .filter(|e| {
+                e["tagName"] == "repositoryStatusFile"
+                    && e["data"]["flagStaged"] == true
+                    && e["data"]["action"] == "delete"
+                    && e["data"]["type"] == "file"
+            })
+            .map(|e| e["data"]["path"].as_str().unwrap().to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    assert_eq!(staged(), files.map(String::from).into());
+    let result = block_on(super::workspace::lore_unstage(
+        test_operation_context(),
+        path.clone(),
+        vec![files[1].into()],
+    ))
+    .unwrap();
+    assert_eq!(result.status, 0, "{:?}", result.events);
+    assert_eq!(staged(), [files[0].to_owned(), files[2].to_owned()].into());
+}
+
+#[test]
+fn staged_directory_delete_is_replaced_by_its_deleted_files() {
+    let status_event = |path: &str, node_type: &str, action: &str, staged: bool| {
+        serde_json::json!({
+            "tagName": "repositoryStatusFile",
+            "data": { "path": path, "type": node_type, "action": action, "flagStaged": staged }
+        })
+    };
+    let result = LoreOperationResult {
+        request_id: test_operation_context().request_id,
+        workspace_key: None,
+        operation: "repository.status",
+        status: 0,
+        duration_ms: 0,
+        events: vec![
+            status_event("Source/A.cpp", "file", "modify", true),
+            status_event("Source/Command", "directory", "delete", true),
+            status_event("Source/Empty", "directory", "delete", true),
+        ],
+    };
+    let directories = vec!["Source/Command".to_owned(), "Source/Empty".to_owned()];
+    let expanded_events = vec![
+        status_event("Source/Command/Relay.cpp", "file", "delete", true),
+        status_event("Source/Command/Relay.h", "file", "delete", true),
+        status_event("Source/CommandList.cpp", "file", "delete", true),
+        status_event("Source/Command/Unstaged.cpp", "file", "delete", false),
+    ];
+
+    let merged = merge_staged_directory_deletes(result, &directories, expanded_events);
+
+    assert_eq!(
+        merged.events,
+        vec![
+            status_event("Source/A.cpp", "file", "modify", true),
+            status_event("Source/Command/Relay.cpp", "file", "delete", true),
+            status_event("Source/Command/Relay.h", "file", "delete", true),
+            status_event("Source/Empty", "directory", "delete", true),
+        ]
+    );
+}
+
+#[test]
 fn structural_status_does_not_merge_across_stage_partitions() {
     let baseline_files = vec![RevisionTreeFile {
         path: "source.txt".to_owned(),
