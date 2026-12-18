@@ -51,7 +51,7 @@ structured formats stop content reads in both workspace and Revision views when 
 
 Depending on state and selection, the menu includes Open, External Diff/Merge, Save as
 Patch, Show in File Manager, Timeline, History, collaborative locks, Stage/Unstage,
-Discard, Stage all, Ignore paths/extensions, and Copy paths.
+Discard, Stage all, Ignore paths/extensions, **Mergeability**, and Copy paths.
 
 **Ignore selected paths/extensions** writes the rule to the shared `.loreignore`.
 **Ignore selected paths/extensions on this instance only** writes it to this Instance's own
@@ -59,6 +59,12 @@ Discard, Stage all, Ignore paths/extensions, and Copy paths.
 instead. Those rules apply only to this working copy, are
 never committed, use the `.loreignore` syntax, and, like `.loreignore`, apply only to paths
 Lore does not track yet. They can only exclude: Lore skips a `!` line with a warning.
+
+**Mergeability** sets or clears Lore’s per-file mergeability override for the selected files
+and stages the change for the next Revision: **Mark as unmergeable** forces Lore to treat
+the file as non-auto-mergeable, **Mark as mergeable** explicitly allows automatic merging,
+and **Follow repository rules (Auto)** clears the per-file override so repository rules
+apply again.
 
 If Lore has no recoverable file-level Stash, Stash is disabled with a reason. Save as
 Patch is a one-way export and is not presented as Stash.

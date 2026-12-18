@@ -7,12 +7,12 @@
 | 模块 | 职责 |
 | --- | --- |
 | `auth.rs` | 运行时信息、认证账户、仓库账户绑定和认证上下文刷新 |
-| `repository.rs` | 仓库探测、初始化、发布、克隆、状态、共享存储、锁、依赖、通知、配置入口与 View 入口 |
+| `repository.rs` | 仓库探测、初始化、发布、远端重命名、克隆、状态、共享存储、锁、依赖、通知、配置入口与 View 入口 |
 | `history.rs` | Revision 历史拓扑、元数据、详情、查找、Amend、Bisect 与 Restore |
 | `branch.rs` | Branch 查询、保护、Diff、Reset 和精确来源创建 |
 | `composition.rs` | 标签、Layer 与 Link 命令 |
 | `maintenance.rs` | Verify、Dump、Instance、远端信息和 GC |
-| `workspace.rs` | Stage、工作区 Diff、Revision 文件读取、预览、文件历史、外部工具、补丁和忽略规则 |
+| `workspace.rs` | Stage、工作区 Diff、Revision 文件读取、预览、文件历史、文件合并属性覆盖、外部工具、补丁和忽略规则 |
 | `operations.rs` | Commit、Sync、Push、Checkout、Cherry-pick、Revert、Merge、冲突、归档与工作区定位 |
 
 这些模块使用 `pub(crate)`，使 `lib.rs` 能直接注册 `#[tauri::command]` 生成的函数和隐藏宏。命令函数名没有变化，因此前端 IPC 契约保持不变。

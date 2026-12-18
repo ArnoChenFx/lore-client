@@ -39,7 +39,7 @@ unsaved so the destination cannot be ambiguous.
 
 | Control | Input/default | Exact effect |
 | --- | --- | --- |
-| **Remote repository name** | Prefilled from the local name, or from the server's canonical name when the same Repository ID already exists; up to 1000 characters; ASCII letters, digits, dot, underscore, hyphen | URL suffix used to create the remote. It does not rename the local repository. |
+| **Remote repository name** | Prefilled from the local name, or from the server's canonical name when the same Repository ID already exists; up to 1000 bytes; ASCII letters, digits, dot, underscore, hyphen (must not start with a dot) | URL suffix used to create the remote. It does not rename the local repository. |
 | **Remote description** | Optional, up to 4096 characters | Remote directory description, not a Revision message. |
 | **Publishing account** | Optional; lists signed-in Lore accounts and defaults to the repository binding when one exists | A selected account supplies Token Store credentials for Create and Push and becomes the binding for later remote operations. **Do not use an account** explicitly disables credentials for this publication, even when the repository has a binding. |
 | **Publish target** | Read-only server root plus name | Lets the user verify the complete destination. |
@@ -52,6 +52,15 @@ Partial success is reported by remote creation, configuration update, and Push s
 Client does not claim a remote rollback. A retry first checks the server by stable Repository
 ID: an existing ID with the same name skips duplicate creation and continues with configuration
 and Push; a different name reports the server's canonical name and prevents an overwrite.
+
+### Rename remote repository
+
+Shown when the repository has a saved Lore server address.
+
+| Control | Input/default | Exact effect |
+| --- | --- | --- |
+| **New remote repository name** | Prefilled from the current remote or local name; up to 1000 bytes; ASCII letters, digits, dot, underscore, hyphen, and slash-separated namespaces (no segment may start with a dot) | New repository path/name to apply on the remote server. |
+| **Rename Remote Repository** | Requires saved remote, no unsaved configuration edits, desktop capability, and a different non-empty name | Renames the repository on the remote server while keeping its stable **Repository ID** unchanged, so existing Instances, Links, and Layers continue working. |
 
 ## 2. Selective Sync View
 
@@ -270,7 +279,8 @@ unknown. Verify Fragment is read-only and does not automatically Heal.
 | **Instance ID** | Stable identity of one peer working directory. |
 | **Path** | Recorded working-directory location, which can become stale after a move. |
 | **Branch/Revision** | That Instance’s independent last state. |
-| **stale** | The failure reason comes from Lore and is shown as reported rather than guessed: path no longer exists, superseded by another Instance at that path, no checkout at that path, or an unknown reason (new codes are never relabelled as a known one). Verify disk before pruning. |
+| **VFS / Mount state** | Shown for virtual filesystem Instances (`SWFS`, `FUSE`) or unreadable VFS (`VFS unreadable`) together with mount status (`Mounted` / `Not mounted`). Ordinary local-disk Instances omit this summary. |
+| **stale** | The failure reason comes from Lore and is shown as reported rather than guessed: path no longer exists, superseded by another Instance at that path, no checkout at that path, registration metadata missing or unreadable, or an unknown reason (new codes are never relabelled as a known one). Verify disk before pruning. |
 | **Update current Instance path** | Re-registers only the currently open Instance. |
 | **Prune stale Instances** | Removes listed stale metadata records after confirmation. |
 | **Clone Instance** | Copies the current Instance into a new, independent working directory on the same Shared Store, keeping its revision, branch, and staged state. Choose an existing parent folder and a new single-level folder name; the destination must not exist yet. **Preview** asks Lore how the clone would be made without writing anything. **Clone…** previews again, shows the method in the confirmation, then runs. Where the volume can share data blocks (ReFS or Dev Drive on Windows; APFS, Btrfs, XFS, bcachefs) the clone takes almost no extra space. Elsewhere Lore refuses it unless **Allow copying** is on and the volume has room. Only Instances that use a Shared Store can be cloned. While the clone runs, other Lore commands on the same Shared Store wait. A failed clone removes what it copied. |
