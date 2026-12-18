@@ -14,6 +14,7 @@ import {
   pushBranch,
   runConflictAction,
   savePatchFile,
+  setFileUnmergeable,
   stageMove,
   stagePaths,
   unstagePaths
@@ -40,6 +41,7 @@ import type {
   DiffPreferences,
   ExternalDiffToolPreference,
   FileHistoryEntry,
+  LoreFileUnmergeableDecision,
   Repository,
   RepositoryFileReference,
   RepositorySnapshot,
@@ -562,6 +564,34 @@ export function useLocalChangeActions({
     [activeSnapshot, applicationMode, notify, runRepositoryMutation]
   )
 
+  const setChangeFilesUnmergeable = useCallback(
+    async (files: ChangeFile[], decision: LoreFileUnmergeableDecision) => {
+      if (!activeSnapshot || files.length === 0) return
+      const paths = files.filter((file) => file.status !== 'deleted').map(changeFilePath)
+      if (paths.length === 0) return
+      if (applicationMode === 'browser-demo') {
+        notify(t('browserDemoMode'), t('startDesktopAppSetFileUnmergeable'), 'warning')
+        return
+      }
+      await runRepositoryMutation(
+        'setFileUnmergeable',
+        (repository, operationContext) => setFileUnmergeable(repository.path, paths, decision, operationContext),
+        operationMessage('status.fileUnmergeableUpdated', {
+          count: paths.length,
+          decision: t(
+            decision === 'unmergeable'
+              ? 'fileMergeabilityUnmergeable'
+              : decision === 'mergeable'
+                ? 'fileMergeabilityMergeable'
+                : 'fileMergeabilityAuto'
+          )
+        }),
+        'changes'
+      )
+    },
+    [activeSnapshot, applicationMode, notify, runRepositoryMutation]
+  )
+
   const openFileHistory = useCallback(
     async (file: RepositoryFileReference, mode: 'timeline' | 'history', startRevision?: string) => {
       setFileHistoryRequest({ file, mode })
@@ -653,6 +683,7 @@ export function useLocalChangeActions({
     saveChangesPatch,
     discardChangeFiles,
     ignoreChangeFiles,
+    setChangeFilesUnmergeable,
     openFileHistory,
     closeFileHistory,
     createRevision

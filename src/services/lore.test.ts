@@ -33,7 +33,7 @@ import {
   parseRevisionInfo,
   projectRevisionHistory
 } from './lore/revisions'
-import { parseWorkingTreeDiffs } from './lore/workspace'
+import { parseFileUnmergeableEntries, parseWorkingTreeDiffs } from './lore/workspace'
 
 const repositoryPath = 'E:\\Worlds\\RealLore'
 /** Lore 零哈希的十六进制形态；用于模拟“远端未查询”。 */
@@ -1334,6 +1334,77 @@ describe('Lore event adapter', () => {
 
   it('returns null when the link info event is missing', () => {
     expect(parseLinkInfo([{ tagName: 'complete', data: { status: 0 } }])).toBeNull()
+  })
+
+  it('prefers v0.16.0 link branchName and falls back to branch ID when branchName is empty', () => {
+    const links = parseLinks([
+      {
+        tagName: 'linkEntry',
+        data: {
+          link: 'repo-a',
+          linkPath: 'Libs/A',
+          sourcePath: '/',
+          branch: '0123456789abcdef0123456789abcdef',
+          branchName: 'release/1.6',
+          revision: 'rev-a',
+          flags: 0
+        }
+      },
+      {
+        tagName: 'linkEntry',
+        data: {
+          link: 'repo-b',
+          linkPath: 'Libs/B',
+          sourcePath: '/',
+          branch: 'fedcba9876543210fedcba9876543210',
+          branchName: '',
+          revision: 'rev-b',
+          flags: 0
+        }
+      }
+    ])
+
+    expect(links.map((link) => link.branchName)).toEqual(['release/1.6', 'fedcba9876543210fedcba9876543210'])
+
+    const info = parseLinkInfo([
+      {
+        tagName: 'linkInfo',
+        data: {
+          entry: {
+            link: 'repo-b',
+            linkPath: 'Libs/B',
+            sourcePath: '/',
+            branch: 'fedcba9876543210fedcba9876543210',
+            branchName: '',
+            tracking: true,
+            revision: 'rev-b',
+            flags: 0
+          },
+          remoteRevision: '0000',
+          stagedState: 'none',
+          stagedFileCount: 0
+        }
+      }
+    ])
+    expect(info?.branchName).toBe('fedcba9876543210fedcba9876543210')
+  })
+
+  it('parses fileUnmergeable events with known and unknown sources', () => {
+    const entries = parseFileUnmergeableEntries([
+      { tagName: 'fileUnmergeable', data: { path: 'Content/Hero.uasset', unmergeable: true, source: 'file' } },
+      { tagName: 'fileUnmergeable', data: { path: 'Content/Map.umap', unmergeable: true, source: 'extensionList' } },
+      { tagName: 'fileUnmergeable', data: { path: 'Config/App.ini', unmergeable: false, source: 'neither' } },
+      { tagName: 'fileUnmergeable', data: { path: 'Offline.bin', unmergeable: false, source: 'listUnavailable' } },
+      { tagName: 'fileUnmergeable', data: { path: 'Future.dat', unmergeable: true, source: 'futureSource' } }
+    ])
+
+    expect(entries).toEqual([
+      { path: 'Content/Hero.uasset', unmergeable: true, source: 'file' },
+      { path: 'Content/Map.umap', unmergeable: true, source: 'extensionList' },
+      { path: 'Config/App.ini', unmergeable: false, source: 'neither' },
+      { path: 'Offline.bin', unmergeable: false, source: 'listUnavailable' },
+      { path: 'Future.dat', unmergeable: true, source: 'unknown' }
+    ])
   })
 
   it('preserves irreversible remote publication stages and provides safe retry guidance', () => {

@@ -222,6 +222,70 @@ pub async fn lore_file_reset(
     .await
 }
 
+/// 解析前端传入的文件级不可合并决策枚举；仅接受稳定字符串值。
+pub(super) fn parse_unmergeable_decision(
+    decision: &str,
+) -> Result<LoreUnmergeableDecision, LoreCommandError> {
+    match decision.trim() {
+        "unmergeable" => Ok(LoreUnmergeableDecision::Unmergeable),
+        "mergeable" => Ok(LoreUnmergeableDecision::Mergeable),
+        "auto" => Ok(LoreUnmergeableDecision::Auto),
+        _ => Err(LoreCommandError::new(
+            "invalid_unmergeable_decision",
+            "The file mergeability decision must be unmergeable, mergeable, or auto",
+        )),
+    }
+}
+
+/// 读取一个或多个文件在暂存修订中的不可合并状态及判定来源（文件自身或仓库扩展名列表）。
+#[tauri::command]
+pub async fn lore_file_unmergeable_show(
+    operation_context: OperationContext,
+    repository_path: String,
+    paths: Vec<String>,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    run_lore_task(operation_context, move || {
+        let globals = global_args(&repository_path)?;
+        let paths = validate_repository_relative_paths(paths)?;
+        run_operation("file.unmergeable-show", move |callback| {
+            lore::runtime().block_on(lore::file::unmergeable_show(
+                globals,
+                LoreFileUnmergeableShowArgs {
+                    paths: to_lore_array(paths),
+                },
+                callback,
+            ))
+        })
+    })
+    .await
+}
+
+/// 为指定文件设置独立的不可合并决策（unmergeable / mergeable / auto）并暂存到下次提交。
+#[tauri::command]
+pub async fn lore_file_unmergeable_set(
+    operation_context: OperationContext,
+    repository_path: String,
+    paths: Vec<String>,
+    decision: String,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    let decision = parse_unmergeable_decision(&decision)?;
+    run_lore_task(operation_context, move || {
+        let globals = global_args(&repository_path)?;
+        let paths = validate_repository_relative_paths(paths)?;
+        run_operation("file.unmergeable-set", move |callback| {
+            lore::runtime().block_on(lore::file::unmergeable_set(
+                globals,
+                LoreFileUnmergeableSetArgs {
+                    paths: to_lore_array(paths),
+                    decision,
+                },
+                callback,
+            ))
+        })
+    })
+    .await
+}
+
 /// 读取当前锚点 Revision 与工作区文件系统之间的 unified diff。
 ///
 /// 来源和目标 Revision 都留空是 Lore `file::diff` 的明确语义：来源使用当前实例

@@ -342,6 +342,7 @@ fn recover_conflict_session(
                 // 顶层 Revision 元数据无论此开关都会发出；关闭它避免遍历逐文件元数据。
                 delta: 0,
                 metadata: 0,
+                repository: Default::default(),
             },
             callback,
         ))

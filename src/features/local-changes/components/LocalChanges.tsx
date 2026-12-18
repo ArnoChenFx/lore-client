@@ -58,6 +58,7 @@ import type {
   ConflictSelection,
   ConflictSession,
   ExternalDiffToolPreference,
+  LoreFileUnmergeableDecision,
   LoreFileLock,
   ToastMessage
 } from '../../../types'
@@ -100,6 +101,7 @@ interface LocalChangesProps {
   onFileHistory: (file: ChangeFile, mode: 'timeline' | 'history') => void
   onDiscardFiles: (files: ChangeFile[]) => void
   onIgnoreFiles: (files: ChangeFile[], byExtension: boolean, instanceOnly?: boolean) => void
+  onSetFilesUnmergeable?: (files: ChangeFile[], decision: LoreFileUnmergeableDecision) => void
   onSavePatch: (files: ChangeFile[]) => void
   onAcquireFileLocks?: (files: ChangeFile[]) => void
   onReleaseFileLocks?: (files: ChangeFile[]) => void
@@ -499,6 +501,7 @@ export function LocalChanges({
   onFileHistory,
   onDiscardFiles,
   onIgnoreFiles,
+  onSetFilesUnmergeable,
   onSavePatch,
   onAcquireFileLocks = () => undefined,
   onReleaseFileLocks = () => undefined,
@@ -1162,6 +1165,7 @@ export function LocalChanges({
           onDiscard={onDiscardFiles}
           onStageAll={() => onStageAll(true)}
           onIgnore={onIgnoreFiles}
+          onSetUnmergeable={onSetFilesUnmergeable}
           onSavePatch={onSavePatch}
           onAcquireLocks={onAcquireFileLocks}
           onReleaseLocks={onReleaseFileLocks}

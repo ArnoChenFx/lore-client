@@ -1462,10 +1462,23 @@ describe('repository snapshot branch loading', () => {
       status: 0,
       durationMs: 1,
       events: [
-        { tagName: 'repositoryInstance', data: { instanceId: 'a', path: 'E:\\a', stale: 0 } },
-        { tagName: 'repositoryInstance', data: { instanceId: 'b', path: 'E:\\b', stale: 1 } },
-        { tagName: 'repositoryInstance', data: { instanceId: 'c', path: 'E:\\c', stale: 2 } },
-        { tagName: 'repositoryInstance', data: { instanceId: 'd', path: 'E:\\d', stale: 3 } },
+        {
+          tagName: 'repositoryInstance',
+          data: { instanceId: 'a', path: 'E:\\a', stale: 0, vfsType: 'none', mountState: 'notMounted' }
+        },
+        {
+          tagName: 'repositoryInstance',
+          data: { instanceId: 'b', path: 'E:\\b', stale: 1, vfsType: 'swfs', mountState: 'mounted' }
+        },
+        {
+          tagName: 'repositoryInstance',
+          data: { instanceId: 'c', path: 'E:\\c', stale: 2, vfsType: 'fuse', mountState: 'notMounted' }
+        },
+        {
+          tagName: 'repositoryInstance',
+          data: { instanceId: 'd', path: 'E:\\d', stale: 3, vfsType: 'unreadable', mountState: 'unknown' }
+        },
+        { tagName: 'repositoryInstance', data: { instanceId: 'm', path: 'E:\\m', stale: 4 } },
         // 未来新增的原因码只能归入 unknown，不得冒充某个已知原因。
         { tagName: 'repositoryInstance', data: { instanceId: 'e', path: 'E:\\e', stale: 9 } }
       ]
@@ -1478,7 +1491,16 @@ describe('repository snapshot branch loading', () => {
       'path-missing',
       'superseded',
       'no-checkout',
+      'metadata-missing',
       'unknown'
+    ])
+    expect(instances.map((instance) => [instance.vfsType, instance.mountState])).toEqual([
+      ['none', 'notMounted'],
+      ['swfs', 'mounted'],
+      ['fuse', 'notMounted'],
+      ['unreadable', 'unknown'],
+      [undefined, undefined],
+      [undefined, undefined]
     ])
   })
 

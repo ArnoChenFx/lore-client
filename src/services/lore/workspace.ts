@@ -4,12 +4,15 @@ import type {
   OperationContext,
   LoreDependencySelection,
   LoreEvent,
+  LoreFileUnmergeableDecision,
+  LoreFileUnmergeableEntry,
+  LoreFileUnmergeableSource,
   LoreOperationResult,
   WorkingTreeDiff
 } from '../../types'
 import { invokeLogged } from '../logging'
 import { invokeCommand, runOperation } from './core'
-import { readString } from './utils'
+import { readBoolean, readString } from './utils'
 
 export async function stagePaths(
   repositoryPath: string,
@@ -96,6 +99,51 @@ export async function resetFilesToRevision(
     },
     operationContext
   )
+}
+
+const FILE_UNMERGEABLE_SOURCES = new Set<LoreFileUnmergeableSource>([
+  'neither',
+  'file',
+  'extensionList',
+  'listUnavailable'
+])
+
+/** 从 `fileUnmergeable` 事件解析单文件不可合并状态及来源。 */
+export function parseFileUnmergeableEntries(events: LoreEvent[]): LoreFileUnmergeableEntry[] {
+  return events
+    .filter((event) => event.tagName === 'fileUnmergeable')
+    .map((event) => {
+      const rawSource = readString(event.data.source)
+      const source: LoreFileUnmergeableSource = FILE_UNMERGEABLE_SOURCES.has(rawSource as LoreFileUnmergeableSource)
+        ? (rawSource as LoreFileUnmergeableSource)
+        : 'unknown'
+      return {
+        path: readString(event.data.path),
+        unmergeable: readBoolean(event.data.unmergeable),
+        source
+      }
+    })
+}
+
+/** 读取指定路径在暂存修订中的不可合并状态及判定来源。 */
+export async function showFileUnmergeable(
+  repositoryPath: string,
+  paths: string[],
+  operationContext?: OperationContext
+): Promise<LoreFileUnmergeableEntry[]> {
+  const result = await runOperation('lore_file_unmergeable_show', { repositoryPath, paths }, operationContext)
+  return parseFileUnmergeableEntries(result.events)
+}
+
+/** 为指定路径设置独立的不可合并决策并暂存到下次提交。 */
+export async function setFileUnmergeable(
+  repositoryPath: string,
+  paths: string[],
+  decision: LoreFileUnmergeableDecision,
+  operationContext?: OperationContext
+): Promise<LoreFileUnmergeableEntry[]> {
+  const result = await runOperation('lore_file_unmergeable_set', { repositoryPath, paths, decision }, operationContext)
+  return parseFileUnmergeableEntries(result.events)
 }
 
 export async function commitRevision(

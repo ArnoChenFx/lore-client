@@ -18,5 +18,5 @@ export function normalizeOperationDetail(detail: string | OperationDetail): Oper
 /** Toast 与列表共用同一解析结果；列表会在切换语言时再次调用。 */
 export function resolveOperationDetail(detail: OperationDetail): string {
   if (detail.kind === 'text') return detail.text
-  return t(detail.key as never, detail.values)
+  return detail.values ? t(detail.key as never, detail.values) : t(detail.key as never)
 }

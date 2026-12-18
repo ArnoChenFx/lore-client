@@ -9,6 +9,7 @@ const REFRESH_NOTIFICATION_TAGS = new Set([
   'notificationBranchCreated',
   'notificationBranchDeleted',
   'notificationBranchPushed',
+  'notificationRepositoryRenamed',
   'notificationResourceLocked',
   'notificationResourceUnlocked'
 ])

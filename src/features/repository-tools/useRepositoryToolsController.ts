@@ -41,6 +41,7 @@ import {
   removeFileDependency,
   removeLayer,
   removeLink,
+  renameRepository,
   resetBranchLatest,
   restoreCurrentRevision,
   selectInstanceCloneParentDirectory,
@@ -115,6 +116,7 @@ interface RepositoryToolSession {
 const REPOSITORY_TOOL_BUSY_ACTIONS = new Set([
   'updateRepositoryConfiguration',
   'publishRepository',
+  'renameRepository',
   'pushBranch',
   'verifyRepository',
   'collectStorage',
@@ -1098,6 +1100,39 @@ export function useRepositoryToolsController({
     ]
   )
 
+  const renameActiveRepository = useCallback(
+    async (newName: string) => {
+      if (!activeSnapshot) return false
+      if (applicationMode !== 'tauri') {
+        notify(t('browserDemoMode'), t('startDesktopAppRenameRealRepository'), 'warning')
+        return false
+      }
+      const normalizedName = newName.trim()
+      if (!normalizedName) return false
+      const currentName = connectedRemoteName || activeSnapshot.repository.name
+      if (
+        !confirmLocalized(
+          t('confirm.renameRepository', {
+            currentName,
+            newName: normalizedName
+          })
+        )
+      ) {
+        return false
+      }
+      const renamed = await runRepositoryMutation(
+        'renameRepository',
+        (repository, operationContext) => renameRepository(repository.path, normalizedName, operationContext),
+        operationMessage('status.repositoryRenamed', { name: normalizedName })
+      )
+      if (renamed) {
+        setConnectedRemoteName(normalizedName)
+      }
+      return renamed
+    },
+    [activeSnapshot, applicationMode, connectedRemoteName, notify, runRepositoryMutation]
+  )
+
   /** 账户是设备级资源；登录、退出和列表不得要求先打开本地仓库。 */
   const runAuthAction = useCallback(
     async (
@@ -1173,6 +1208,7 @@ export function useRepositoryToolsController({
       onSaveConfiguration: (identity, remoteUrl) => void saveRepositoryConfiguration(identity, remoteUrl),
       onPublish: (identity, serverUrl, repositoryName, description, authUserId) =>
         void publishActiveRepository(identity, serverUrl, repositoryName, description, authUserId),
+      onRenameRepository: renameActiveRepository,
       onPushCurrentBranch: () => void pushCurrentRepository(),
       onPreviewView: previewActiveRepositoryView,
       onApplyView: applyActiveRepositoryView,
@@ -1405,6 +1441,7 @@ export function useRepositoryToolsController({
     releaseActiveFileLocks,
     removeActiveLayer,
     removeActiveLink,
+    renameActiveRepository,
     resetActiveBranchLatest,
     restoreActiveRevision,
     repositoryView,

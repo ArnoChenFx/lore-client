@@ -233,6 +233,12 @@ function localizeCommandError(error: Partial<LoreCommandError>, command: string)
   if (error.code === 'invalid_repository_relative_path') {
     return t('invalidRepositoryRelativePath')
   }
+  if (error.code === 'invalid_repository_id') {
+    return t('invalidRepositoryId')
+  }
+  if (error.code === 'invalid_unmergeable_decision') {
+    return t('invalidUnmergeableDecision')
+  }
   if (error.code === 'fragment_identifier_invalid') {
     return t('fragmentIdentifierInvalid')
   }
@@ -352,8 +358,10 @@ type LocalizedLoreErrorCodeKey =
   | 'loreErrorSlowDown'
   | 'loreErrorNotSupported'
   | 'loreErrorServiceUnavailable'
+  | 'loreErrorCancelled'
   | 'loreErrorBranchAdvanced'
   | 'loreErrorLinkPinsDiverge'
+  | 'loreErrorRepositoryRenameIncomplete'
   | 'loreErrorWouldBlock'
   | 'loreErrorOversized'
 
@@ -371,8 +379,10 @@ function localizedLoreErrorCodeKey(code: number): LocalizedLoreErrorCodeKey | nu
   if (code === 52) return 'loreErrorLinkDivergent'
   if (code === 9) return 'loreErrorNotSupported'
   if (code === 32) return 'loreErrorServiceUnavailable'
+  if (code === 33) return 'loreErrorCancelled'
   if (code === 41) return 'loreErrorBranchAdvanced'
   if (code === 53) return 'loreErrorLinkPinsDiverge'
+  if (code === 54) return 'loreErrorRepositoryRenameIncomplete'
   if (code === 55) return 'loreErrorWouldBlock'
   if (code === 118) return 'loreErrorOversized'
   return null

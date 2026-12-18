@@ -98,6 +98,7 @@ export function RepositoryToolsDialog({
   onRefresh,
   onSaveConfiguration,
   onPublish,
+  onRenameRepository,
   onPushCurrentBranch,
   onPreviewView,
   onApplyView,
@@ -171,6 +172,8 @@ export function RepositoryToolsDialog({
   const [remoteUrl, setRemoteUrl] = useState(repository.remoteUrl ?? '')
   const [remoteRepositoryName, setRemoteRepositoryName] = useState(connectedRemoteName || repository.name)
   const [remoteRepositoryNameDirty, setRemoteRepositoryNameDirty] = useState(false)
+  const [renameRepositoryDraft, setRenameRepositoryDraft] = useState(connectedRemoteName || repository.name)
+  const [renameRepositoryDirty, setRenameRepositoryDirty] = useState(false)
   const [remoteDescription, setRemoteDescription] = useState(connectedRemoteDescription)
   const [remoteDescriptionDirty, setRemoteDescriptionDirty] = useState(false)
   /*
@@ -242,6 +245,8 @@ export function RepositoryToolsDialog({
   const remoteNameSettled = useAdjustFromProps(remoteNameResetKey, () => {
     setRemoteRepositoryName(repository.name)
     setRemoteRepositoryNameDirty(false)
+    setRenameRepositoryDraft(repository.name)
+    setRenameRepositoryDirty(false)
     setRemoteDescription('')
     setRemoteDescriptionDirty(false)
   })
@@ -257,6 +262,14 @@ export function RepositoryToolsDialog({
     remoteNameSettled
   ) {
     setRemoteRepositoryName(connectedRemoteName)
+  }
+  if (
+    connectedRemoteName &&
+    !renameRepositoryDirty &&
+    renameRepositoryDraft !== connectedRemoteName &&
+    remoteNameSettled
+  ) {
+    setRenameRepositoryDraft(connectedRemoteName)
   }
 
   /*
@@ -871,6 +884,56 @@ export function RepositoryToolsDialog({
                     </span>
                   </footer>
                 </section>
+                {onRenameRepository && repository.remoteUrl?.trim() && (
+                  <section className="repository-publish" aria-labelledby="repository-rename-title">
+                    <header>
+                      <span>
+                        <Pencil size={16} />
+                      </span>
+                      <span>
+                        <strong id="repository-rename-title">{t('renameRemoteRepository')}</strong>
+                        <small>{t('renameRemoteRepositoryHint')}</small>
+                      </span>
+                    </header>
+                    <label className="repository-publish__field">
+                      <span>{t('newRemoteRepositoryName')}</span>
+                      <input
+                        value={renameRepositoryDraft}
+                        maxLength={1000}
+                        pattern="[A-Za-z0-9._/-]+"
+                        title={t('asciiLettersNumbersHyphensUnderscores_88f6')}
+                        spellCheck={false}
+                        onChange={(event) => {
+                          setRenameRepositoryDirty(true)
+                          setRenameRepositoryDraft(event.target.value)
+                        }}
+                      />
+                    </label>
+                    <footer>
+                      <small>{t('renameRemoteRepositoryIdUnchanged')}</small>
+                      <span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onRenameRepository(renameRepositoryDraft).then((renamed) => {
+                              if (renamed) setRenameRepositoryDirty(false)
+                            })
+                          }}
+                          disabled={
+                            loading ||
+                            configurationDirty ||
+                            !publishAvailable ||
+                            !renameRepositoryDraft.trim() ||
+                            renameRepositoryDraft.trim() === (connectedRemoteName || repository.name)
+                          }
+                        >
+                          <Pencil size={14} />
+                          {t('renameRemoteRepository')}
+                        </button>
+                      </span>
+                    </footer>
+                  </section>
+                )}
               </form>
             )}
             {tab === 'view' && (

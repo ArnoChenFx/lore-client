@@ -27,11 +27,12 @@ use lore::dependency::{
 };
 use lore::file::{
     LoreFileDiffArgs, LoreFileHashArgs, LoreFileHistoryArgs, LoreFileMetadataListArgs,
-    LoreFileResetArgs, LoreFileStageArgs, LoreFileStageMoveArgs, LoreFileUnstageArgs,
+    LoreFileResetArgs, LoreFileStageArgs, LoreFileStageMoveArgs, LoreFileUnmergeableSetArgs,
+    LoreFileUnmergeableShowArgs, LoreFileUnstageArgs,
 };
 use lore::interface::{
     LoreArray, LoreEvent, LoreEventCallback, LoreGlobalArgs, LoreMetadataType, LoreSharedStoreMode,
-    LoreString,
+    LoreString, LoreUnmergeableDecision,
 };
 use lore::layer::{
     LoreLayerAddArgs, LoreLayerListArgs, LoreLayerListStagedArgs, LoreLayerRemoveArgs,
@@ -50,8 +51,8 @@ use lore::repository::{
     LoreRepositoryInfoArgs, LoreRepositoryInstanceCloneArgs, LoreRepositoryInstanceListArgs,
     LoreRepositoryInstancePruneArgs, LoreRepositoryListArgs, LoreRepositoryMetadataClearArgs,
     LoreRepositoryMetadataGetArgs, LoreRepositoryMetadataSetArgs, LoreRepositoryReleaseArgs,
-    LoreRepositoryStatusArgs, LoreRepositoryUpdatePathArgs, LoreRepositoryVerifyFragmentArgs,
-    LoreRepositoryVerifyStateArgs, LoreVfsType,
+    LoreRepositoryRenameArgs, LoreRepositoryStatusArgs, LoreRepositoryUpdatePathArgs,
+    LoreRepositoryVerifyFragmentArgs, LoreRepositoryVerifyStateArgs, LoreVfsType,
 };
 use lore::revision::{
     LoreRevisionAmendArgs, LoreRevisionBisectArgs, LoreRevisionCherryPickAbortArgs,
