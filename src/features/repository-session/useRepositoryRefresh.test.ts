@@ -38,6 +38,12 @@ describe('repository refresh controller', () => {
     expect(
       isRepositoryRefreshNotification({
         repositoryPath: 'C:/repository',
+        event: { tagName: 'notificationRepositoryRenamed', data: { name: 'renamed', previousName: 'old' } }
+      })
+    ).toBe(true)
+    expect(
+      isRepositoryRefreshNotification({
+        repositoryPath: 'C:/repository',
         event: { tagName: 'unrelatedProgress', data: {} }
       })
     ).toBe(false)

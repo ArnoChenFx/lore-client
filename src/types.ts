@@ -982,7 +982,17 @@ export interface LoreMetadataEntry {
  * 指向另一个 Instance、`no-checkout`（3）该路径下读不到 `.lore/instance`；
  * `unknown` 保留未来可能出现的新原因码，不得编造语义。
  */
-export type LoreRepositoryInstanceStaleness = null | 'path-missing' | 'superseded' | 'no-checkout' | 'unknown'
+export type LoreRepositoryInstanceStaleness =
+  | null
+  | 'path-missing'
+  | 'superseded'
+  | 'no-checkout'
+  | 'metadata-missing'
+  | 'unknown'
+
+export type LoreRepositoryInstanceVfs = 'unknown' | 'none' | 'swfs' | 'fuse' | 'unreadable'
+
+export type LoreRepositoryInstanceMountState = 'unknown' | 'mounted' | 'notMounted'
 
 export interface LoreRepositoryInstance {
   id: string
@@ -991,6 +1001,20 @@ export interface LoreRepositoryInstance {
   branchId: string
   revision: string
   stale: LoreRepositoryInstanceStaleness
+  vfsType?: LoreRepositoryInstanceVfs
+  mountState?: LoreRepositoryInstanceMountState
+}
+
+/** 单文件的不可合并决策（Lore v0.16.0 `lore file unmergeable`）。 */
+export type LoreFileUnmergeableDecision = 'unmergeable' | 'mergeable' | 'auto'
+
+/** 决定文件不可合并性的来源：文件自身决策、仓库扩展名列表、均未命中或列表不可读。 */
+export type LoreFileUnmergeableSource = 'neither' | 'file' | 'extensionList' | 'listUnavailable' | 'unknown'
+
+export interface LoreFileUnmergeableEntry {
+  path: string
+  unmergeable: boolean
+  source: LoreFileUnmergeableSource
 }
 
 /**

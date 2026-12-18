@@ -9,6 +9,7 @@ import {
   FileDown,
   FileX2,
   FolderOpen,
+  GitMerge,
   LockKeyhole,
   LockKeyholeOpen,
   Minus,
@@ -23,7 +24,13 @@ import { createPortal } from 'react-dom'
 import { t } from '../../../i18n'
 import { changeFilePath, changeFilePathTransition, fileLockOwnerLabel } from '../../../shared/lib'
 import type { ContextMenuPoint } from '../../../shared/ui'
-import type { ChangeFile, ExternalDiffToolPreference, LoreFileLock, ToastMessage } from '../../../types'
+import type {
+  ChangeFile,
+  ExternalDiffToolPreference,
+  LoreFileLock,
+  LoreFileUnmergeableDecision,
+  ToastMessage
+} from '../../../types'
 
 export type ChangeMenuRequest = {
   files: ChangeFile[]
@@ -54,6 +61,7 @@ interface ChangeContextMenuProps {
   onStageAll: () => void
   /** `instanceOnly` 把规则写入当前 Instance 自己的忽略文件（不提交），而不是仓库的 `.loreignore`。 */
   onIgnore: (files: ChangeFile[], byExtension: boolean, instanceOnly?: boolean) => void
+  onSetUnmergeable?: (files: ChangeFile[], decision: LoreFileUnmergeableDecision) => void
   onSavePatch: (files: ChangeFile[]) => void
   onAcquireLocks: (files: ChangeFile[]) => void
   onReleaseLocks: (files: ChangeFile[]) => void
@@ -143,6 +151,7 @@ export function ChangeContextMenu({
   onDiscard,
   onStageAll,
   onIgnore,
+  onSetUnmergeable,
   onSavePatch,
   onAcquireLocks,
   onReleaseLocks,
@@ -150,7 +159,7 @@ export function ChangeContextMenu({
   onNotify
 }: ChangeContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
-  const [submenu, setSubmenu] = useState<'external' | 'merge' | 'ignore' | 'lock' | null>(null)
+  const [submenu, setSubmenu] = useState<'external' | 'merge' | 'ignore' | 'unmergeable' | 'lock' | null>(null)
   const [position, setPosition] = useState({
     left: request.x,
     top: request.y,
@@ -300,15 +309,15 @@ export function ChangeContextMenu({
     (path) => `${repositoryPath.replace(/[\\/]+$/, '')}${separator}${path.replaceAll('/', separator)}`
   )
 
-  const openSubmenu = (next: 'external' | 'merge' | 'ignore' | 'lock') => {
-    const capability = next === 'merge' ? 'external' : next
+  const openSubmenu = (next: 'external' | 'merge' | 'ignore' | 'unmergeable' | 'lock') => {
+    const capability = next === 'merge' ? 'external' : next === 'unmergeable' ? 'ignore' : next
     if (!canOpenChangeContextSubmenu(capability, { textFileCount: textFiles.length, busy: busy || mutationDisabled }))
       return
     setSubmenu(next)
   }
 
-  const toggleSubmenu = (next: 'external' | 'merge' | 'ignore' | 'lock') => {
-    const capability = next === 'merge' ? 'external' : next
+  const toggleSubmenu = (next: 'external' | 'merge' | 'ignore' | 'unmergeable' | 'lock') => {
+    const capability = next === 'merge' ? 'external' : next === 'unmergeable' ? 'ignore' : next
     if (!canOpenChangeContextSubmenu(capability, { textFileCount: textFiles.length, busy: busy || mutationDisabled }))
       return
     setSubmenu((current) => (current === next ? null : next))
@@ -684,6 +693,51 @@ export function ChangeContextMenu({
           </div>
         )}
       </div>
+      {onSetUnmergeable && (
+        <div
+          className="context-submenu-host"
+          onPointerEnter={() => openSubmenu('unmergeable')}
+          onPointerLeave={() => setSubmenu(null)}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            aria-haspopup="menu"
+            aria-expanded={submenu === 'unmergeable'}
+            disabled={!canOpenIgnoreSubmenu || files.every((file) => file.status === 'deleted')}
+            onFocus={() => openSubmenu('unmergeable')}
+            onClick={() => toggleSubmenu('unmergeable')}
+          >
+            <GitMerge size={15} />
+            <span>{t('fileMergeability')}</span>
+            <ChevronRight size={13} />
+          </button>
+          {canOpenIgnoreSubmenu && !files.every((file) => file.status === 'deleted') && submenu === 'unmergeable' && (
+            <div className={submenuClassName} role="menu">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => closeThen(() => onSetUnmergeable(files, 'unmergeable'))}
+              >
+                <GitMerge size={14} />
+                <span>{t('fileMergeabilitySetUnmergeable')}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => closeThen(() => onSetUnmergeable(files, 'mergeable'))}
+              >
+                <GitMerge size={14} />
+                <span>{t('fileMergeabilitySetMergeable')}</span>
+              </button>
+              <button type="button" role="menuitem" onClick={() => closeThen(() => onSetUnmergeable(files, 'auto'))}>
+                <GitMerge size={14} />
+                <span>{t('fileMergeabilitySetAuto')}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {/*<button type="button" role="menuitem" disabled>
         <Archive size={15} />
         <span>

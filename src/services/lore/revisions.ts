@@ -34,20 +34,30 @@ import {
 } from './utils'
 import { parseWorkingTreeDiffs } from './workspace'
 
-/** 读取 Revision 信息、父节点、Delta 与元数据。 */
+/** 读取 Revision 信息、父节点、Delta 与元数据；传入 repositoryId 可读取关联仓库的修订。 */
 export async function loadRevisionInfo(
   repositoryPath: string,
   revision: string,
-  operationContext?: OperationContext
+  operationContext?: OperationContext,
+  repositoryId?: string
 ): Promise<LoreRevisionInfo> {
+  const normalizedRepositoryId = repositoryId?.trim() || undefined
   const result = await runOperation(
     'lore_revision_info',
-    {
-      repositoryPath,
-      revision,
-      includeDelta: true,
-      includeMetadata: true
-    },
+    normalizedRepositoryId
+      ? {
+          repositoryPath,
+          revision,
+          includeDelta: true,
+          includeMetadata: true,
+          repositoryId: normalizedRepositoryId
+        }
+      : {
+          repositoryPath,
+          revision,
+          includeDelta: true,
+          includeMetadata: true
+        },
     operationContext
   )
   return parseRevisionInfo(result.events)

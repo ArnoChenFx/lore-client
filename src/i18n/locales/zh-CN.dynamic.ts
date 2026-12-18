@@ -242,6 +242,8 @@ const zhCNDynamic = {
     initializedButFirstReadFailed: '仓库已初始化，但首次读取失败：{{message}}',
     repositoryCreatedAndPushed: '{{url}} 已创建，当前分支 {{branch}} 已推送',
     repositoryPublishedAndPushed: '{{url}} 已连接，当前分支 {{branch}} 已推送',
+    repositoryRenamed: '远端仓库已重命名为“{{name}}”',
+    fileUnmergeableUpdated: '已将 {{count}} 个文件的合并属性设置为“{{decision}}”并暂存到下次提交',
     demoWouldCreateBranch: '桌面应用会从 {{source}}@{{revision}} 创建并切换到 {{name}}',
     createdBranchAttached: '已从 {{source}}@{{revision}} 创建并附着 {{name}}',
     demoWouldCreateTag: '桌面应用会在 {{source}}@{{revision}} 创建仓库共享标签“{{name}}”',
@@ -338,6 +340,8 @@ const zhCNDynamic = {
       '确定按 {{count}} 个根文件同步当前工作区？递归深度为 {{depth}}；不在依赖闭包中的文件可能不再物化。',
     archiveScope: '归档远端作用域“{{name}}”（{{id}}）？其名称将被释放，现有分支保留。请保存 ID 以便恢复。',
     renameScope: '将远端作用域“{{name}}”重命名为“{{newName}}”？',
+    renameRepository:
+      '确定将远端仓库“{{currentName}}”重命名为“{{newName}}”？Repository ID 保持不变，现有实例、Link 和 Layer 仍可继续工作。',
     protectBranch: '确定保护分支“{{branch}}”？后续写入将受 Lore 的保护策略约束。',
     unprotectBranch: '确定移除分支“{{branch}}”的保护？后续写入将不再受该保护标记约束。',
     resetBranchLatest:

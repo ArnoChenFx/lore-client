@@ -145,10 +145,14 @@ pub async fn lore_branch_diff(
                     target: target.into(),
                     path: path.into(),
                     /*
-                     * 审计界面只做只读比较，不应在预览阶段尝试自动合并冲突。
+                     * 审计界面只做只读比较，不应在预览阶段尝试自动合并冲突，也不拉取逐文件补丁。
                      * 真正 Merge 仍走已有的确认与冲突会话流程。
                      */
                     auto_resolve: 0,
+                    file_diff: 0,
+                    context_lines: 0,
+                    ignore_whitespace_eol: 0,
+                    ignore_whitespace_inline: 0,
                 },
                 callback,
             ))

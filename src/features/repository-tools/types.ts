@@ -90,6 +90,7 @@ export interface RepositoryToolsDialogProps {
     description: string,
     authUserId?: string
   ) => void
+  onRenameRepository?: (newName: string) => Promise<boolean>
   onPushCurrentBranch: () => void
   onPreviewView: (content: string) => Promise<RepositoryViewPreview>
   onApplyView: (content: string) => Promise<boolean>

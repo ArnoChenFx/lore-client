@@ -116,4 +116,22 @@ describe('RepositoryToolsDialog publishing account', () => {
       expect(selectedAccount).toBe(`user-${index}`)
     })
   })
+
+  it('shows the remote repository rename section only when a remote URL and rename handler are present', () => {
+    const withRemote = renderToStaticMarkup(
+      <RepositoryToolsDialog {...createDialogProps({ onRenameRepository: async () => true })} />
+    )
+    expect(withRemote).toContain('重命名远端仓库')
+    expect(withRemote).toContain('新的远端仓库名称')
+
+    const localOnly = renderToStaticMarkup(
+      <RepositoryToolsDialog
+        {...createDialogProps({
+          repository: { ...createDialogProps().repository, remoteUrl: undefined },
+          onRenameRepository: async () => true
+        })}
+      />
+    )
+    expect(localOnly).not.toContain('重命名远端仓库')
+  })
 })

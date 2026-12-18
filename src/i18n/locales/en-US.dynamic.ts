@@ -251,6 +251,9 @@ const enUSDynamic = {
     initializedButFirstReadFailed: 'Repository initialized, but the first read failed: {{message}}',
     repositoryCreatedAndPushed: '{{url}} was created; current branch {{branch}} was pushed',
     repositoryPublishedAndPushed: '{{url}} is connected; current branch {{branch}} was pushed',
+    repositoryRenamed: 'Remote repository renamed to “{{name}}”',
+    fileUnmergeableUpdated:
+      'Updated mergeability to {{decision}} for {{count}} file(s) and staged for the next revision',
     demoWouldCreateBranch: 'The desktop app would create from {{source}}@{{revision}} and switch to {{name}}',
     createdBranchAttached: 'Created from {{source}}@{{revision}} and attached {{name}}',
     demoWouldCreateTag: 'The desktop app would create shared repository tag “{{name}}” at {{source}}@{{revision}}',
@@ -357,6 +360,8 @@ const enUSDynamic = {
     archiveScope:
       'Archive remote scope “{{name}}” ({{id}})? This frees the name and keeps its branches. Save the ID to restore it.',
     renameScope: 'Rename remote scope “{{name}}” to “{{newName}}”?',
+    renameRepository:
+      'Rename remote repository “{{currentName}}” to “{{newName}}”? Its Repository ID stays unchanged so instances, Links, and Layers keep working.',
     protectBranch: 'Protect branch “{{branch}}”? Future writes will be constrained by Lore protection policy.',
     unprotectBranch:
       'Remove protection from branch “{{branch}}”? Future writes will no longer be constrained by this flag.',

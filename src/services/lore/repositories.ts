@@ -157,6 +157,15 @@ export async function publishRepository(
   return result
 }
 
+/** 在远端重命名当前仓库，保持 Repository ID 不变（实例、Link 与 Layer 继续有效）。 */
+export async function renameRepository(
+  repositoryPath: string,
+  newName: string,
+  operationContext?: OperationContext
+): Promise<LoreOperationResult> {
+  return runOperation('lore_repository_rename', { repositoryPath, newName: newName.trim() }, operationContext)
+}
+
 /** 把发布的部分成功状态转换为可直接展示、可安全重试的中文说明。 */
 export function repositoryPublishFailureMessage(result: LoreRepositoryPublishResult): string {
   if (result.failureCode === 'remote_repository_name_mismatch' && result.existingRemoteName) {

@@ -585,6 +585,7 @@ function App() {
     saveChangesPatch,
     discardChangeFiles,
     ignoreChangeFiles,
+    setChangeFilesUnmergeable,
     openFileHistory,
     closeFileHistory,
     createRevision
@@ -1087,6 +1088,7 @@ function App() {
                 onIgnoreFiles={(files, byExtension, instanceOnly) =>
                   void ignoreChangeFiles(files, byExtension, instanceOnly)
                 }
+                onSetFilesUnmergeable={(files, decision) => void setChangeFilesUnmergeable(files, decision)}
                 onSavePatch={(files) => void saveChangesPatch(files)}
                 onAcquireFileLocks={(files) => void acquireActiveFileLocks(files.map(changeFilePath))}
                 onReleaseFileLocks={(files) => void releaseActiveFileLocks(files.map(changeFilePath))}

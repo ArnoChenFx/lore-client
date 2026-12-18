@@ -5149,3 +5149,129 @@ fn merge_link_conflict_retains_mount_and_both_pins_from_lore() {
     })])
     .is_err());
 }
+
+#[test]
+fn v016_error_codes_and_repository_name_validation_match_upstream() {
+    assert_eq!(lore_error_code_name(194), Some("CallsStillRunning"));
+    assert_eq!(lore_error_code_name(195), Some("ShutDownInCallback"));
+    assert!(validate_repository_name("valid-repo_1.0").is_ok());
+    assert!(validate_repository_name(".hidden").is_err());
+    assert!(validate_remote_repository_name("team/.hidden").is_err());
+    assert!(validate_remote_repository_name("team/project").is_ok());
+
+    assert_eq!(
+        workspace::parse_unmergeable_decision("unmergeable").unwrap(),
+        LoreUnmergeableDecision::Unmergeable
+    );
+    assert_eq!(
+        workspace::parse_unmergeable_decision("mergeable").unwrap(),
+        LoreUnmergeableDecision::Mergeable
+    );
+    assert_eq!(
+        workspace::parse_unmergeable_decision("auto").unwrap(),
+        LoreUnmergeableDecision::Auto
+    );
+    assert_eq!(
+        workspace::parse_unmergeable_decision("invalid")
+            .unwrap_err()
+            .code,
+        "invalid_unmergeable_decision"
+    );
+}
+
+#[test]
+fn v016_file_unmergeable_roundtrip_and_revision_repository_id_validation() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo_dir = temp.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let repo_path = repo_dir.to_string_lossy().into_owned();
+
+    let _scope = test_operation_scope();
+    let init = initialize_repository(
+        &repo_path,
+        "unmergeable-test",
+        "",
+        "Tester <t@e.co>",
+        None,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(init.result.status, 0);
+
+    fs::write(repo_dir.join("asset.txt"), "initial").unwrap();
+    let staged = tauri::async_runtime::block_on(workspace::lore_stage(
+        test_operation_context(),
+        repo_path.clone(),
+        vec!["asset.txt".to_owned()],
+    ))
+    .unwrap();
+    assert_eq!(staged.status, 0);
+    let committed = tauri::async_runtime::block_on(operations::lore_commit(
+        test_operation_context(),
+        repo_path.clone(),
+        "initial commit".to_owned(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(committed.status, 0);
+
+    let set_unmergeable = tauri::async_runtime::block_on(workspace::lore_file_unmergeable_set(
+        test_operation_context(),
+        repo_path.clone(),
+        vec!["asset.txt".to_owned()],
+        "unmergeable".to_owned(),
+    ))
+    .unwrap();
+    assert_eq!(set_unmergeable.status, 0);
+    let set_event = set_unmergeable
+        .events
+        .iter()
+        .find(|event| event["tagName"] == "fileUnmergeable")
+        .expect("fileUnmergeable event");
+    assert_eq!(set_event["data"]["path"], "asset.txt");
+    assert_eq!(set_event["data"]["unmergeable"], true);
+    assert_eq!(set_event["data"]["source"], "file");
+
+    let shown = tauri::async_runtime::block_on(workspace::lore_file_unmergeable_show(
+        test_operation_context(),
+        repo_path.clone(),
+        vec!["asset.txt".to_owned()],
+    ))
+    .unwrap();
+    assert_eq!(shown.status, 0);
+    let show_event = shown
+        .events
+        .iter()
+        .find(|event| event["tagName"] == "fileUnmergeable")
+        .expect("fileUnmergeable event from show");
+    assert_eq!(show_event["data"]["unmergeable"], true);
+    assert_eq!(show_event["data"]["source"], "file");
+
+    let reset_auto = tauri::async_runtime::block_on(workspace::lore_file_unmergeable_set(
+        test_operation_context(),
+        repo_path.clone(),
+        vec!["asset.txt".to_owned()],
+        "auto".to_owned(),
+    ))
+    .unwrap();
+    assert_eq!(reset_auto.status, 0);
+    let auto_event = reset_auto
+        .events
+        .iter()
+        .find(|event| event["tagName"] == "fileUnmergeable")
+        .expect("fileUnmergeable event after auto");
+    assert_eq!(auto_event["data"]["unmergeable"], false);
+    assert_eq!(auto_event["data"]["source"], "neither");
+
+    let bad_repo_err = tauri::async_runtime::block_on(history::lore_revision_info(
+        test_operation_context(),
+        repo_path,
+        "1".to_owned(),
+        false,
+        false,
+        Some("not-a-valid-hex-id".to_owned()),
+    ))
+    .unwrap_err();
+    assert_eq!(bad_repo_err.code, "invalid_repository_id");
+}

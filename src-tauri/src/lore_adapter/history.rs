@@ -485,6 +485,9 @@ pub async fn lore_metadata_list(
 }
 
 /// 读取精确 Revision 的基础信息、父节点、文件 Delta 与元数据。
+///
+/// `repository_id` 留空或全零时读取当前实例所属仓库；传入其他仓库 ID（例如 Link
+/// 关联仓库）时通过当前实例连接读取对应仓库的 Revision。
 #[tauri::command]
 pub async fn lore_revision_info(
     operation_context: OperationContext,
@@ -492,8 +495,24 @@ pub async fn lore_revision_info(
     revision: String,
     include_delta: bool,
     include_metadata: bool,
+    repository_id: Option<String>,
 ) -> Result<LoreOperationResult, LoreCommandError> {
     let revision = validate_revision(&revision)?;
+    let repository = match repository_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => value
+            .parse::<lore_revision::lore::RepositoryId>()
+            .map_err(|_| {
+                LoreCommandError::new(
+                    "invalid_repository_id",
+                    "The repository ID must be a valid 32-character hexadecimal Lore identifier",
+                )
+            })?,
+        None => Default::default(),
+    };
     run_lore_task(operation_context, move || {
         let globals = global_args(&repository_path)?;
         run_operation("revision.info", move |callback| {
@@ -503,6 +522,7 @@ pub async fn lore_revision_info(
                     revision: revision.into(),
                     delta: u8::from(include_delta),
                     metadata: u8::from(include_metadata),
+                    repository,
                 },
                 callback,
             ))

@@ -11,7 +11,9 @@ import type {
   LoreDiagnosticReport,
   LoreOperationResult,
   LoreRepositoryInstance,
-  LoreRepositoryInstanceStaleness
+  LoreRepositoryInstanceMountState,
+  LoreRepositoryInstanceStaleness,
+  LoreRepositoryInstanceVfs
 } from '../../types'
 import { LoreOperationError, invokeCommand, runOperation } from './core'
 import { normalizeDisplayPath, readBoolean, readInstanceId, readNumber, readString } from './utils'
@@ -86,7 +88,7 @@ export async function dumpRepositoryState(
   )
 }
 
-/** 读取全部本地 Instance，并保留 Core 判定的 stale 标记。 */
+/** 读取全部本地 Instance，并保留 Core 判定的 stale、VFS 与挂载状态。 */
 export async function listRepositoryInstances(
   repositoryPath: string,
   operationContext?: OperationContext
@@ -100,25 +102,41 @@ export async function listRepositoryInstances(
       branchName: readString(event.data.branchName),
       branchId: readString(event.data.branch),
       revision: readString(event.data.revision),
-      stale: readInstanceStaleness(event.data.stale)
+      stale: readInstanceStaleness(event.data.stale),
+      vfsType: readInstanceVfs(event.data.vfsType),
+      mountState: readInstanceMountState(event.data.mountState)
     }))
 }
 
 /**
- * 把 Lore 的 `stale` 字段归一化为稳定三态。
+ * 把 Lore 的 `stale` 字段归一化为稳定原因枚举。
  *
- * Lore 0.10.0 把该字段从布尔值细化为原因码：
- * `1` 路径已不存在、`2` 该路径的 `.lore/instance` 指向另一个 Instance（被重建或
- * 重新 Clone 取代）、`3` 该路径下读不到 `.lore/instance`。无法识别的数值仍算失效，
- * 但归入 `unknown`，不得编造原因。
+ * `1` 路径已不存在、`2` 该路径的 `.lore/instance` 指向另一个 Instance（被重建、
+ * 重新 Clone 取代或位于另一目录）、`3` 该路径下读不到 `.lore/instance`、`4` 本地 Store
+ * 中的登记数据缺失或损坏。无法识别的数值仍算失效，归入 `unknown`，不得编造原因。
  */
 function readInstanceStaleness(value: unknown): LoreRepositoryInstanceStaleness {
   if (typeof value !== 'number') return readBoolean(value) ? 'unknown' : null
   if (value === 0) return null
   if (value === 2) return 'superseded'
   if (value === 3) return 'no-checkout'
+  if (value === 4) return 'metadata-missing'
   if (value === 1) return 'path-missing'
   return 'unknown'
+}
+
+function readInstanceVfs(value: unknown): LoreRepositoryInstanceVfs | undefined {
+  if (value === 'unknown' || value === 'none' || value === 'swfs' || value === 'fuse' || value === 'unreadable') {
+    return value
+  }
+  return undefined
+}
+
+function readInstanceMountState(value: unknown): LoreRepositoryInstanceMountState | undefined {
+  if (value === 'unknown' || value === 'mounted' || value === 'notMounted') {
+    return value
+  }
+  return undefined
 }
 
 export async function pruneRepositoryInstances(

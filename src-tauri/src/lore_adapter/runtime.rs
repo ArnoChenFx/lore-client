@@ -420,15 +420,14 @@ pub(super) fn validate_repository_name(repository_name: &str) -> Result<String, 
     let repository_name = repository_name.trim();
     let valid = !repository_name.is_empty()
         && repository_name.len() <= 1_000
+        && !repository_name.starts_with('.')
         && repository_name.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
-        })
-        && repository_name != "."
-        && repository_name != "..";
+        });
     if !valid {
         return Err(LoreCommandError::new(
             "invalid_repository_name",
-            "The repository name may contain only ASCII letters, digits, hyphens, underscores, and dots, and must not exceed 1000 bytes",
+            "The repository name may contain only ASCII letters, digits, hyphens, underscores, and dots, must not start with a dot, and must not exceed 1000 bytes",
         ));
     }
     Ok(repository_name.to_owned())
@@ -1196,6 +1195,8 @@ pub(super) fn lore_error_code_name(code: i32) -> Option<&'static str> {
         120 => "InefficientCompression",
         // 库生命周期（193–200）
         193 => "ShutDown",
+        194 => "CallsStillRunning",
+        195 => "ShutDownInCallback",
         _ => return None,
     };
     Some(name)

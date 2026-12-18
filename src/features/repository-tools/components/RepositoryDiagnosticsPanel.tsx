@@ -37,11 +37,31 @@ interface RepositoryDiagnosticsPanelProps {
  */
 function instanceStalenessLabelKey(
   staleness: Exclude<LoreRepositoryInstanceStaleness, null>
-): 'instanceStalePathMissing' | 'instanceStaleSuperseded' | 'instanceStaleNoCheckout' | 'instanceStaleUnknown' {
+):
+  | 'instanceStalePathMissing'
+  | 'instanceStaleSuperseded'
+  | 'instanceStaleNoCheckout'
+  | 'instanceStaleMetadataMissing'
+  | 'instanceStaleUnknown' {
   if (staleness === 'path-missing') return 'instanceStalePathMissing'
   if (staleness === 'superseded') return 'instanceStaleSuperseded'
   if (staleness === 'no-checkout') return 'instanceStaleNoCheckout'
+  if (staleness === 'metadata-missing') return 'instanceStaleMetadataMissing'
   return 'instanceStaleUnknown'
+}
+
+/** 仅对虚拟实例或异常 VFS 展示 VFS 与挂载状态，避免给普通磁盘实例增加无关噪声。 */
+function formatInstanceVfsSummary(instance: LoreRepositoryInstance, translate: (key: string) => string): string | null {
+  const parts: string[] = []
+  if (instance.vfsType === 'swfs') parts.push('SWFS')
+  else if (instance.vfsType === 'fuse') parts.push('FUSE')
+  else if (instance.vfsType === 'unreadable') parts.push(translate('instanceVfsUnreadable'))
+
+  const isVirtual = instance.vfsType === 'swfs' || instance.vfsType === 'fuse'
+  if (instance.mountState === 'mounted') parts.push(translate('instanceMounted'))
+  else if (isVirtual && instance.mountState === 'notMounted') parts.push(translate('instanceNotMounted'))
+
+  return parts.length > 0 ? parts.join(' · ') : null
 }
 
 /** 只读诊断、受控 Heal 与 Instance 维护的统一高级工作区。 */
@@ -286,16 +306,20 @@ export function RepositoryDiagnosticsPanel({
             </TextButton>
           </div>
           <ul className="repository-instance-list">
-            {instances.map((instance) => (
-              <li key={instance.id} className={instance.stale ? 'is-stale' : ''}>
-                <strong>{instance.path || t('unknownPath')}</strong>
-                <small>
-                  {instance.branchName || '—'} · {instance.revision.slice(0, 8) || '—'}
-                </small>
-                {/* 失效原因由 Lore `stale` 原因码决定，不在界面自行推测。 */}
-                {instance.stale && <em>{t(instanceStalenessLabelKey(instance.stale))}</em>}
-              </li>
-            ))}
+            {instances.map((instance) => {
+              const vfsSummary = formatInstanceVfsSummary(instance, (key) => t(key as never))
+              return (
+                <li key={instance.id} className={instance.stale ? 'is-stale' : ''}>
+                  <strong>{instance.path || t('unknownPath')}</strong>
+                  <small>
+                    {instance.branchName || '—'} · {instance.revision.slice(0, 8) || '—'}
+                    {vfsSummary ? ` · ${vfsSummary}` : ''}
+                  </small>
+                  {/* 失效原因由 Lore `stale` 原因码决定，不在界面自行推测。 */}
+                  {instance.stale && <em>{t(instanceStalenessLabelKey(instance.stale))}</em>}
+                </li>
+              )
+            })}
           </ul>
           {/*
            * 清理失效 Instance 是不可逆维护动作，必须与刷新、路径更新等普通操作

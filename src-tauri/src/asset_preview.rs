@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 const MAX_DIRECTORY_ENTRIES: usize = 500;
 const MAX_DECLARED_ENTRIES: usize = 100_000;
@@ -443,7 +443,10 @@ fn parse_zip_directory(bytes: &[u8]) -> Result<StructuredAssetPreview, AssetPrev
         let file = archive_reader
             .by_index(index)
             .map_err(|error| AssetPreviewError::invalid("ZIP", error.to_string()))?;
-        let path = file.name().chars().take(MAX_PATH_BYTES).collect::<String>();
+        let name = file
+            .name()
+            .map_err(|error| AssetPreviewError::invalid("ZIP", error.to_string()))?;
+        let path = name.chars().take(MAX_PATH_BYTES).collect::<String>();
         entries.push(ArchivePreviewEntry {
             path,
             kind: if file.is_dir() { "directory" } else { "file" },
@@ -2205,22 +2208,18 @@ pub fn prepare_preview_payload(
 /// usvg 的默认字符串解析器会把 href 当成本地路径读取，因此这里必须同时拒绝字符串
 /// 与 data URL 资源；脚本、链接和事件属性不会进入渲染树。最终 WebView 只收到 PNG。
 fn rasterize_svg_preview(bytes: &[u8]) -> Result<(&'static str, Vec<u8>), AssetPreviewError> {
-    static FONT_DATABASE: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    static FONT_RESOLVER: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
 
-    let mut options = resvg::usvg::Options::default();
-    options.image_href_resolver = resvg::usvg::ImageHrefResolver {
-        resolve_data: Box::new(|_, _, _| None),
-        resolve_string: Box::new(|_, _| None),
+    let options = resvg::usvg::Options::default();
+    let resolvers = resvg::usvg::Resolvers {
+        image_href: resvg::usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        font: FONT_RESOLVER.get_or_init(resvg::usvg::FontdbResolver::system),
     };
-    options.fontdb = FONT_DATABASE
-        .get_or_init(|| {
-            let mut database = resvg::usvg::fontdb::Database::new();
-            database.load_system_fonts();
-            Arc::new(database)
-        })
-        .clone();
 
-    let tree = resvg::usvg::Tree::from_data(bytes, &options).map_err(|error| {
+    let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|error| {
         AssetPreviewError::decode_failed(format!("Failed to parse SVG preview: {error}"))
     })?;
     let source_size = tree.size();

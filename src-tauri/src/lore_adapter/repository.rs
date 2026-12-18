@@ -79,6 +79,30 @@ pub async fn lore_repository_publish(
     .await
 }
 
+/// 在远端重命名当前仓库，保持 Repository ID 不变（实例、Link 与 Layer 继续有效）。
+#[tauri::command]
+pub async fn lore_repository_rename(
+    operation_context: OperationContext,
+    repository_path: String,
+    new_name: String,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    let new_name = validate_remote_repository_name(&new_name)?;
+    run_lore_task(operation_context, move || {
+        let globals = global_args(&repository_path)?;
+        run_operation("repository.rename", move |callback| {
+            lore::runtime().block_on(lore::repository::rename(
+                globals,
+                LoreRepositoryRenameArgs {
+                    repository_url: LoreString::default(),
+                    name: new_name.into(),
+                },
+                callback,
+            ))
+        })
+    })
+    .await
+}
+
 /// 读取 Lore 服务器公开的仓库目录。
 ///
 /// 列表操作不依赖本地工作区，也不会对服务器执行写入；前端可以用它先确认

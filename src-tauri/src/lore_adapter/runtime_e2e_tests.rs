@@ -730,15 +730,25 @@ fn instance_clone_matches_the_real_lore_event_contract() {
         repository_text.clone(),
     ))
     .expect("the instance list");
-    let listed: Vec<String> = list
+    let listed_events: Vec<&Value> = list
         .events
         .iter()
         .filter(|event| event["tagName"] == "repositoryInstance")
+        .collect();
+    let listed: Vec<String> = listed_events
+        .iter()
         .map(|event| instance_id_hex(&event["data"]["instanceId"]))
         .collect();
     assert!(
         listed.contains(&source_id) && listed.contains(&new_id),
         "{listed:?}"
+    );
+    assert!(
+        listed_events
+            .iter()
+            .all(|event| event["data"]["vfsType"] == "none"
+                && event["data"]["mountState"] == "notMounted"),
+        "expected v0.16.0 vfsType/mountState on ordinary instances: {listed_events:?}"
     );
 
     // The destination exists now, so the Rust boundary refuses another clone to it.
