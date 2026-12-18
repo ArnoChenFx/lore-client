@@ -97,7 +97,7 @@ pub async fn lore_push(
                 globals,
                 LoreBranchPushArgs {
                     branch: branch.unwrap_or_default().into(),
-                    fast_forward_merge: 0,
+                    fast_forward_merge: 1,
                 },
                 callback,
             ))
