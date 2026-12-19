@@ -147,6 +147,7 @@ export {
   discardWorkspaceFiles,
   ignoreWorkspacePaths,
   loadWorkingTreeDiff,
+  loadWorkspaceDirectoryEntries,
   openWorkspace,
   openWorkspaceFile,
   parseFileUnmergeableEntries,

@@ -16,6 +16,7 @@ export * from './LazyViewBoundary'
 export * from './ModelCanvasPreview'
 export * from './PaneResizer'
 export * from './PdfCanvasPreview'
+export * from './RepositoryIconGlyph'
 export * from './RevisionAuthorAvatar'
 export type { TextDiffFullFileLoader, TextDiffFullFileTarget, TextDiffViewProps } from './TextDiffView'
 

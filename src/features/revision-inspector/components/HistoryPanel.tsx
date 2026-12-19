@@ -80,14 +80,14 @@ export function HistoryPanel({
   const [filterOpen, setFilterOpen] = useState(false)
   const [columnsOpen, setColumnsOpen] = useState(false)
   const [mergesOnly, setMergesOnly] = useState(false)
-  const [showAuthor, setShowAuthor] = useState(true)
-  const [showTime, setShowTime] = useState(true)
   const selectedRowRef = useRef<HTMLDivElement>(null)
   const historyOptionsRef = useDismissiblePopover<HTMLDivElement>(filterOpen || columnsOpen, () => {
     setFilterOpen(false)
     setColumnsOpen(false)
   })
   const { preferences, update: updatePreferences } = useClientPreferences()
+  const showAuthor = preferences.revisionHistoryShowAuthor
+  const showTime = preferences.revisionHistoryShowTime
   const [historyRevision, setHistoryRevision] = useState(historyQuery.revision ?? '')
   const [historyBranch, setHistoryBranch] = useState(historyQuery.branch ?? '')
   const [historyBeforeDate, setHistoryBeforeDate] = useState(() =>
@@ -153,211 +153,208 @@ export function HistoryPanel({
   return (
     <section className="history-panel" aria-label={t('revisionHistory')}>
       <header className="panel-header">
-        <div className="panel-header__title">
-          <span className="panel-header__eyebrow">{t('currentBranch')}</span>
-          <strong>{repository.branch}</strong>
-          <span className="branch-delta">
-            ↑{repository.ahead} ↓{repository.behind}
-          </span>
-        </div>
-        <div className="panel-header__tools">
-          <label className="inline-search composite-input">
-            <Search size={13} />
-            <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t('filterRevisions')}
-              aria-label={t('filterRevisions')}
-            />
-          </label>
-          <div className="history-options-control" ref={historyOptionsRef}>
-            <button
-              type="button"
-              className={
-                filterOpen ||
-                mergesOnly ||
-                historyQuery.revision ||
-                historyQuery.branch ||
-                historyQuery.beforeDate ||
-                historyQuery.onlyBranch
-                  ? 'is-active'
-                  : ''
-              }
-              aria-label={t('filterOptions')}
-              aria-expanded={filterOpen}
-              title={t('filterOptions')}
-              onClick={() => {
-                setFilterOpen((value) => !value)
-                setColumnsOpen(false)
-              }}
-            >
-              <ListFilter size={15} />
-            </button>
-            <button
-              type="button"
-              className={columnsOpen || !showAuthor || !showTime ? 'is-active' : ''}
-              aria-label={t('historyDisplayOptions')}
-              aria-expanded={columnsOpen}
-              title={t('historyDisplayOptions')}
-              onClick={() => {
-                setColumnsOpen((value) => !value)
-                setFilterOpen(false)
-              }}
-            >
-              <Columns3 size={15} />
-            </button>
-            {(filterOpen || columnsOpen) && (
-              <div className="history-options">
-                {filterOpen ? (
-                  <>
-                    <div className="tool-popover__heading">
-                      <ListFilter size={13} />
-                      <strong>{t('filterOptions')}</strong>
-                    </div>
-                    <div className="history-options__checks">
-                      <label className="tool-check">
-                        <CheckboxInput checked={mergesOnly} onChange={(event) => setMergesOnly(event.target.checked)} />
-                        <span>{t('mergeRevisionsOnly')}</span>
-                      </label>
-                    </div>
-                    <span className="tool-popover__divider" />
-                    <div className="history-options__fields">
-                      <label className="tool-field tool-field--horizontal">
-                        <span>{t('historyStartingRevision')}</span>
-                        <TextInput
-                          value={historyRevision}
-                          spellCheck={false}
-                          placeholder={t('revisionId')}
-                          title={t('historyStartingRevisionPlaceholder')}
-                          onChange={(event) => setHistoryRevision(event.target.value)}
-                        />
-                      </label>
-                      <label className="tool-field tool-field--horizontal">
-                        <span>{t('historyBranch')}</span>
-                        <SelectInput
-                          chevronSize={12}
-                          value={historyBranch}
-                          onChange={(event) => setHistoryBranch(event.target.value)}
-                        >
-                          <option value="">{t('currentBranch')}</option>
-                          {branches
-                            .filter((branch) => !branch.remote && !branch.archived)
-                            .map((branch) => (
-                              <option key={branch.id} value={branch.name}>
-                                {branch.name}
-                              </option>
-                            ))}
-                        </SelectInput>
-                      </label>
-                      <label className="tool-field tool-field--horizontal">
-                        <span>{t('historyBeforeDate')}</span>
-                        <ControlInput
-                          type="date"
-                          value={historyBeforeDate}
-                          onChange={(event) => setHistoryBeforeDate(event.target.value)}
-                        />
-                      </label>
-                      <label className="tool-field tool-field--horizontal">
-                        <span>{t('historyLimit')}</span>
-                        <NumberInput
-                          min={1}
-                          max={1000}
-                          value={historyLimit}
-                          onChange={(event) =>
-                            setHistoryLimit(Math.max(1, Math.min(1000, Number(event.target.value) || 100)))
-                          }
-                        />
-                      </label>
-                    </div>
-                    <label className="tool-check history-options__branch-check">
-                      <CheckboxInput
-                        checked={historyOnlyBranch}
-                        onChange={(event) => setHistoryOnlyBranch(event.target.checked)}
-                      />
-                      <span>{t('historyOnlySelectedBranch')}</span>
+        <label className="inline-search composite-input">
+          <Search size={13} />
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t('filterRevisions')}
+            aria-label={t('filterRevisions')}
+          />
+        </label>
+        <div className="history-options-control" ref={historyOptionsRef}>
+          <button
+            type="button"
+            className={
+              filterOpen ||
+              mergesOnly ||
+              historyQuery.revision ||
+              historyQuery.branch ||
+              historyQuery.beforeDate ||
+              historyQuery.onlyBranch
+                ? 'is-active'
+                : ''
+            }
+            aria-label={t('filterOptions')}
+            aria-expanded={filterOpen}
+            title={t('filterOptions')}
+            onClick={() => {
+              setFilterOpen((value) => !value)
+              setColumnsOpen(false)
+            }}
+          >
+            <ListFilter size={15} />
+          </button>
+          <button
+            type="button"
+            className={columnsOpen || !showAuthor || !showTime ? 'is-active' : ''}
+            aria-label={t('historyDisplayOptions')}
+            aria-expanded={columnsOpen}
+            title={t('historyDisplayOptions')}
+            onClick={() => {
+              setColumnsOpen((value) => !value)
+              setFilterOpen(false)
+            }}
+          >
+            <Columns3 size={15} />
+          </button>
+          {(filterOpen || columnsOpen) && (
+            <div className="history-options">
+              {filterOpen ? (
+                <>
+                  <div className="tool-popover__heading">
+                    <ListFilter size={13} />
+                    <strong>{t('filterOptions')}</strong>
+                  </div>
+                  <div className="history-options__checks">
+                    <label className="tool-check">
+                      <CheckboxInput checked={mergesOnly} onChange={(event) => setMergesOnly(event.target.checked)} />
+                      <span>{t('mergeRevisionsOnly')}</span>
                     </label>
-                    <footer className="history-options__footer">
-                      <TextButton
-                        variant="primary"
-                        className="history-options__apply"
-                        disabled={historyLoading}
-                        onClick={() =>
-                          onHistoryQuery({
-                            revision: historyRevision.trim() || undefined,
-                            branch: historyBranch || undefined,
-                            beforeDate: historyBeforeDate
-                              ? new Date(`${historyBeforeDate}T23:59:59.999`).getTime()
-                              : undefined,
-                            onlyBranch: historyOnlyBranch,
-                            limit: historyLimit
-                          })
-                        }
+                  </div>
+                  <span className="tool-popover__divider" />
+                  <div className="history-options__fields">
+                    <label className="tool-field tool-field--horizontal">
+                      <span>{t('historyStartingRevision')}</span>
+                      <TextInput
+                        value={historyRevision}
+                        spellCheck={false}
+                        placeholder={t('revisionId')}
+                        title={t('historyStartingRevisionPlaceholder')}
+                        onChange={(event) => setHistoryRevision(event.target.value)}
+                      />
+                    </label>
+                    <label className="tool-field tool-field--horizontal">
+                      <span>{t('historyBranch')}</span>
+                      <SelectInput
+                        chevronSize={12}
+                        value={historyBranch}
+                        onChange={(event) => setHistoryBranch(event.target.value)}
                       >
-                        {historyLoading && <LoaderCircle className="is-spinning" size={13} />}
-                        {t('applyHistoryFilter')}
-                      </TextButton>
-                    </footer>
-                  </>
-                ) : (
-                  <>
-                    <div className="tool-popover__heading">
-                      <Columns3 size={13} />
-                      <strong>{t('visibleColumns')}</strong>
-                    </div>
-                    <div className="history-options__checks">
-                      <label className="tool-check">
-                        <CheckboxInput checked={showAuthor} onChange={(event) => setShowAuthor(event.target.checked)} />
-                        <span>{t('showAuthor')}</span>
-                      </label>
-                      <label className="tool-check">
-                        <CheckboxInput checked={showTime} onChange={(event) => setShowTime(event.target.checked)} />
-                        <span>{t('showTime')}</span>
-                      </label>
-                    </div>
-                    <span className="tool-popover__divider" />
-                    <div className="tool-popover__heading" id="revision-lane-presentation-label">
-                      <GitGraph size={13} />
-                      <strong>{t('revisionLanePresentation')}</strong>
-                    </div>
-                    <div
-                      className="history-options__lane-modes"
-                      role="radiogroup"
-                      aria-labelledby="revision-lane-presentation-label"
+                        <option value="">{t('currentBranch')}</option>
+                        {branches
+                          .filter((branch) => !branch.remote && !branch.archived)
+                          .map((branch) => (
+                            <option key={branch.id} value={branch.name}>
+                              {branch.name}
+                            </option>
+                          ))}
+                      </SelectInput>
+                    </label>
+                    <label className="tool-field tool-field--horizontal">
+                      <span>{t('historyBeforeDate')}</span>
+                      <ControlInput
+                        type="date"
+                        value={historyBeforeDate}
+                        onChange={(event) => setHistoryBeforeDate(event.target.value)}
+                      />
+                    </label>
+                    <label className="tool-field tool-field--horizontal">
+                      <span>{t('historyLimit')}</span>
+                      <NumberInput
+                        min={1}
+                        max={1000}
+                        value={historyLimit}
+                        onChange={(event) =>
+                          setHistoryLimit(Math.max(1, Math.min(1000, Number(event.target.value) || 100)))
+                        }
+                      />
+                    </label>
+                  </div>
+                  <label className="tool-check history-options__branch-check">
+                    <CheckboxInput
+                      checked={historyOnlyBranch}
+                      onChange={(event) => setHistoryOnlyBranch(event.target.checked)}
+                    />
+                    <span>{t('historyOnlySelectedBranch')}</span>
+                  </label>
+                  <footer className="history-options__footer">
+                    <TextButton
+                      variant="primary"
+                      className="history-options__apply"
+                      disabled={historyLoading}
+                      onClick={() =>
+                        onHistoryQuery({
+                          revision: historyRevision.trim() || undefined,
+                          branch: historyBranch || undefined,
+                          beforeDate: historyBeforeDate
+                            ? new Date(`${historyBeforeDate}T23:59:59.999`).getTime()
+                            : undefined,
+                          onlyBranch: historyOnlyBranch,
+                          limit: historyLimit
+                        })
+                      }
                     >
-                      <label className="history-lane-option">
-                        <input
-                          type="radio"
-                          name="revision-lane-mode"
-                          value="topology"
-                          checked={preferences.revisionHistoryLaneMode === 'topology'}
-                          onChange={() => updatePreferences({ revisionHistoryLaneMode: 'topology' })}
-                        />
-                        <GitGraph aria-hidden="true" size={14} />
-                        <span>
-                          <strong>{t('revisionLaneTopology')}</strong>
-                          <small>{t('revisionLaneTopologyDescription')}</small>
-                        </span>
-                      </label>
-                      <label className="history-lane-option">
-                        <input
-                          type="radio"
-                          name="revision-lane-mode"
-                          value="flat"
-                          checked={preferences.revisionHistoryLaneMode === 'flat'}
-                          onChange={() => updatePreferences({ revisionHistoryLaneMode: 'flat' })}
-                        />
-                        <AlignJustify aria-hidden="true" size={14} />
-                        <span>
-                          <strong>{t('revisionLaneFlat')}</strong>
-                          <small>{t('revisionLaneFlatDescription')}</small>
-                        </span>
-                      </label>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
+                      {historyLoading && <LoaderCircle className="is-spinning" size={13} />}
+                      {t('applyHistoryFilter')}
+                    </TextButton>
+                  </footer>
+                </>
+              ) : (
+                <>
+                  <div className="tool-popover__heading">
+                    <Columns3 size={13} />
+                    <strong>{t('visibleColumns')}</strong>
+                  </div>
+                  <div className="history-options__checks">
+                    <label className="tool-check">
+                      <CheckboxInput
+                        checked={showAuthor}
+                        onChange={(event) => updatePreferences({ revisionHistoryShowAuthor: event.target.checked })}
+                      />
+                      <span>{t('showAuthor')}</span>
+                    </label>
+                    <label className="tool-check">
+                      <CheckboxInput
+                        checked={showTime}
+                        onChange={(event) => updatePreferences({ revisionHistoryShowTime: event.target.checked })}
+                      />
+                      <span>{t('showTime')}</span>
+                    </label>
+                  </div>
+                  <span className="tool-popover__divider" />
+                  <div className="tool-popover__heading" id="revision-lane-presentation-label">
+                    <GitGraph size={13} />
+                    <strong>{t('revisionLanePresentation')}</strong>
+                  </div>
+                  <div
+                    className="history-options__lane-modes"
+                    role="radiogroup"
+                    aria-labelledby="revision-lane-presentation-label"
+                  >
+                    <label className="history-lane-option">
+                      <input
+                        type="radio"
+                        name="revision-lane-mode"
+                        value="topology"
+                        checked={preferences.revisionHistoryLaneMode === 'topology'}
+                        onChange={() => updatePreferences({ revisionHistoryLaneMode: 'topology' })}
+                      />
+                      <GitGraph aria-hidden="true" size={14} />
+                      <span>
+                        <strong>{t('revisionLaneTopology')}</strong>
+                        <small>{t('revisionLaneTopologyDescription')}</small>
+                      </span>
+                    </label>
+                    <label className="history-lane-option">
+                      <input
+                        type="radio"
+                        name="revision-lane-mode"
+                        value="flat"
+                        checked={preferences.revisionHistoryLaneMode === 'flat'}
+                        onChange={() => updatePreferences({ revisionHistoryLaneMode: 'flat' })}
+                      />
+                      <AlignJustify aria-hidden="true" size={14} />
+                      <span>
+                        <strong>{t('revisionLaneFlat')}</strong>
+                        <small>{t('revisionLaneFlatDescription')}</small>
+                      </span>
+                    </label>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </header>
 

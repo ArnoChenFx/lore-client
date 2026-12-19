@@ -217,6 +217,10 @@ pub struct ClientPreferences {
     pub binary_preview_limit_mib: f64,
     /// Revision History 左侧轨道使用完整多道拓扑或当前 Branch 单道投影。
     pub revision_history_lane_mode: String,
+    /// Revision History 列表是否显示作者列。
+    pub revision_history_show_author: bool,
+    /// Revision History 列表是否显示时间列。
+    pub revision_history_show_time: bool,
     pub diff: DiffPreference,
     #[serde(default = "default_external_diff_tools")]
     pub external_diff_tools: Vec<ExternalDiffPreference>,
@@ -250,6 +254,8 @@ impl Default for ClientPreferences {
             binary_diff_visible: true,
             binary_preview_limit_mib: DEFAULT_BINARY_PREVIEW_LIMIT_MIB,
             revision_history_lane_mode: "flat".to_owned(),
+            revision_history_show_author: true,
+            revision_history_show_time: true,
             diff: DiffPreference::default(),
             external_diff_tools: default_external_diff_tools(),
             external_merge_tools: default_external_merge_tools(),

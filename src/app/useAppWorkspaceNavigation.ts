@@ -36,7 +36,7 @@ export function resolveSearchNavigation(result: SearchResult): SearchNavigationT
     return { view: 'history', revisionId: result.value.id }
   }
   if (result.kind === 'branch') {
-    return { view: 'branches', branchId: result.value.id }
+    return { view: 'history', branchId: result.value.id, revisionId: result.value.latest }
   }
   return { view: 'changes', inspectorTab: 'changes' }
 }

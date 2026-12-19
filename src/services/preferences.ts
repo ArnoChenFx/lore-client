@@ -55,6 +55,8 @@ export const DEFAULT_CLIENT_PREFERENCES: ClientPreferences = {
   binaryDiffVisible: true,
   binaryPreviewLimitMib: DEFAULT_BINARY_PREVIEW_LIMIT_MIB,
   revisionHistoryLaneMode: 'flat',
+  revisionHistoryShowAuthor: true,
+  revisionHistoryShowTime: true,
   diff: {
     contextLines: 3,
     diffStyle: 'unified',
@@ -317,6 +319,14 @@ function normalizePreferences(value: Partial<ClientPreferences> | null | undefin
      * 多道图谱；旧配置缺少字段或外部调用传入未知值时统一回退默认单道模式。
      */
     revisionHistoryLaneMode: value?.revisionHistoryLaneMode === 'topology' ? 'topology' : 'flat',
+    revisionHistoryShowAuthor:
+      typeof value?.revisionHistoryShowAuthor === 'boolean'
+        ? value.revisionHistoryShowAuthor
+        : DEFAULT_CLIENT_PREFERENCES.revisionHistoryShowAuthor,
+    revisionHistoryShowTime:
+      typeof value?.revisionHistoryShowTime === 'boolean'
+        ? value.revisionHistoryShowTime
+        : DEFAULT_CLIENT_PREFERENCES.revisionHistoryShowTime,
     localChangesCollapsedDirectories,
     authAccountBindings,
     repositoryTabCustomizations,

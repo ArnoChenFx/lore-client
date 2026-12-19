@@ -6,7 +6,7 @@ import { repositoryPathKey } from '../../../shared/lib'
 import { ControlInput, IconButton, SelectInput, TextButton, TextInput } from '../../../shared/ui'
 import type { LoreAuthIdentity, Repository, RepositoryAuthAccountBinding } from '../../../types'
 
-interface AuthAccountsPanelProps {
+export interface AuthAccountsPanelProps {
   remoteUrl: string
   refreshVersion?: number
   disabled: boolean

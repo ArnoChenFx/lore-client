@@ -25,6 +25,8 @@ interface UseAppToolbarActionsOptions {
   setSearchOpen: (open: boolean) => void
   setOperationsOpen: (open: boolean) => void
   setAboutOpen: (open: boolean) => void
+  onCreateBranch: () => void
+  onCreateTag: () => void
   notify: AppNotify
 }
 
@@ -49,6 +51,8 @@ export function useAppToolbarActions({
   setSearchOpen,
   setOperationsOpen,
   setAboutOpen,
+  onCreateBranch,
+  onCreateTag,
   notify
 }: UseAppToolbarActionsOptions) {
   const openCurrentWorkspace = useCallback(async () => {
@@ -79,8 +83,12 @@ export function useAppToolbarActions({
         return openRepositoryTool('view')
       }
       if (action === 'commands') return setCommandPaletteOpen(true)
-      if (action === 'settings') {
+      if (action === 'settings' || action === 'options') {
         setSettingsInitialCategory('general')
+        return setSettingsOpen(true)
+      }
+      if (action === 'accounts') {
+        setSettingsInitialCategory('accounts')
         return setSettingsOpen(true)
       }
       if (action === 'search') {
@@ -101,18 +109,28 @@ export function useAppToolbarActions({
         setActiveView('changes')
         return
       }
-      if (action === 'branch') {
+      if (action === 'new-branch') {
         if (!activeSnapshot) return openRepository()
-        setActiveView('branches')
+        onCreateBranch()
         return
       }
+      if (action === 'new-tag') {
+        if (!activeSnapshot) return openRepository()
+        onCreateTag()
+        return
+      }
+      if (action === 'files') {
+        if (!activeSnapshot) return openRepository()
+        setActiveView('files')
+        return
+      }
+      if (action === 'configuration') return openRepositoryTool('configuration')
       if (action === 'layers') return openRepositoryTool('layers')
       if (action === 'links') return openRepositoryTool('links')
       if (action === 'locks') return openRepositoryTool('locks')
       if (action === 'dependencies') return openRepositoryTool('dependencies')
       if (action === 'branch-collaboration') return openRepositoryTool('collaboration')
       if (action === 'revision-recovery') return openRepositoryTool('revision')
-      if (action === 'accounts') return openRepositoryTool('accounts')
       if (action === 'maintenance') return openRepositoryTool('maintenance')
       if (action === 'verify') {
         return runRepositoryMutation(
@@ -143,6 +161,8 @@ export function useAppToolbarActions({
       activeSnapshot,
       applicationMode,
       notify,
+      onCreateBranch,
+      onCreateTag,
       openCurrentWorkspace,
       openRepository,
       openRepositoryTool,

@@ -1641,7 +1641,40 @@ const zhCNStatic = {
   },
   operationProgress: {
     preparing: '正在准备…'
-  }
+  },
+  browseTab: '浏览',
+  historyTab: '历史',
+  workspaceViews: '工作区视图',
+  filterRepositories: '筛选仓库',
+  addRepositoryMenu: '添加',
+  openLocalRepositoryAction: '打开本地仓库…',
+  cloneRemoteRepositoryAction: '克隆 / 远端服务器…',
+  noOpenRepositories: '没有已打开的仓库',
+  noMatchingRepositories: '没有匹配的仓库',
+  noMatchingBranches: '没有匹配的分支',
+  openBranchOverview: '分支总览',
+  openTagList: '标签列表',
+  locateInHistory: '在历史中定位',
+  workspaceFiles: '工作区文件',
+  localFiles: '本地文件',
+  browseLocalFiles: '浏览本地工作区文件',
+  selectFileToPreview: '选择一个文件以预览',
+  selectFileFromTreeHint: '在本地文件树中选择文件以查看内容、状态或历史记录。',
+  emptyDirectory: '目录为空',
+  unableToReadDirectory: '无法读取目录',
+  unableToLoadFilePreview: '无法加载文件预览',
+  viewInChanges: '在本地更改中查看',
+  openWithDefaultApp: '打开文件',
+  manageRepositoryTools: '打开仓库工具',
+  openRepositoryConfigurationCommand: '打开仓库配置',
+  noRepositoryOpen: '未打开仓库',
+  options: '选项',
+  optionsEllipsis: '选项…',
+  optionsAccountsDescription: '管理已登录的 Lore 账户与仓库绑定',
+  repositorySettings: '仓库设置',
+  settingsMenuItem: '设置',
+  automaticWorkspaceIcon: '自动恢复默认图标',
+  optionsCommitIdentity: '默认提交身份'
 } as const
 
 export default zhCNStatic

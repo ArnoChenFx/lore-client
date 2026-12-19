@@ -5,13 +5,13 @@ import { useClientPreferences } from './useClientPreferences'
 
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
   sidebarWidth: 244,
-  inspectorWidth: 520
+  inspectorWidth: 620
 }
 const SIDEBAR_MIN = 190
 const SIDEBAR_MAX = 390
 const INSPECTOR_MIN = 340
-const CONTENT_MIN = 340
-const RESIZER_TOTAL = 10
+const CONTENT_MIN = 320
+const RESIZER_TOTAL = 5
 const WORKSPACE_FRAME = 2
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -24,21 +24,20 @@ function clamp(value: number, minimum: number, maximum: number): number {
  */
 function readInitialContainerWidth(): number {
   if (typeof document === 'undefined') {
-    return DEFAULT_WORKSPACE_LAYOUT.sidebarWidth + DEFAULT_WORKSPACE_LAYOUT.inspectorWidth + CONTENT_MIN + RESIZER_TOTAL
+    return DEFAULT_WORKSPACE_LAYOUT.inspectorWidth + CONTENT_MIN + RESIZER_TOTAL
   }
   return Math.max(0, document.documentElement.clientWidth - WORKSPACE_FRAME)
 }
 
 /**
- * 将已保存布局重新放进当前窗口。
+ * 将已保存布局重新放进当前双栏窗口。
  *
- * Inspector 不再使用固定像素最大值；它可以占用除侧栏、中栏最低宽度和
- * 分割线之外的全部空间。窗口缩小时先保证两侧面板的最小宽度，再收缩保存值。
+ * 左侧主栏至少保留 `CONTENT_MIN`；右侧 Inspector/Diff 可占用其余全部空间。
+ * 保留 `sidebarWidth` 字段以维持偏好文件格式向后兼容。
  */
 function fitLayoutToContainer(layout: WorkspaceLayout, containerWidth: number): WorkspaceLayout {
-  const sidebarMaximum = Math.min(SIDEBAR_MAX, containerWidth - INSPECTOR_MIN - CONTENT_MIN - RESIZER_TOTAL)
-  const sidebarWidth = clamp(layout.sidebarWidth, SIDEBAR_MIN, sidebarMaximum)
-  const inspectorMaximum = containerWidth - sidebarWidth - CONTENT_MIN - RESIZER_TOTAL
+  const sidebarWidth = clamp(layout.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX)
+  const inspectorMaximum = containerWidth - CONTENT_MIN - RESIZER_TOTAL
 
   return {
     sidebarWidth,
@@ -86,11 +85,7 @@ export function workspaceLayoutReducer(
     case 'inspector':
       layout = {
         ...current,
-        inspectorWidth: clamp(
-          action.width,
-          INSPECTOR_MIN,
-          action.containerWidth - current.sidebarWidth - CONTENT_MIN - RESIZER_TOTAL
-        )
+        inspectorWidth: clamp(action.width, INSPECTOR_MIN, action.containerWidth - CONTENT_MIN - RESIZER_TOTAL)
       }
       break
   }

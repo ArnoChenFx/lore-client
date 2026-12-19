@@ -577,7 +577,6 @@ export function RepositoryToolsDialog({
       label: t('revisionRecovery'),
       icon: <History size={15} />
     },
-    { id: 'accounts', label: t('accounts'), icon: <UserRound size={15} /> },
     { id: 'metadata', label: t('metadata'), icon: <Database size={15} /> },
     {
       id: 'diagnostics',
@@ -635,7 +634,7 @@ export function RepositoryToolsDialog({
           </span>
           <span>
             <small>LORE REPOSITORY</small>
-            <h2 id="tools-title">{t('repositoryTools')}</h2>
+            <h2 id="tools-title">{t('repositorySettings')}</h2>
           </span>
           <button type="button" aria-label={t('closeRepositoryTools')} onClick={onClose}>
             <X size={16} />

@@ -46,6 +46,8 @@ describe('client preferences stored on disk', () => {
       binaryDiffVisible: true,
       binaryPreviewLimitMib: 20,
       revisionHistoryLaneMode: 'flat',
+      revisionHistoryShowAuthor: true,
+      revisionHistoryShowTime: true,
       diff: {
         contextLines: 3,
         diffStyle: 'unified',
@@ -349,6 +351,10 @@ describe('client preferences stored on disk', () => {
       revisionHistoryLaneMode: 'unsupported' as typeof DEFAULT_CLIENT_PREFERENCES.revisionHistoryLaneMode
     })
     expect(getClientPreferences().revisionHistoryLaneMode).toBe('flat')
+
+    updateClientPreferences({ revisionHistoryShowAuthor: false, revisionHistoryShowTime: false })
+    expect(getClientPreferences().revisionHistoryShowAuthor).toBe(false)
+    expect(getClientPreferences().revisionHistoryShowTime).toBe(false)
   })
   it('keeps native workspace identities distinct in persisted tabs, accounts, and customizations', () => {
     const paths = ['/workspace/Repo', '/workspace/repo', '/workspace/Repo ', '/workspace/A\\B', '/workspace/A/B']

@@ -2,11 +2,14 @@ import { CheckCircle2, Info, X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { RepositoryTabs, type RepositoryTab } from '../features/repository-session'
+import type { RepositoryTab } from '../features/repository-session'
 import type { RepositoryAccentColor } from '../shared/lib'
+import type { ContextMenuPoint } from '../shared/ui'
 import type {
+  Branch,
   LoreOperationStreamRecord,
   LoreRuntimeInfo,
+  LoreTag,
   Repository,
   RepositoryIconId,
   ResolvedTheme,
@@ -18,11 +21,18 @@ import { Toolbar } from './components/Toolbar'
 
 interface AppShellProps {
   repository: Repository
+  repositoryOpen: boolean
   repositoryIcon: RepositoryIconId
   theme: ResolvedTheme
   operationCount: number
   repositoryTabs: RepositoryTab[]
   activeRepositoryId: string
+  branches: Branch[]
+  tags: LoreTag[]
+  selectedBranchId: string
+  selectedTagId: string
+  contextMenuOpen: boolean
+  busy: boolean
   runtimeInfo: LoreRuntimeInfo | null
   operationLabel: string | null
   operationProgress?: LoreOperationStreamRecord | null
@@ -35,29 +45,44 @@ interface AppShellProps {
   onCloseRepository: (repositoryId: string) => void
   onCloseOtherRepositories: (repositoryId: string) => void
   onCloseAllRepositories: () => void
-  onReorderRepositories: (sourceRepositoryId: string, targetRepositoryId: string) => void
   onRenameRepositoryTab: (repositoryPath: string, name: string) => void
   onRestoreRepositoryTabName: (repositoryPath: string) => void
   onRepositoryTabColorChange: (repositoryPath: string, color: RepositoryAccentColor | null) => void
+  onRepositoryIconChange: (repositoryPath: string, icon: RepositoryIconId | null) => void
   onAddRepository: () => void
+  onBranchSelect: (branch: Branch) => void
+  onBranchCheckout: (branch: Branch) => void
+  onBranchContextMenu: (branch: Branch, point: ContextMenuPoint) => void
+  onCreateBranch: () => void
+  onTagSelect: (tag: LoreTag) => void
+  onTagLocateRevision: (tag: LoreTag) => void
+  onTagContextMenu: (tag: LoreTag, point: ContextMenuPoint) => void
+  onCreateTag: () => void
   onCloseToast: () => void
   children: ReactNode
   overlays: ReactNode
 }
 
 /**
- * 应用稳定外壳：标题栏、工具栏、仓库标签、工作区插槽、状态栏和全局 Overlay。
+ * 应用稳定外壳：标题栏、主导航工具栏、工作区插槽、状态栏和全局 Overlay。
  *
  * 领域控制器不应依赖窗口框架；App 只把当前仓库和顶层动作交给外壳，再把具体工作区
  * 作为 children 注入。这样后续拆分工作区视图不会再次修改窗口级结构。
  */
 export function AppShell({
   repository,
+  repositoryOpen,
   repositoryIcon,
   theme,
   operationCount,
   repositoryTabs,
   activeRepositoryId,
+  branches,
+  tags,
+  selectedBranchId,
+  selectedTagId,
+  contextMenuOpen,
+  busy,
   runtimeInfo,
   operationLabel,
   operationProgress = null,
@@ -70,11 +95,19 @@ export function AppShell({
   onCloseRepository,
   onCloseOtherRepositories,
   onCloseAllRepositories,
-  onReorderRepositories,
   onRenameRepositoryTab,
   onRestoreRepositoryTabName,
   onRepositoryTabColorChange,
+  onRepositoryIconChange,
   onAddRepository,
+  onBranchSelect,
+  onBranchCheckout,
+  onBranchContextMenu,
+  onCreateBranch,
+  onTagSelect,
+  onTagLocateRevision,
+  onTagContextMenu,
+  onCreateTag,
   onCloseToast,
   children,
   overlays
@@ -98,22 +131,35 @@ export function AppShell({
       />
       <Toolbar
         repository={repository}
+        repositoryOpen={repositoryOpen}
         repositoryIcon={repositoryIcon}
+        repositoryTabs={repositoryTabs}
+        activeRepositoryId={activeRepositoryId}
+        branches={branches}
+        tags={tags}
+        selectedBranchId={selectedBranchId}
+        selectedTagId={selectedTagId}
+        contextMenuOpen={contextMenuOpen}
+        busy={busy}
         onAction={onToolbarAction}
         onOpenCommands={onOpenCommands}
-      />
-      <RepositoryTabs
-        tabs={repositoryTabs}
-        activeId={activeRepositoryId}
-        onSelect={onSelectRepository}
-        onClose={onCloseRepository}
-        onCloseOthers={onCloseOtherRepositories}
-        onCloseAll={onCloseAllRepositories}
-        onReorder={onReorderRepositories}
-        onRename={onRenameRepositoryTab}
-        onRestoreName={onRestoreRepositoryTabName}
-        onColorChange={onRepositoryTabColorChange}
-        onAdd={onAddRepository}
+        onSelectRepository={onSelectRepository}
+        onCloseRepository={onCloseRepository}
+        onCloseOtherRepositories={onCloseOtherRepositories}
+        onCloseAllRepositories={onCloseAllRepositories}
+        onRenameRepositoryTab={onRenameRepositoryTab}
+        onRestoreRepositoryTabName={onRestoreRepositoryTabName}
+        onRepositoryTabColorChange={onRepositoryTabColorChange}
+        onRepositoryIconChange={onRepositoryIconChange}
+        onAddRepository={onAddRepository}
+        onBranchSelect={onBranchSelect}
+        onBranchCheckout={onBranchCheckout}
+        onBranchContextMenu={onBranchContextMenu}
+        onCreateBranch={onCreateBranch}
+        onTagSelect={onTagSelect}
+        onTagLocateRevision={onTagLocateRevision}
+        onTagContextMenu={onTagContextMenu}
+        onCreateTag={onCreateTag}
       />
 
       {children}
