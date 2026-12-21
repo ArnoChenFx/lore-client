@@ -158,7 +158,7 @@ function App() {
     }
   }, [preferences.language])
   const { preference, resolvedTheme, setPreference, toggleTheme } = useTheme()
-  const { layout, resizeInspector, resetLayout } = useWorkspaceLayout()
+  const { primaryWidth, resizePrimary, resetLayout } = useWorkspaceLayout()
   // 浏览器演示与 Vite 开发构建没有正式签名公钥和发布端点，不执行无意义的更新请求。
   const appUpdater = useAppUpdater(
     applicationMode === 'tauri' && import.meta.env.PROD,
@@ -1035,7 +1035,7 @@ function App() {
       <AppWorkspace
         workspaceRef={attachWorkspaceNode}
         repositoryOpen={Boolean(activeSnapshot)}
-        inspectorWidth={layout.inspectorWidth}
+        primaryWidth={primaryWidth}
         inspectorVisible={workspaceInspectorVisible}
       >
         {!activeSnapshot ? (
@@ -1150,10 +1150,10 @@ function App() {
               <>
                 <PaneResizer
                   label={t('resizeTheInspector')}
-                  value={layout.inspectorWidth}
-                  direction="left"
+                  value={primaryWidth}
+                  direction="right"
                   container={workspaceNode}
-                  onChange={resizeInspector}
+                  onChange={resizePrimary}
                   onReset={resetLayout}
                 />
 

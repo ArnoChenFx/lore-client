@@ -56,7 +56,10 @@ export function TitleBar({ repository, theme, operationCount, onAction, onToggle
         { label: t('toggleDarkLightTheme'), action: 'toggle-theme' },
         { label: t('restoreDefaultPaneWidths'), action: 'reset-layout' },
         { kind: 'separator', id: 'view-sep-1' },
-        { label: t('openCommandPalette'), action: 'commands' }
+        { label: t('openCommandPalette'), action: 'commands' },
+        { kind: 'separator', id: 'view-sep-2' },
+        { label: t('minimize'), action: 'window-minimize' },
+        { label: t('maximizeRestore'), action: 'window-maximize' }
       ]
     },
     {
@@ -77,14 +80,6 @@ export function TitleBar({ repository, theme, operationCount, onAction, onToggle
       items: [
         { label: t('newBranch_2'), action: 'new-branch' },
         { label: t('newTag_2'), action: 'new-tag' }
-      ]
-    },
-    {
-      id: 'window',
-      label: t('window'),
-      items: [
-        { label: t('minimize'), action: 'window-minimize' },
-        { label: t('maximizeRestore'), action: 'window-maximize' }
       ]
     },
     {

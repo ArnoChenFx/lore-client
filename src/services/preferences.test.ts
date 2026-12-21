@@ -383,4 +383,23 @@ describe('client preferences stored on disk', () => {
       repositoryTabCustomizations: []
     })
   })
+
+  it('persists optional primary column width when valid and omits invalid values', () => {
+    updateClientPreferences({
+      workspaceLayout: { sidebarWidth: 244, inspectorWidth: 520, primaryWidth: 684.4 }
+    })
+    expect(getClientPreferences().workspaceLayout).toEqual({
+      sidebarWidth: 244,
+      inspectorWidth: 520,
+      primaryWidth: 684
+    })
+
+    updateClientPreferences({
+      workspaceLayout: { sidebarWidth: 244, inspectorWidth: 520, primaryWidth: 100 }
+    })
+    expect(getClientPreferences().workspaceLayout).toEqual({
+      sidebarWidth: 244,
+      inspectorWidth: 520
+    })
+  })
 })

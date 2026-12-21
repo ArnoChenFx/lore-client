@@ -14,6 +14,8 @@
    * 蓝色不能进入大面积背景，否则品牌强调会退化成“整屏蓝色主题”。
    */
   --bg-deep: #11110f;
+  --bg-chrome: #11110f;
+  --bg-chrome-hover: #20201d;
   --bg-shell: #151513;
   --bg-raised: #1a1a18;
   --bg-panel: #1f1f1c;
@@ -337,7 +339,7 @@ kbd {
   grid-template-columns: auto minmax(220px, 1fr) auto auto;
   align-items: center;
   border-bottom: 1px solid var(--line-soft);
-  background: var(--bg-shell);
+  background: var(--bg-chrome);
   user-select: none;
 }
 
@@ -356,7 +358,7 @@ kbd {
 }
 
 .titlebar__menus button:hover {
-  background: var(--bg-hover);
+  background: var(--bg-chrome-hover);
   color: var(--text);
 }
 
@@ -525,7 +527,7 @@ kbd {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: stretch;
   border-bottom: 1px solid var(--line);
-  background: var(--bg-subtle);
+  background: var(--bg-chrome);
 }
 
 .toolbar__group {
@@ -556,7 +558,7 @@ kbd {
 }
 
 .toolbar-action:hover {
-  background: var(--bg-control);
+  background: var(--bg-chrome-hover);
   color: var(--text);
 }
 
@@ -986,7 +988,7 @@ kbd {
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(320px, 1fr) 5px minmax(340px, 52%);
+  grid-template-columns: 736px 5px minmax(340px, 1fr);
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -14054,6 +14056,8 @@ body.is-resizing-panes {
 html[data-theme='light'] {
   color-scheme: light;
   --bg-deep: #e3e3df;
+  --bg-chrome: #eaeae5;
+  --bg-chrome-hover: #dfdfda;
   --bg-shell: #f2f2ef;
   --bg-raised: #f8f8f6;
   --bg-panel: #ffffff;
@@ -14120,8 +14124,6 @@ html[data-theme='light'] {
 
 html[data-theme='light'] body,
 html[data-theme='light'] .app-shell,
-html[data-theme='light'] .titlebar,
-html[data-theme='light'] .toolbar,
 html[data-theme='light'] .repository-tabs,
 html[data-theme='light'] .statusbar {
   background: var(--bg-shell);
@@ -14231,6 +14233,8 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 
 .toolbar__segments {
   display: flex;
+  justify-self: start;
+  max-width: 100%;
   min-width: 0;
   align-items: stretch;
 }
@@ -14257,16 +14261,16 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .toolbar-dropdown__trigger--repository {
-  width: clamp(210px, 22vw, 280px);
+  width: 280px;
 }
 
 .toolbar-dropdown__trigger--branch {
-  width: clamp(180px, 19vw, 240px);
+  width: 240px;
 }
 
 .toolbar-dropdown__trigger:hover:not(:disabled),
 .toolbar-dropdown.is-open .toolbar-dropdown__trigger {
-  background: var(--bg-hover);
+  background: var(--bg-chrome-hover);
 }
 
 .toolbar-dropdown__trigger:disabled {
@@ -14315,14 +14319,6 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.toolbar-dropdown__delta {
-  flex: 0 0 auto;
-  color: var(--accent);
-  font-family: var(--mono);
-  font-size: 10.5px;
-  font-weight: 500;
 }
 
 .toolbar-dropdown__dot {
@@ -14712,12 +14708,12 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 
 .toolbar-segment-action {
   display: inline-flex;
-  min-width: 82px;
+  min-width: 108px;
   height: 100%;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 0 12px;
+  gap: 5px;
+  padding: 0 9px;
   color: var(--text-soft);
   white-space: nowrap;
   transition:
@@ -14730,7 +14726,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .toolbar-segment-action:hover:not(:disabled) {
-  background: var(--bg-hover);
+  background: var(--bg-chrome-hover);
   color: var(--text);
 }
 
@@ -14739,26 +14735,26 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   cursor: default;
 }
 
-.toolbar-segment-action.is-accent svg {
+.toolbar-segment-action.is-accent > svg {
   color: var(--accent);
 }
 
-.toolbar-segment-action__copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  line-height: 1.15;
-}
-
-.toolbar-segment-action__copy strong {
+.toolbar-segment-action__label {
   font-size: 12px;
   font-weight: 600;
 }
 
-.toolbar-segment-action__copy small {
-  color: var(--accent);
-  font-family: var(--mono);
-  font-size: 10px;
+.toolbar-segment-action__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-surface);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.45;
 }
 
 /* ==========================================================================

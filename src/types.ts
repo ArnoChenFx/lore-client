@@ -1209,6 +1209,7 @@ export type OperationDetail =
 export interface WorkspaceLayout {
   sidebarWidth: number
   inspectorWidth: number
+  primaryWidth?: number
 }
 
 /**

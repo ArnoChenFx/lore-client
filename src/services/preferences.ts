@@ -253,8 +253,17 @@ function normalizePreferences(value: Partial<ClientPreferences> | null | undefin
     inspectorTab: value?.inspectorTab === 'tree' ? 'tree' : 'changes',
     version: DEFAULT_CLIENT_PREFERENCES.version,
     workspaceLayout: {
-      ...DEFAULT_CLIENT_PREFERENCES.workspaceLayout,
-      ...layout
+      sidebarWidth:
+        typeof layout?.sidebarWidth === 'number' && Number.isFinite(layout.sidebarWidth)
+          ? layout.sidebarWidth
+          : DEFAULT_CLIENT_PREFERENCES.workspaceLayout.sidebarWidth,
+      inspectorWidth:
+        typeof layout?.inspectorWidth === 'number' && Number.isFinite(layout.inspectorWidth)
+          ? layout.inspectorWidth
+          : DEFAULT_CLIENT_PREFERENCES.workspaceLayout.inspectorWidth,
+      ...(typeof layout?.primaryWidth === 'number' && Number.isFinite(layout.primaryWidth) && layout.primaryWidth >= 240
+        ? { primaryWidth: Math.round(layout.primaryWidth) }
+        : undefined)
     },
     diff: {
       contextLines:

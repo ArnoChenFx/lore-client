@@ -1,4 +1,4 @@
-import { ArrowUpFromLine, CloudCog, Command, FolderOpen, RefreshCw, Search, Settings2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, CloudCog, Command, FolderOpen, Search, Settings2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import type { RepositoryTab } from '../../features/repository-session'
@@ -117,29 +117,29 @@ export function Toolbar({
         <div className="toolbar__sync-segment" role="group" aria-label={t('repository')}>
           <button
             type="button"
-            className="toolbar-segment-action is-accent"
+            className={`toolbar-segment-action${repositoryOpen && repository.behind > 0 ? ' is-accent' : ''}`}
             disabled={!repositoryOpen || busy}
             onClick={() => onAction('sync')}
             title={t('syncCurrentRepository')}
           >
-            <RefreshCw size={15} strokeWidth={1.8} />
-            <span className="toolbar-segment-action__copy">
-              <strong>{t('sync')}</strong>
-              {repositoryOpen && repository.behind > 0 && <small>↓{repository.behind}</small>}
-            </span>
+            <ArrowDown size={15} strokeWidth={1.8} />
+            <span className="toolbar-segment-action__label">{t('sync')}</span>
+            {repositoryOpen && repository.behind > 0 && (
+              <span className="toolbar-segment-action__badge">{repository.behind}</span>
+            )}
           </button>
           <button
             type="button"
-            className="toolbar-segment-action"
+            className={`toolbar-segment-action${repositoryOpen && repository.ahead > 0 ? ' is-accent' : ''}`}
             disabled={!repositoryOpen || busy}
             onClick={() => onAction('push')}
             title={t('pushCurrentBranch')}
           >
-            <ArrowUpFromLine size={15} strokeWidth={1.8} />
-            <span className="toolbar-segment-action__copy">
-              <strong>{t('push')}</strong>
-              {repositoryOpen && repository.ahead > 0 && <small>↑{repository.ahead}</small>}
-            </span>
+            <ArrowUp size={15} strokeWidth={1.8} />
+            <span className="toolbar-segment-action__label">{t('push')}</span>
+            {repositoryOpen && repository.ahead > 0 && (
+              <span className="toolbar-segment-action__badge">{repository.ahead}</span>
+            )}
           </button>
         </div>
       </div>

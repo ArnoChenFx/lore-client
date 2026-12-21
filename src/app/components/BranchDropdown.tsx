@@ -418,12 +418,6 @@ export function BranchDropdown({
           <small>{t('currentBranch')}</small>
           <strong>
             <span>{repositoryOpen ? repository.branch : '—'}</span>
-            {repositoryOpen && (repository.ahead > 0 || repository.behind > 0) && (
-              <span className="toolbar-dropdown__delta">
-                {repository.ahead > 0 && `↑${repository.ahead}`}
-                {repository.behind > 0 && ` ↓${repository.behind}`}
-              </span>
-            )}
           </strong>
         </span>
         <ChevronDown className="toolbar-dropdown__chevron" size={14} aria-hidden="true" />
