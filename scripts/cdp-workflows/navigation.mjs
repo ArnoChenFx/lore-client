@@ -138,6 +138,23 @@ export async function exerciseNavigation({ cdp, assert, results }) {
     ),
     'The fully deleted folder is not reachable'
   )
+  // 在两个目标尺寸选择长路径，核对完整预览工具栏，文档宽度检查发现不了内部裁剪。
+  await click('.workspace-files__row[title="Content/World/Meridian/Layers"]')
+  await click('.workspace-files__row[title$="/Meridian_Lighting.layer.json"]')
+  for (const [width, height] of [
+    [1280, 720],
+    [1920, 1080]
+  ]) {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false })
+    const accessible = await cdp.evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>{
+      const panel=document.querySelector('.workspace-file-preview')
+      const actions=panel.querySelector('.workspace-file-preview__actions')
+      const last=actions.querySelector('button:last-child')?.getBoundingClientRect()
+      resolve(Boolean(last && last.width>0 && last.right<=panel.getBoundingClientRect().right && panel.scrollWidth<=panel.clientWidth+1))
+    })))`)
+    assert(accessible, 'The workspace file preview clipped its action buttons at ' + width)
+  }
+  await cdp.send('Emulation.clearDeviceMetricsOverride')
   results.workspaceBrowser = { menuReady, atEnd, second, restored, stillSelected }
   await click('.workspace-tabs [data-view="history"]')
 }

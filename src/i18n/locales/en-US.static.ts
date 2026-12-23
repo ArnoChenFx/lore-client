@@ -667,8 +667,7 @@ const enUSStatic = {
   cloneBareDescription: 'Clone repository state and the Revision tree without materializing workspace files.',
   cloneBareDisablesMaterialization: 'Bare Clone does not materialize files, so this option has no effect.',
   cloneDirectFileWrite: 'Direct File Write',
-  cloneDirectFileWriteDescription:
-    'Write directly to the destination file instead of writing to a temporary file and moving it into place.',
+  cloneDirectFileWriteDescription: 'Bypass the Windows file cache when writing files for this clone only.',
   cloneInitialLayer: 'Initial Layer',
   cloneSharedStorePathOptional: 'Shared Content Store Path (Optional)',
   cloneSharedStorePathPlaceholder: 'Leave empty to use Lore default shared store',
@@ -1774,7 +1773,7 @@ const enUSStatic = {
   hideBranchSidebar: 'Hide branches and tags sidebar',
   pinBranchSidebar: 'Pin branches and tags to the left',
   branchTagSidebar: 'Branches and tags',
-  filterBranchesAndTags: 'Filter branches & tags',
+  filterBranchesAndTags: 'Branches & tags',
   filterLoadedWorkspaceFiles: 'Filter loaded files',
   noLoadedFilesMatch: 'No matching files among loaded entries',
   workspaceDirectoryMissing: 'This directory no longer exists. Refresh the file tree.',

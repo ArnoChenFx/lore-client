@@ -611,7 +611,7 @@ const zhCNStatic = {
   cloneBareDescription: '只克隆仓库状态与修订树，不把文件物化到工作区。',
   cloneBareDisablesMaterialization: 'Bare 克隆不物化文件，因此此选项不会生效。',
   cloneDirectFileWrite: '直接文件写入',
-  cloneDirectFileWriteDescription: '直接写入目标文件，而不是先写入临时文件再移动到目标位置。',
+  cloneDirectFileWriteDescription: '在 Windows 上绕过系统文件缓存写入文件。仅对本次克隆生效。',
   cloneInitialLayer: '初始 Layer',
   cloneSharedStorePathOptional: '共享内容存储路径（可选）',
   cloneSharedStorePathPlaceholder: '留空使用 Lore 默认共享存储',

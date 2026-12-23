@@ -14468,6 +14468,8 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 
 .workspace-file-preview {
   display: grid;
+  /* 超长路径和预格式化正文不能撑宽隐式网格列，否则最右侧的历史按钮会被裁掉。 */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
@@ -14475,6 +14477,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .workspace-file-preview__header {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -14485,6 +14488,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .workspace-file-preview__identity {
+  flex: 1 1 0;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -14531,6 +14535,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .workspace-file-preview__body {
+  min-width: 0;
   min-height: 0;
   overflow: auto;
   display: flex;
@@ -14546,6 +14551,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .workspace-file-preview__code {
+  user-select: text;
   margin: 0;
   color: var(--text);
   font-family: var(--mono);
