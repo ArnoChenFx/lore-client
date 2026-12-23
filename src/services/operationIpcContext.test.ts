@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 
 import {
   acquireOperationRequest,
@@ -9,7 +9,9 @@ import {
 
 const invokeMock = vi.fn()
 const tauriCore = await import('@tauri-apps/api/core')
-vi.mock('@tauri-apps/api/core', () => ({ ...tauriCore, invoke: invokeMock, isTauri: () => true }))
+vi.doMock('@tauri-apps/api/core', () => ({ ...tauriCore, invoke: invokeMock, isTauri: () => true }))
+afterAll(() => vi.doUnmock('@tauri-apps/api/core'))
+
 const { invokeLogged } = await import('./logging')
 const { invokeCommand, runOperation } = await import('./lore/core')
 

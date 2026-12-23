@@ -24,7 +24,7 @@ const setAutomatic = vi.fn<() => Promise<LoreOperationResult>>()
 const sameDependencies = (a?: readonly unknown[], b?: readonly unknown[]) =>
   a !== undefined && b !== undefined && a.length === b.length && a.every((value, index) => Object.is(value, b[index]))
 
-vi.mock('react', () => ({
+vi.doMock('react', () => ({
   ...reactActual,
   useState: <T,>(initial: T | (() => T)) => {
     const hooks = currentHooks
@@ -65,8 +65,8 @@ vi.mock('react', () => ({
     })
   }
 }))
-vi.mock('react-i18next', () => ({ ...translationActual, useTranslation: () => ({ t }) }))
-vi.mock('../../services/lore', () => ({
+vi.doMock('react-i18next', () => ({ ...translationActual, useTranslation: () => ({ t }) }))
+vi.doMock('../../services/lore', () => ({
   ...loreActual,
   loadSharedStoreInfo: readInfo,
   loadSharedStoreRegistry: readRegistry,
@@ -170,9 +170,9 @@ afterEach(() => {
   for (const unmount of mountedHarnesses.splice(0)) unmount()
 })
 afterAll(() => {
-  vi.mock('react', () => reactActual)
-  vi.mock('react-i18next', () => translationActual)
-  vi.mock('../../services/lore', () => loreActual)
+  vi.doUnmock('../../services/lore')
+  vi.doUnmock('react-i18next')
+  vi.doUnmock('react')
 })
 
 describe('Shared Store request ownership', () => {

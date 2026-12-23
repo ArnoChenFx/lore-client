@@ -12,8 +12,7 @@ concurrency:
 jobs:
   verify:
     name: Validate Version and Tests
-    # 发布校验必须运行前端测试，而 Linux 版 Bun 当前无法跑通 `bun test`，
-    # 因此该 job 固定在 Windows 运行，避免整条发布流程被无关缺陷阻断。
+    # 发布前在 Windows 校验版本和测试，跨平台检查由 CI 矩阵覆盖。
     runs-on: windows-latest
     steps:
       - name: Check out source
@@ -21,6 +20,8 @@ jobs:
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
 
       - name: Install frontend dependencies
         run: bun install --frozen-lockfile
@@ -69,6 +70,8 @@ jobs:
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

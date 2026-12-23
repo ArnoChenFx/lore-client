@@ -1,11 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'bun:test'
 
 import { changeFileOperationPaths } from '../shared/lib'
 import type { OperationContext } from '../types'
 
 const invokeMock = vi.fn()
 const tauriCore = await import('@tauri-apps/api/core')
-vi.mock('@tauri-apps/api/core', () => ({ ...tauriCore, invoke: invokeMock, isTauri: () => true }))
+vi.doMock('@tauri-apps/api/core', () => ({ ...tauriCore, invoke: invokeMock, isTauri: () => true }))
+afterAll(() => vi.doUnmock('@tauri-apps/api/core'))
+
 const { queryFileLocks, loadFileLockStatus, acquireFileLocks, releaseFileLocks } = await import('./lore/locks')
 const { loadBranchDiff } = await import('./lore/branches')
 const { verifyRepositoryPath, dumpRepositoryState } = await import('./lore/diagnostics')

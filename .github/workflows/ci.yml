@@ -43,7 +43,7 @@ jobs:
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version-file: package.json
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

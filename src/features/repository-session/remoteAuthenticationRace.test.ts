@@ -4,7 +4,7 @@ import type { RepositorySnapshot } from '../../types'
 import { RepositorySessionRequests } from './repositorySessionRequests'
 
 /*
- * 服务替身通过 Hook 的 dependencies 注入，而不是 vi.mock 整个 services 模块：
+ * 服务替身通过 Hook 的 dependencies 注入，避免替换整个 services 模块。
  * Bun test 在部分平台上会把模块级 mock 泄漏到其他测试文件，导致那里的
  * isAuthenticationRequiredError 恒为注入值并产生跨文件假失败。
  */
@@ -23,7 +23,7 @@ const hookState = {
 }
 const reactActual = { ...(await import('react')) }
 
-vi.mock('react', () => ({
+vi.doMock('react', () => ({
   ...reactActual,
   useCallback: <T>(callback: T) => callback,
   useMemo: <T>(factory: () => T) => factory(),
@@ -52,7 +52,7 @@ vi.mock('react', () => ({
 }))
 
 afterAll(() => {
-  vi.mock('react', () => reactActual)
+  vi.doUnmock('react')
 })
 
 const { useRemoteAuthenticationRecovery } = await import('./remoteAuthentication')

@@ -26,10 +26,9 @@ const tauriActual = { ...(await import('@tauri-apps/api/core')) }
 const eventsActual = { ...(await import('@tauri-apps/api/event')) }
 let streamListener: ((event: LoreOperationStreamEvent) => void) | undefined
 const nativeUnlisten = vi.fn()
-// Exercise the real service subscription and shared listener even if another test
-// imported useOperationHistory before this file. Only the native IPC boundary is mocked.
-vi.mock('@tauri-apps/api/core', () => ({ ...tauriActual, isTauri: () => true }))
-vi.mock('@tauri-apps/api/event', () => ({
+// 先取得完整的真实导出，再替换原生 IPC 边界，保留服务层订阅和共享监听器的真实生命周期。
+vi.doMock('@tauri-apps/api/core', () => ({ ...tauriActual, isTauri: () => true }))
+vi.doMock('@tauri-apps/api/event', () => ({
   ...eventsActual,
   listen: async (name: string, listener: (event: { payload: LoreOperationStreamEvent }) => void) => {
     expect(name).toBe('lore://operation-stream')
@@ -37,7 +36,7 @@ vi.mock('@tauri-apps/api/event', () => ({
     return nativeUnlisten
   }
 }))
-vi.mock('react', () => ({
+vi.doMock('react', () => ({
   ...reactActual,
   useRef: <T>(value: T) => {
     const index = currentHooks.cursor++
@@ -122,9 +121,9 @@ afterEach(async () => {
   expect(getActiveOperationRequests()).toEqual([])
 })
 afterAll(() => {
-  vi.mock('react', () => reactActual)
-  vi.mock('@tauri-apps/api/core', () => tauriActual)
-  vi.mock('@tauri-apps/api/event', () => eventsActual)
+  vi.doUnmock('react')
+  vi.doUnmock('@tauri-apps/api/event')
+  vi.doUnmock('@tauri-apps/api/core')
 })
 
 describe('operation history hook lifecycle', () => {

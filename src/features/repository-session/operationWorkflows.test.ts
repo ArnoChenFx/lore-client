@@ -11,7 +11,7 @@ import type { ChangeFile, OperationContext, RepositorySnapshot } from '../../typ
 const invokeMock = vi.fn()
 const tauriActual = { ...(await import('@tauri-apps/api/core')) }
 const reactActual = { ...(await import('react')) }
-vi.mock('@tauri-apps/api/core', () => ({ ...tauriActual, invoke: invokeMock, isTauri: () => true }))
+vi.doMock('@tauri-apps/api/core', () => ({ ...tauriActual, invoke: invokeMock, isTauri: () => true }))
 const { renderToStaticMarkup } = await import('react-dom/server')
 const { loadRepositorySnapshot, publishRepository, setRepositoryAuthAccountBinding, stagePaths } =
   await import('../../services/lore')
@@ -20,7 +20,7 @@ const { runRepositoryMutationLifecycle } = await import('./runRepositoryMutation
 const { refreshRepositoryAuthenticationState } = await import('./remoteAuthentication')
 
 afterAll(() => {
-  vi.mock('@tauri-apps/api/core', () => tauriActual)
+  vi.doUnmock('@tauri-apps/api/core')
 })
 
 function snapshot(path: string): RepositorySnapshot {

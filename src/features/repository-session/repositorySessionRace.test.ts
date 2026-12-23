@@ -16,8 +16,8 @@ interface HookState {
 }
 let currentHooks: HookState
 const reactActual = { ...(await import('react')) }
-afterAll(() => vi.mock('react', () => reactActual))
-vi.mock('react', () => ({
+afterAll(() => vi.doUnmock('react'))
+vi.doMock('react', () => ({
   ...reactActual,
   useCallback: <T>(callback: T) => callback,
   useMemo: <T>(factory: () => T) => factory(),

@@ -44,7 +44,7 @@ const loadLinkInfo = vi.fn<() => Promise<LoreLinkDetails>>()
 const queryFileLocks = vi.fn<() => Promise<LoreFileLock[]>>()
 const loadFileLockStatus = vi.fn<() => Promise<LoreFileLock[]>>()
 
-vi.mock('../../services/lore', () => ({
+vi.doMock('../../services/lore', () => ({
   ...loreActual,
   listLayers,
   listLinks,
@@ -56,7 +56,7 @@ vi.mock('../../services/lore', () => ({
   queryFileLocks,
   loadFileLockStatus
 }))
-vi.mock('react', () => ({
+vi.doMock('react', () => ({
   ...reactActual,
   useCallback: <T>(callback: T, dependencies: readonly unknown[]) => memoizeHook(() => callback, dependencies),
   useMemo: memoizeHook,
@@ -97,8 +97,8 @@ vi.mock('react', () => ({
   }
 }))
 afterAll(() => {
-  vi.mock('react', () => reactActual)
-  vi.mock('../../services/lore', () => loreActual)
+  vi.doUnmock('react')
+  vi.doUnmock('../../services/lore')
 })
 
 const { useRepositoryToolsController } = await import('./useRepositoryToolsController')

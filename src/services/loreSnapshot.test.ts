@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'bun:test'
 
 import i18n from '../i18n'
 import type {
@@ -11,8 +11,8 @@ import type {
 } from '../types'
 
 /*
- * 被测服务通过动态导入加载，保证 vi.mock 注册在前，且工厂函数引用的 invokeMock 等变量
- * 在服务模块求值前已初始化。这种写法不依赖 mock 调用的提升，bun test 中同样成立。
+ * Bun 1.5 会把 vi.mock 提升到顶层变量初始化之前。这里先读取真实 Tauri 导出，
+ * 再按执行顺序用 vi.doMock 替换 IPC，最后动态导入依赖这些导出的服务。
  */
 interface MockIpcArgs extends Record<string, unknown> {
   operationContext: OperationContext
@@ -32,7 +32,7 @@ interface MockConflictSessionResponse {
 }
 let conflictSessionResponse: MockConflictSessionResponse | null = null
 
-vi.mock('@tauri-apps/api/core', () => ({
+vi.doMock('@tauri-apps/api/core', () => ({
   // 保留 Resource 等未替换导出；裸 bun test 共享模块注册表时其他插件仍可正确加载。
   ...tauriCore,
   // lore.ts 同时导出二进制流式预览；即使本文件不触发该路径，Bun 也要求 mock
@@ -46,10 +46,15 @@ vi.mock('@tauri-apps/api/core', () => ({
   transformCallback: vi.fn()
 }))
 
-vi.mock('@tauri-apps/plugin-dialog', () => ({
+vi.doMock('@tauri-apps/plugin-dialog', () => ({
   open: vi.fn(),
   save: vi.fn()
 }))
+
+afterAll(() => {
+  vi.doUnmock('@tauri-apps/plugin-dialog')
+  vi.doUnmock('@tauri-apps/api/core')
+})
 
 const {
   cloneRepository,

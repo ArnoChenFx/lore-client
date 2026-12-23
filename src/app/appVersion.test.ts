@@ -1,16 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const getVersionMock = vi.fn<() => Promise<string>>()
 const logWarningMock = vi.fn()
 
-vi.mock('@tauri-apps/api/app', () => ({
+// Bun 1.5 会提升 vi.mock。先初始化两个共享替身，再注册并动态加载版本读取模块。
+vi.doMock('@tauri-apps/api/app', () => ({
   getVersion: getVersionMock
 }))
-vi.mock('../services/logging', () => ({
+vi.doMock('../services/logging', () => ({
   logWarning: logWarningMock
 }))
 
-import { loadApplicationVersion } from './appVersion'
+afterAll(() => {
+  vi.doUnmock('../services/logging')
+  vi.doUnmock('@tauri-apps/api/app')
+})
+
+const { loadApplicationVersion } = await import('./appVersion')
 
 describe('application version loader', () => {
   beforeEach(() => {

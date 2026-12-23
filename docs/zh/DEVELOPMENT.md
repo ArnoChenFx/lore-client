@@ -10,7 +10,7 @@
 
 请安装：
 
-- Bun 最新稳定版（CI 使用 `bun-version: latest`）。
+- Bun 1.5.0。用 `bun --version` 核对本地版本，CI 和发布流程都从 `package.json` 的 `packageManager` 读取版本。
 - Rust stable 工具链与 Cargo。
 - Git LFS 3.x。
 - Tauri 所需的平台依赖：Windows 使用 WebView2 与 Windows 构建工具，Linux 使用 WebKitGTK 4.1 开发包，macOS 使用 Xcode Command Line Tools。
@@ -64,6 +64,8 @@ bun tauri build --debug --no-bundle
 不得提交生成的依赖、构建产物、Rust target、临时浏览器配置或生成的分析目录。
 
 `bun run test` 使用 Bun 的 `--isolate` 模式，隔离各测试文件的模块替身与全局状态。本地开发与 CI 均使用该脚本，以应用相同的隔离设置。
+
+Bun 1.5 会把 `vi.mock()` 提升到导入和顶层变量初始化之前。需要真实模块导出或本地变量的测试应先准备依赖，用 `vi.doMock()` 注册替身，再用 `await import()` 加载被测模块。测试文件结束时用 `afterAll` 和 `vi.doUnmock()` 解除替换。
 
 ## 常见开发任务
 

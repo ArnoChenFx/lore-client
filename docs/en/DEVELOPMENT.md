@@ -10,7 +10,7 @@ This guide is the shortest path from a fresh checkout to a validated contributio
 
 Install:
 
-- The latest stable Bun release (CI uses `bun-version: latest`).
+- Bun 1.5.0. Check your local version with `bun --version`. CI and release workflows read `packageManager` from `package.json`.
 - The stable Rust toolchain with Cargo.
 - Git LFS 3.x.
 - The platform dependencies required by Tauri: WebView2 and Windows build tools on Windows, WebKitGTK 4.1 development packages on Linux, or Xcode Command Line Tools on macOS.
@@ -64,6 +64,8 @@ bun tauri build --debug --no-bundle
 Do not commit generated dependencies, build output, Rust targets, temporary browser profiles, or generated analysis directories.
 
 The `bun run test` script enables Bun's `--isolate` mode so module mocks and global state do not leak across test files. Use this script in local development and CI to apply the same isolation settings.
+
+Bun 1.5 hoists `vi.mock()` above imports and top-level initialization. When a mock needs real module exports or local variables, prepare them first, register the mock with `vi.doMock()`, then load the module under test with `await import()`. Call `vi.doUnmock()` in `afterAll` to remove the mock when the file finishes.
 
 ## Common development tasks
 

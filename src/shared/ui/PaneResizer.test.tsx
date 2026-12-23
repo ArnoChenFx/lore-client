@@ -4,18 +4,18 @@ import { DEFAULT_WORKSPACE_LAYOUT, workspaceLayoutReducer } from '../../hooks/us
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
-// Preserve values rather than Bun's live module namespace, which mock() rewrites.
+// 先复制真实导出，避免注册替身时改写同一个模块命名空间。
 const reactActual = { ...(await import('react')) }
 const cleanups: (() => void)[] = []
-vi.mock('react', () => ({
+vi.doMock('react', () => ({
   ...reactActual,
   useRef: <T,>(initial: T) => ({ current: initial }),
   useEffect: (setup: () => () => void) => cleanups.push(setup())
 }))
 
-// restoreAllMocks() does not restore Bun module mocks.
+// 恢复函数调用记录不会解除模块替换，文件结束时单独撤销 React 替身。
 afterAll(() => {
-  vi.mock('react', () => reactActual)
+  vi.doUnmock('react')
 })
 
 const { PaneResizer } = await import('./PaneResizer')
