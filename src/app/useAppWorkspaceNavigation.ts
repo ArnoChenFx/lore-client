@@ -14,7 +14,7 @@ interface UseAppWorkspaceNavigationOptions {
 
 export interface SearchNavigationTarget {
   view: NavigationView
-  inspectorTab?: InspectorTab
+  changeId?: string
   revisionId?: string
   branchId?: string
 }
@@ -38,14 +38,13 @@ export function resolveSearchNavigation(result: SearchResult): SearchNavigationT
   if (result.kind === 'branch') {
     return { view: 'history', branchId: result.value.id, revisionId: result.value.latest }
   }
-  return { view: 'changes', inspectorTab: 'changes' }
+  return { view: 'changes', changeId: result.value.id }
 }
 
 /**
  * 管理一级工作区与 Inspector 标签的联合导航。
  *
- * 搜索结果可能同时改变一级视图和 Inspector 标签，因此两者由同一控制器原子协调；
- * 仓库对象的精确选中态仍留在 Repository Session，不在这里复制。
+ * 全局搜索可以定位变更文件，但不能改写持久化的修订详情标签。文件 ID 返回给选区控制器。
  */
 export function useAppWorkspaceNavigation({
   preferredInspectorTab,
@@ -95,9 +94,9 @@ export function useAppWorkspaceNavigation({
       if (target.revisionId) revealRevision(target.revisionId)
       else setActiveView(target.view)
       if (target.branchId) onBranchSelect(target.branchId)
-      if (target.inspectorTab) setInspectorTab(target.inspectorTab)
+      return target.changeId
     },
-    [onBranchSelect, revealRevision, setInspectorTab]
+    [onBranchSelect, revealRevision]
   )
 
   return {

@@ -31,6 +31,7 @@ import {
   isChangeDirectoryObjectId,
   LatestTaskQueue,
   parseUnifiedDiff,
+  previewSourcePath,
   repositoryFileContentKind,
   repositoryPathDirectory,
   resolvedDiffContentKind,
@@ -200,11 +201,12 @@ export function RevisionChangesWorkspace({
         .some((path) => path!.toLocaleLowerCase().includes(normalized))
     })
   }, [files, query])
-  const visibleRows = useMemo(
-    () => buildChangeTreeRows(visibleFiles, collapsedDirectories, 'revision'),
-    [collapsedDirectories, visibleFiles]
-  )
   const allRows = useMemo(() => buildChangeTreeRows(files, new Set(), 'revision'), [files])
+  const visibleRows = useMemo(() => {
+    if (viewMode !== 'tree') return []
+    if (visibleFiles === files && collapsedDirectories.size === 0) return allRows
+    return buildChangeTreeRows(visibleFiles, collapsedDirectories, 'revision')
+  }, [visibleFiles, files, collapsedDirectories, viewMode, allRows])
   const allDirectoryPaths = useMemo(
     () => allRows.filter((row) => row.kind === 'directory').map((row) => row.path),
     [allRows]
@@ -256,6 +258,7 @@ export function RevisionChangesWorkspace({
   // 先提取 primaryFile?.status 与 sourceRevision，使 memo 依赖收敛为不可变标量。
   const primaryFileStatus = primaryFile?.status
   const sourceRevision = diffSourceRevision ?? revision.parentIds[0]
+  const originalPath = primaryFile ? previewSourcePath(primaryFile, primaryDiff) : ''
   // t 只用于构造错误消息；通过 ref 避免不稳定的 t 进入依赖数组。
   const tRef = useRef(t)
   useEffect(() => {
@@ -362,11 +365,10 @@ export function RevisionChangesWorkspace({
         side: keyof BinaryDiffPreviewData
         load: () => Promise<BinaryFilePreview>
       }> = []
-      const sourceRevision = diffSourceRevision ?? revision.parentIds[0]
       if (primaryFile.status !== 'added' && sourceRevision) {
         requests.push({
           side: 'before',
-          load: () => onLoadBinaryPreview(path, sourceRevision, !preferences.binaryDiffVisible)
+          load: () => onLoadBinaryPreview(originalPath, sourceRevision, !preferences.binaryDiffVisible)
         })
       }
       if (primaryFile.status !== 'deleted') {
@@ -383,7 +385,12 @@ export function RevisionChangesWorkspace({
 
       setBinaryPreviewLoading(true)
       await queue
-        .run(() => settleTasksSequentially(requests.map((request) => request.load)))
+        .run(() =>
+          settleTasksSequentially(
+            requests.map((request) => request.load),
+            () => requestId === previewRequestCounter.current
+          )
+        )
         .then((results) => {
           if (requestId !== previewRequestCounter.current) return
           const next: BinaryDiffPreviewData = {}
@@ -428,8 +435,8 @@ export function RevisionChangesWorkspace({
     primaryContentKind,
     primaryFile,
     revision.id,
-    revision.parentIds,
-    diffSourceRevision,
+    originalPath,
+    sourceRevision,
     t
   ])
 
@@ -440,10 +447,9 @@ export function RevisionChangesWorkspace({
     }
     // 状态写入放到微任务；请求有效性检查仍在同步体完成。
     queueMicrotask(() => {
-      const requestedIds = selectionRequest.fileIds
-        .filter((fileId) => files.some((file) => file.id === fileId))
-        .map(changeFileObjectId)
-      const primaryId = files.some((file) => file.id === selectionRequest.primaryFileId)
+      const fileIds = new Set(files.map((file) => file.id))
+      const requestedIds = selectionRequest.fileIds.filter((id) => fileIds.has(id)).map(changeFileObjectId)
+      const primaryId = fileIds.has(selectionRequest.primaryFileId)
         ? changeFileObjectId(selectionRequest.primaryFileId)
         : (requestedIds[0] ?? '')
 
@@ -704,10 +710,11 @@ export function RevisionChangesWorkspace({
             visibleFiles.map((file) => renderFile(file))
           ) : (
             visibleRows.map((row) => {
-              if (row.kind === 'file' && row.file) {
+              if (row.kind === 'file') {
                 return renderFile(row.file, row.depth)
               }
-              const directoryFiles = files.filter((file) => row.descendantIds.includes(file.id))
+              // 构建目录时已按原始快照顺序收集后代，不能在每个目录行再扫描一次全部文件。
+              const directoryFiles = row.descendantFiles
               const selected = selectedSet.has(row.id)
               return (
                 <div

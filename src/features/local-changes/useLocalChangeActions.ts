@@ -27,6 +27,7 @@ import {
   changeFilePath,
   collectChangeObjectIds,
   combineUnifiedPatches,
+  LatestTaskQueue,
   createDemoWorkingTreeDiff,
   createExternalMergeRequest,
   createRevisionExternalDiffRequest,
@@ -101,59 +102,77 @@ export function reconcileChangeSelection(
   selectedIds: string[],
   primaryId: string
 ): ChangeSelection {
-  const available = new Set(collectChangeObjectIds(files))
+  const available = selectedIds.length ? collectChangeObjectIds(files) : null
   const fallback =
     files.find((file) => !file.staged && file.contentClassification.kind !== 'binary') ??
     files.find((file) => !file.staged) ??
     files[0] ??
     null
   const fallbackId = fallback ? changeFileObjectId(fallback.id) : ''
-  const retained = selectedIds.filter((id) => available.has(id))
+  const retained = selectedIds.filter((id) => available?.has(id))
   const nextSelectedIds = retained.length > 0 ? retained : fallbackId ? [fallbackId] : []
-  const nextPrimaryId = available.has(primaryId) ? primaryId : (nextSelectedIds[0] ?? '')
+  const nextPrimaryId = nextSelectedIds.includes(primaryId) ? primaryId : (nextSelectedIds[0] ?? '')
   return { selectedIds: nextSelectedIds, primaryId: nextPrimaryId }
 }
 
-/** 管理本地更改对象选区，并在仓库快照切换后保留仍然有效的对象。 */
-export function useLocalChangeSelection(files?: ChangeFile[]) {
-  const initialSelection = reconcileChangeSelection(files ?? [], [], '')
-  const [selectedChangeIds, setSelectedChangeIds] = useState<string[]>(initialSelection.selectedIds)
-  const [primaryChangeId, setPrimaryChangeId] = useState(initialSelection.primaryId)
-  const selectedChangeIdsRef = useRef(selectedChangeIds)
+interface SnapshotSelection extends ChangeSelection {
+  repositoryKey: string
+  files: ChangeFile[] | undefined
+}
+
+/** 快照更新时只校验一次。同名文件 ID 在不同工作区可以重复，绝不能沿用上一仓库的批量选区。 */
+export function selectionForSnapshot(
+  repositoryKey: string,
+  files: ChangeFile[] | undefined,
+  previous?: SnapshotSelection
+): SnapshotSelection {
+  if (previous?.repositoryKey === repositoryKey && previous.files === files) return previous
+  const retained = previous?.repositoryKey === repositoryKey ? previous : undefined
+  return {
+    repositoryKey,
+    files,
+    ...reconcileChangeSelection(files ?? [], retained?.selectedIds ?? [], retained?.primaryId ?? '')
+  }
+}
+
+/** 把选中对象和主要目标原子更新，防止快速点击时上一轮微任务把用户刚刚取消的选择补回来。 */
+export function useLocalChangeSelection(files: ChangeFile[] | undefined, repositoryKey: string) {
+  const [stored, setStored] = useState(() => selectionForSnapshot(repositoryKey, files))
+  const current = selectionForSnapshot(repositoryKey, files, stored)
+  if (current !== stored) setStored(current)
+  const { selectedIds: selectedChangeIds, primaryId: primaryChangeId } = current
   const selectedChange = files?.find((file) => changeFileObjectId(file.id) === primaryChangeId) ?? null
   const selectedChangeFolder = changeDirectoryPathFromObjectId(primaryChangeId)
-
-  useEffect(() => {
-    selectedChangeIdsRef.current = selectedChangeIds
-  }, [selectedChangeIds])
-
-  useEffect(() => {
-    const currentFiles = files ?? []
-    // 仓库快照切换后协调选区。写入放到微任务：值未变的写入由 React bail out，
-    // 微任务 FIFO 保证同一 effect 的多次重跑按顺序收敛到最终选区。
-    queueMicrotask(() => {
-      setSelectedChangeIds((current) => {
-        const next = reconcileChangeSelection(currentFiles, current, primaryChangeId).selectedIds
-        return current.length === next.length && current.every((id, index) => id === next[index]) ? current : next
+  const selectChangeFiles = useCallback(
+    (selectedIds: string[], primaryId: string | null) => {
+      setStored((previous) => {
+        if (previous.repositoryKey !== repositoryKey) return previous
+        const primary = primaryId && selectedIds.includes(primaryId) ? primaryId : (selectedIds.at(-1) ?? '')
+        return { ...previous, selectedIds, primaryId: primary }
       })
-      setPrimaryChangeId(
-        (current) => reconcileChangeSelection(currentFiles, selectedChangeIdsRef.current, current).primaryId
-      )
-    })
-  }, [files, primaryChangeId])
+    },
+    [repositoryKey]
+  )
+  return { selectedChangeIds, primaryChangeId, selectedChange, selectedChangeFolder, selectChangeFiles }
+}
 
-  const selectChangeFiles = useCallback((selectedIds: string[], primaryId: string | null) => {
-    setSelectedChangeIds(selectedIds)
-    setPrimaryChangeId(primaryId ?? selectedIds.at(-1) ?? '')
-  }, [])
+interface FileHistoryState {
+  owner: string
+  file: RepositoryFileReference
+  mode: 'timeline' | 'history'
+  entries: FileHistoryEntry[]
+  error: string | null
+  loading: boolean
+}
 
-  return {
-    selectedChangeIds,
-    primaryChangeId,
-    selectedChange,
-    selectedChangeFolder,
-    selectChangeFiles
-  }
+/** 关闭、切换仓库或打开另一个文件后，旧结果和旧错误仅释放，不更新当前对话框。 */
+export function completeFileHistory(
+  current: FileHistoryState | null,
+  request: FileHistoryState,
+  entries: FileHistoryEntry[],
+  error: string | null
+) {
+  return current === request ? { ...request, entries, error, loading: false } : current
 }
 
 interface UseLocalChangeActionsOptions {
@@ -189,13 +208,16 @@ export function useLocalChangeActions({
   runRepositoryMutation,
   upsertSnapshot
 }: UseLocalChangeActionsOptions) {
-  const [fileHistoryRequest, setFileHistoryRequest] = useState<{
-    file: RepositoryFileReference
-    mode: 'timeline' | 'history'
-  } | null>(null)
-  const [fileHistoryEntries, setFileHistoryEntries] = useState<FileHistoryEntry[]>([])
-  const [fileHistoryLoading, setFileHistoryLoading] = useState(false)
-  const [fileHistoryError, setFileHistoryError] = useState<string | null>(null)
+  // 请求本身就是所有权标记；同一路径的再次打开也不能接收旧的完成事件。
+  const [history, setHistory] = useState<FileHistoryState | null>(null)
+  const historyQueue = useRef(new LatestTaskQueue())
+  const historyOwner = JSON.stringify([activeRepository.path, activeRepository.branch])
+  if (history && history.owner !== historyOwner) setHistory(null)
+  useEffect(() => {
+    const queue = historyQueue.current
+    queue.activate()
+    return () => queue.dispose()
+  }, [historyOwner])
 
   // 写入口再次核对最新快照。文件浏览器、快捷键或仍然打开的旧菜单不能绕过冲突会话。
   const ordinaryWritesBlocked = busy || !activeSnapshot || hasConflict(activeSnapshot)
@@ -494,10 +516,11 @@ export function useLocalChangeActions({
   const discardChangeFiles = useCallback(
     async (files: ChangeFile[]) => {
       if (ordinaryWritesBlocked || !activeSnapshot || files.length === 0) return
-      const paths = files.map(changeFilePath)
+      // 移动包含原路径删除和新路径出现，两端必须同时显示在确认里并传入同一次还原。
+      const paths = changeFileOperationPaths(files)
       const confirmed = confirmLocalized(
         [
-          t('confirm.discardLocalChanges', { count: files.length }),
+          t('confirm.discardLocalChanges', { count: paths.length }),
           '',
           paths.slice(0, 8).join('\n'),
           paths.length > 8 ? t('status.andMoreFiles', { count: paths.length - 8 }) : '',
@@ -529,7 +552,7 @@ export function useLocalChangeActions({
         'discardLocalChanges',
         (repository, operationContext) =>
           discardWorkspaceFiles(repository.path, paths, currentRevision, operationContext),
-        operationMessage('status.filesRestoredTo', { count: files.length, target: currentRevision.slice(0, 8) }),
+        operationMessage('status.filesRestoredTo', { count: paths.length, target: currentRevision.slice(0, 8) }),
         'changes'
       )
     },
@@ -599,45 +622,36 @@ export function useLocalChangeActions({
 
   const openFileHistory = useCallback(
     async (file: RepositoryFileReference, mode: 'timeline' | 'history', startRevision?: string) => {
-      setFileHistoryRequest({ file, mode })
-      setFileHistoryEntries([])
-      setFileHistoryError(null)
-      setFileHistoryLoading(false)
       if (!activeSnapshot) return
-      if (applicationMode === 'browser-demo') {
-        setFileHistoryEntries(
-          activeSnapshot.revisions.slice(0, 6).map((revision, index) => ({
-            path: changeFilePath(file),
-            // 浏览器演示模式没有真实 Lore 事件，来源路径只能是空值。
-            fromPath: '',
-            revision: revision.id,
-            revisionNumber: 1482 - index,
-            parent: revision.parentIds ?? [],
-            size: 0,
-            action: index === 5 ? 'add' : 'keep'
-          }))
-        )
-        return
-      }
+      const request: FileHistoryState = { owner: historyOwner, file, mode, loading: true, entries: [], error: null }
+      setHistory(request)
       try {
-        setFileHistoryLoading(true)
-        setFileHistoryEntries(
-          await loadFileHistory(activeSnapshot.repository.path, changeFilePath(file), {
-            branch: activeSnapshot.repository.branch,
-            revision: startRevision
-          })
-        )
+        const path = changeFilePath(file)
+        const { repository, revisions } = activeSnapshot
+        const entries: FileHistoryEntry[] =
+          applicationMode === 'browser-demo'
+            ? revisions.slice(0, 6).map((revision, index) => ({
+                path,
+                fromPath: '',
+                revision: revision.id,
+                revisionNumber: revision.revisionNumber,
+                parent: revision.parentIds,
+                size: 0,
+                action: index === 5 ? 'add' : 'keep'
+              }))
+            : await historyQueue.current.run(() =>
+                loadFileHistory(repository.path, path, { branch: repository.branch, revision: startRevision })
+              )
+        setHistory((current) => completeFileHistory(current, request, entries, null))
       } catch (error) {
-        setFileHistoryError(readErrorMessage(error))
-      } finally {
-        setFileHistoryLoading(false)
+        setHistory((current) => completeFileHistory(current, request, [], readErrorMessage(error)))
       }
     },
-    [activeSnapshot, applicationMode]
+    [activeSnapshot, applicationMode, historyOwner]
   )
-
   const closeFileHistory = useCallback(() => {
-    setFileHistoryRequest(null)
+    historyQueue.current.cancelPending()
+    setHistory(null)
   }, [])
 
   const createRevision = useCallback(
@@ -673,10 +687,10 @@ export function useLocalChangeActions({
   )
 
   return {
-    fileHistoryRequest,
-    fileHistoryEntries,
-    fileHistoryLoading,
-    fileHistoryError,
+    fileHistoryRequest: history,
+    fileHistoryEntries: history?.entries ?? [],
+    fileHistoryLoading: history?.loading ?? false,
+    fileHistoryError: history?.error ?? null,
     stageChangeFiles,
     stageAll,
     resolveConflictFiles,

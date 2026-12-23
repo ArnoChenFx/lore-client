@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'bun:test'
 
-import { binaryPreviewKind, copyBinaryPreviewData, formatPreviewBytes } from './binaryPreview'
+import type { ChangeFile } from '../../types'
+import { previewSourcePath, binaryPreviewKind, copyBinaryPreviewData, formatPreviewBytes } from './binaryPreview'
 
 describe('binary preview formats', () => {
+  it('uses the exact original binary path for a move and ignores a stale patch', () => {
+    const file = { name: 'new.dds', path: 'Textures', status: 'renamed', previousPath: 'Models/ old.dds' } as ChangeFile
+    const diff = { action: 'move', path: 'Textures/new.dds', previousPath: 'Other/old.dds', patch: '' }
+    expect(previewSourcePath(file, diff)).toBe('Models/ old.dds')
+    const incomplete = { ...file, previousPath: undefined }
+    expect(previewSourcePath(incomplete, diff)).toBe('Other/old.dds')
+    expect(previewSourcePath(incomplete, { ...diff, path: 'Unrelated.dds' })).toBe('Textures/new.dds')
+  })
+
   it('recognizes media, archives, fonts, and engine assets across path styles and casing', () => {
     expect(binaryPreviewKind('Content\\Textures\\Sky.PNG')).toBe('image')
     expect(binaryPreviewKind('Docs/design.PdF')).toBe('pdf')

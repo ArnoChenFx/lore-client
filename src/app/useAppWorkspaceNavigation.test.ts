@@ -39,7 +39,7 @@ describe('application workspace navigation', () => {
     })
   })
 
-  it('routes a change result to the changes inspector', () => {
+  it('targets the exact change without resetting the revision inspector', () => {
     const change = { id: 'change-file' } as ChangeFile
 
     expect(
@@ -52,7 +52,7 @@ describe('application workspace navigation', () => {
       })
     ).toEqual({
       view: 'changes',
-      inspectorTab: 'changes'
+      changeId: 'change-file'
     })
   })
 

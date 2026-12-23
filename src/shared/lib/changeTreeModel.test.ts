@@ -3,6 +3,7 @@ import { describe, expect, it } from 'bun:test'
 import type { ChangeFile } from '../../types'
 import {
   buildChangeTreeRows,
+  collectChangeObjectIds,
   clampStageSplitRatio,
   changeDirectoryObjectId,
   changeFileOperationPaths,
@@ -46,6 +47,29 @@ const files: ChangeFile[] = [
     deletions: 1
   }
 ]
+
+describe('change object membership', () => {
+  it('matches rendered object identities without sorting or materializing duplicate trees', () => {
+    const snapshot = [...files, { ...files[0], id: 'staged', staged: true }, { ...files[0], id: 'root', path: '.' }]
+    const rows = [
+      ...buildChangeTreeRows(
+        snapshot.filter((f) => !f.staged),
+        new Set(),
+        'unstaged'
+      ),
+      ...buildChangeTreeRows(
+        snapshot.filter((f) => f.staged),
+        new Set(),
+        'staged'
+      )
+    ]
+    expect(collectChangeObjectIds(snapshot)).toEqual(new Set(rows.map((row) => row.id)))
+    for (const row of rows) {
+      if (row.kind === 'directory')
+        expect(row.descendantFiles).toEqual(snapshot.filter((file) => row.descendantIds.includes(file.id)))
+    }
+  })
+})
 
 describe('local changes tree projection', () => {
   it('builds directory levels and hides collapsed descendants while preserving their IDs', () => {

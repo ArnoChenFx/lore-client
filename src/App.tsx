@@ -119,6 +119,7 @@ function toWorkspaceFileReference(relativePath: string): RepositoryFileReference
   }
 }
 
+const EMPTY_DEMO_FILES: ChangeFile[] = []
 const applicationMode = getApplicationMode()
 const dependencyGraphFixtureEnabled = shouldUseBrowserDependencyGraphFixture(applicationMode)
 const remoteAuthenticationFixtureEnabled = shouldUseBrowserRemoteAuthenticationFixture(applicationMode)
@@ -349,7 +350,15 @@ function App() {
     activeSnapshot?.revisions[0] ??
     null
   const { selectedChangeIds, primaryChangeId, selectedChange, selectedChangeFolder, selectChangeFiles } =
-    useLocalChangeSelection(activeSnapshot?.changes)
+    useLocalChangeSelection(activeSnapshot?.changes, activeRepositoryId)
+  const revealLocalChange = useCallback(
+    (id: string) => {
+      const fileId = changeFileObjectId(id)
+      selectChangeFiles([fileId], fileId)
+      setActiveView('changes')
+    },
+    [selectChangeFiles, setActiveView]
+  )
   const currentRevisionId = activeSnapshot?.repository.revision
   /*
    * 本地更改允许完全收起最右侧 Diff；其他一级视图仍需要 Revision Inspector，
@@ -370,15 +379,13 @@ function App() {
     async (revision: string, path: string) => loadRevisionText(activeRepository.path, revision, path),
     [activeRepository.path]
   )
+  // 浏览和本地变更使用独立的文件预览。后台刷新不能替隐藏的修订面板发出历史树或补丁请求。
+  const visibleRevision = activeView === 'files' || activeView === 'changes' ? null : selectedRevision
   const demoRevisionFiles = useMemo(() => {
-    if (!selectedRevision || !activeSnapshot) {
-      return []
-    }
-    if (applicationMode === 'browser-demo') {
-      return getDemoInspectorFiles(selectedRevision, demoInspectorFiles)
-    }
-    return []
-  }, [activeSnapshot, selectedRevision])
+    return applicationMode === 'browser-demo' && visibleRevision
+      ? getDemoInspectorFiles(visibleRevision, demoInspectorFiles)
+      : EMPTY_DEMO_FILES
+  }, [visibleRevision])
   const {
     visibleInspectorFiles,
     visibleRevisionFiles,
@@ -399,7 +406,7 @@ function App() {
   } = useRevisionInspectorData({
     applicationMode,
     repositoryPath: activeRepository.path,
-    selectedRevision,
+    selectedRevision: visibleRevision,
     inspectorTab,
     diffPreferences: preferences.diff,
     binaryDiffVisible: preferences.binaryDiffVisible,
@@ -818,7 +825,10 @@ function App() {
                 changes: activeSnapshot.changes,
                 onSelect: (result) => {
                   if (result.kind === 'branch') locateSidebarBranchRevision(result.value)
-                  else handleSearchResult(result)
+                  else {
+                    const changeId = handleSearchResult(result)
+                    if (changeId) revealLocalChange(changeId)
+                  }
                 },
                 onClose: () => setSearchOpen(false)
               }
@@ -1131,6 +1141,7 @@ function App() {
 
                 {activeView === 'changes' && (
                   <LocalChanges
+                    key={activeRepositoryId}
                     repositoryPath={activeRepository.path}
                     repositoryIdentity={activeRepository.identity}
                     branches={activeSnapshot.branches}
@@ -1245,6 +1256,7 @@ function App() {
 
                 {activeView === 'changes' ? (
                   <WorkingTreeDiffContainer
+                    key={activeRepositoryId}
                     applicationMode={applicationMode}
                     repositoryPath={activeRepository.path}
                     currentRevisionId={currentRevisionId}
@@ -1265,14 +1277,11 @@ function App() {
                     onOpenFile={(path) => void openChangeFile(toWorkspaceFileReference(path))}
                     onRevealFile={(path) => void revealCurrentFile(toWorkspaceFileReference(path))}
                     onFileHistory={(path) => void openFileHistory(toWorkspaceFileReference(path), 'history')}
-                    onViewInChanges={(file) => {
-                      const fileId = changeFileObjectId(file.id)
-                      selectChangeFiles([fileId], fileId)
-                      setActiveView('changes')
-                    }}
+                    onViewInChanges={(file) => revealLocalChange(file.id)}
                   />
                 ) : (
                   <Inspector
+                    key={activeRepositoryId}
                     revision={inspectorRevision}
                     files={visibleInspectorFiles}
                     treeFiles={visibleRevisionFiles}

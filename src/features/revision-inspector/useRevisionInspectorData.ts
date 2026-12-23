@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 
 import { loadRevisionChanges, loadRevisionDiff, loadRevisionFiles } from '../../services/lore'
 import {
@@ -28,6 +28,9 @@ interface RevisionInspectorProjectionInput {
   revisionChangesRevisionId: string
   revisionFiles: RevisionFile[]
   revisionFilesRevisionId: string
+  repositoryPath: string
+  revisionChangesRepositoryPath: string
+  revisionFilesRepositoryPath: string
 }
 
 export interface RevisionInspectorProjection {
@@ -50,14 +53,18 @@ export function projectRevisionInspector({
   revisionChanges,
   revisionChangesRevisionId,
   revisionFiles,
-  revisionFilesRevisionId
+  revisionFilesRevisionId,
+  repositoryPath,
+  revisionChangesRepositoryPath,
+  revisionFilesRepositoryPath
 }: RevisionInspectorProjectionInput): RevisionInspectorProjection {
+  // 同一修订可以在多个工作副本中出现。渲染阶段就切断旧仓库数据，不能等到 effect 清空。
+  const changesCurrent =
+    revisionChangesRepositoryPath === repositoryPath && revisionChangesRevisionId === selectedRevision?.id
+  const filesCurrent =
+    revisionFilesRepositoryPath === repositoryPath && revisionFilesRevisionId === selectedRevision?.id
   const visibleInspectorFiles =
-    applicationMode === 'browser-demo'
-      ? demoRevisionFiles
-      : revisionChangesRevisionId === selectedRevision?.id
-        ? revisionChanges
-        : []
+    applicationMode === 'browser-demo' ? demoRevisionFiles : changesCurrent ? revisionChanges : []
   const visibleRevisionFiles =
     applicationMode === 'browser-demo'
       ? demoRevisionFiles.map((file): RevisionFile => ({
@@ -67,11 +74,10 @@ export function projectRevisionInspector({
           size: file.size ?? '—',
           contentClassification: file.contentClassification
         }))
-      : revisionFilesRevisionId === selectedRevision?.id
+      : filesCurrent
         ? revisionFiles
         : []
-  const revisionTreeReady =
-    applicationMode === 'browser-demo' || Boolean(selectedRevision && revisionFilesRevisionId === selectedRevision.id)
+  const revisionTreeReady = applicationMode === 'browser-demo' || Boolean(selectedRevision && filesCurrent)
 
   if (!selectedRevision) {
     return {
@@ -88,7 +94,7 @@ export function projectRevisionInspector({
    */
   const inspectorRevision =
     applicationMode !== 'browser-demo'
-      ? revisionChangesRevisionId === selectedRevision.id
+      ? changesCurrent
         ? { ...selectedRevision, filesChanged: visibleInspectorFiles.length }
         : selectedRevision
       : {
@@ -192,6 +198,7 @@ export function useRevisionInspectorData({
   const [revisionDiffError, setRevisionDiffError] = useState<string | null>(null)
   const [revisionFiles, setRevisionFiles] = useState<RevisionFile[]>([])
   const [revisionFilesRevisionId, setRevisionFilesRevisionId] = useState('')
+  const [revisionFilesRepositoryPath, setRevisionFilesRepositoryPath] = useState('')
   const [revisionFilesLoading, setRevisionFilesLoading] = useState(false)
   const [revisionFilesError, setRevisionFilesError] = useState<string | null>(null)
   const { contextLines, ignoreWhitespaceEol, ignoreWhitespaceInline } = diffPreferences
@@ -219,6 +226,9 @@ export function useRevisionInspectorData({
     }
   }, [])
 
+  // 作者显示名、分支指针或锁刷新都会生成新的 Revision 对象。不可变修订的父关系只在请求开始时取一次。
+  const selectedRevisionId = selectedRevision?.id
+  const readParents = useEffectEvent(() => selectedRevision?.parentIds ?? [])
   const selectRevisionPrimaryChange = useCallback((file: ChangeFile | null) => {
     setRevisionPrimaryChangePath(file ? changeFilePath(file) : '')
   }, [])
@@ -232,7 +242,8 @@ export function useRevisionInspectorData({
     void (async () => {
       setRevisionChangesError(null)
 
-      if (!selectedRevision) {
+      if (!selectedRevisionId) {
+        setRevisionDiffSource(null)
         setRevisionChanges([])
         setRevisionChangesRepositoryPath('')
         setRevisionChangesRevisionId('')
@@ -240,11 +251,12 @@ export function useRevisionInspectorData({
         setRevisionChangesLoading(false)
         return
       }
+      const parentIds = readParents()
       if (applicationMode === 'browser-demo') {
         setRevisionChanges([])
         setRevisionChangesRepositoryPath(repositoryPath)
-        setRevisionChangesRevisionId(selectedRevision.id)
-        setRevisionDiffSource(selectedRevision.parentIds[0] ?? null)
+        setRevisionChangesRevisionId(selectedRevisionId)
+        setRevisionDiffSource(parentIds[0] ?? null)
         setRevisionChangesLoading(false)
         return
       }
@@ -269,8 +281,8 @@ export function useRevisionInspectorData({
        */
       await revisionChangesQueue.current
         .run(() =>
-          loadRevisionDiffBaseline(selectedRevision.parentIds, (sourceRevision) =>
-            loadRevisionChanges(repositoryPath, sourceRevision, selectedRevision.id)
+          loadRevisionDiffBaseline(parentIds, (sourceRevision) =>
+            loadRevisionChanges(repositoryPath, sourceRevision, selectedRevisionId)
           )
         )
         .then((baseline) => {
@@ -278,7 +290,7 @@ export function useRevisionInspectorData({
           setRevisionDiffSource(baseline.sourceRevision)
           setRevisionChanges(baseline.changes)
           setRevisionChangesRepositoryPath(repositoryPath)
-          setRevisionChangesRevisionId(selectedRevision.id)
+          setRevisionChangesRevisionId(selectedRevisionId)
         })
         .catch((error) => {
           if (requestId === revisionChangesRequestCounter.current) {
@@ -291,7 +303,7 @@ export function useRevisionInspectorData({
           }
         })
     })()
-  }, [applicationMode, inspectorTab, repositoryPath, selectedRevision])
+  }, [applicationMode, inspectorTab, repositoryPath, selectedRevisionId])
 
   useEffect(() => {
     revisionDiffRequestCounter.current += 1
@@ -304,7 +316,7 @@ export function useRevisionInspectorData({
 
       const requestContextCurrent = isRevisionDiffRequestCurrent({
         repositoryPath,
-        selectedRevisionId: selectedRevision?.id,
+        selectedRevisionId: selectedRevisionId,
         loadedRepositoryPath: revisionChangesRepositoryPath,
         loadedRevisionId: revisionChangesRevisionId,
         primaryPath: revisionPrimaryChangePath,
@@ -322,7 +334,7 @@ export function useRevisionInspectorData({
           binaryDiffVisible
         )
       })
-      if (!selectedRevision || inspectorTab !== 'changes' || !revisionChangesDiffVisible || !requestContextCurrent) {
+      if (!selectedRevisionId || inspectorTab !== 'changes' || !revisionChangesDiffVisible || !requestContextCurrent) {
         setRevisionDiffs([])
         setRevisionDiffLoading(false)
         return
@@ -345,7 +357,7 @@ export function useRevisionInspectorData({
           loadRevisionDiff(
             repositoryPath,
             revisionDiffSource,
-            selectedRevision.id,
+            selectedRevisionId,
             [revisionPrimaryChangePath],
             diffReadPreferences
           )
@@ -379,7 +391,7 @@ export function useRevisionInspectorData({
     revisionChangesRevisionId,
     revisionDiffSource,
     revisionPrimaryChangePath,
-    selectedRevision
+    selectedRevisionId
   ])
 
   const selectRevisionDiffSource = useCallback(
@@ -450,6 +462,7 @@ export function useRevisionInspectorData({
         .then((files) => {
           if (requestId === revisionFilesRequestCounter.current) {
             setRevisionFiles(files)
+            setRevisionFilesRepositoryPath(repositoryPath)
             setRevisionFilesRevisionId(revisionId)
           }
         })
@@ -475,7 +488,10 @@ export function useRevisionInspectorData({
         revisionChanges,
         revisionChangesRevisionId,
         revisionFiles,
-        revisionFilesRevisionId
+        revisionFilesRevisionId,
+        repositoryPath,
+        revisionChangesRepositoryPath,
+        revisionFilesRepositoryPath
       }),
     [
       applicationMode,
@@ -484,17 +500,22 @@ export function useRevisionInspectorData({
       revisionChangesRevisionId,
       revisionFiles,
       revisionFilesRevisionId,
+      repositoryPath,
+      revisionChangesRepositoryPath,
+      revisionFilesRepositoryPath,
       selectedRevision
     ]
   )
 
+  const changesCurrent =
+    revisionChangesRepositoryPath === repositoryPath && revisionChangesRevisionId === selectedRevisionId
   return {
     ...projection,
-    revisionChangesRevisionId,
+    revisionChangesRevisionId: changesCurrent ? revisionChangesRevisionId : '',
     revisionChangesLoading,
     revisionChangesError,
-    revisionDiffSource,
-    revisionDiffs,
+    revisionDiffSource: changesCurrent ? revisionDiffSource : null,
+    revisionDiffs: changesCurrent ? revisionDiffs : [],
     revisionDiffLoading,
     revisionDiffError,
     // 当前固定 Lore 没有额外 Diff notice；保留稳定字段供 Inspector 接口继续消费。

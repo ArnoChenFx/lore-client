@@ -134,8 +134,10 @@ export function resolveRevisionTreeMenuSelection(
   primaryFile: RevisionFile,
   changeFiles: ChangeFile[]
 ) {
-  const files = selectedFileIds.includes(primaryFile.id)
-    ? treeFiles.filter((candidate) => selectedFileIds.includes(candidate.id))
+  // 全选后右击时只扫描一次文件树，并保留原有树顺序。
+  const selection = new Set(selectedFileIds)
+  const files = selection.has(primaryFile.id)
+    ? treeFiles.filter((candidate) => selection.has(candidate.id))
     : [primaryFile]
   return {
     files,
@@ -713,13 +715,12 @@ export function Inspector({
     (file: RevisionFile, event: ReactMouseEvent<HTMLElement>) => {
       event.preventDefault()
       const alreadySelected = treeSelection.selectedIds.includes(file.id)
-      if (!alreadySelected) {
-        setTreeSelection({
-          selectedIds: [file.id],
-          primaryId: file.id,
-          anchorId: file.id
-        })
-      }
+      // 即使已在多选中，右击的文件也必须成为主要目标和下一次范围选择的锚点。
+      setTreeSelection({
+        selectedIds: alreadySelected ? treeSelection.selectedIds : [file.id],
+        primaryId: file.id,
+        anchorId: file.id
+      })
 
       const selection = resolveRevisionTreeMenuSelection(
         effectiveTreeFiles,

@@ -201,13 +201,24 @@ export function buildChangeTreeRows(
  *
  * App 用它在刷新后清理已经消失或跨 Stage 移动的对象，避免留下不可见选区。
  */
-export function collectChangeObjectIds(files: ChangeFile[]): string[] {
-  const unstaged = files.filter((file) => !file.staged)
-  const staged = files.filter((file) => file.staged)
-  return [
-    ...buildChangeTreeRows(unstaged, new Set(), 'unstaged'),
-    ...buildChangeTreeRows(staged, new Set(), 'staged')
-  ].map((row) => row.id)
+export function collectChangeObjectIds(files: ChangeFile[]): Set<string> {
+  // 选区校验只关心对象身份，无须排序、生成渲染行，或复制每一级目录的后代文件。
+  const available = new Set<string>()
+  for (const file of files) {
+    available.add(changeFileObjectId(file.id))
+    if (!file.path || file.path === '.') continue
+    const scope = file.staged ? 'staged' : 'unstaged'
+    // 已登记的目录必然已登记所有祖先。相邻文件共享目录时到这里即可结束。
+    let path = file.path.split('/').filter(Boolean).join('/')
+    while (path) {
+      const id = changeDirectoryObjectId(scope, path)
+      if (available.has(id)) break
+      available.add(id)
+      const separator = path.lastIndexOf('/')
+      path = separator < 0 ? '' : path.slice(0, separator)
+    }
+  }
+  return available
 }
 
 /**

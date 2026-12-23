@@ -5,6 +5,8 @@ import { t } from '../../../i18n'
 import { loadBinaryFilePreview, loadRevisionText, loadWorkingTreeDiff, loadWorkspaceText } from '../../../services/lore'
 import {
   changeFilePath,
+  previewSourcePath,
+  ignoreSupersededTaskError,
   createDiffReadPreferences,
   createDemoWorkingTreeDiff,
   LatestTaskQueue,
@@ -81,7 +83,10 @@ export function WorkingTreeDiffContainer({
   const diffQueue = useRef(new LatestTaskQueue())
   const binaryPreviewQueue = useRef(new LatestTaskQueue())
   const conflictQueue = useRef(new LatestTaskQueue())
-  const effectiveContentKind = resolvedDiffContentKind(file, diff)
+  // effect 清空旧补丁之前就切断上个文件的内容分类，否则切换瞬间可能多读一次大文件。
+  const currentDiff = file && diff?.path.replaceAll('\\', '/') === changeFilePath(file) ? diff : null
+  const effectiveContentKind = resolvedDiffContentKind(file, currentDiff)
+  const beforePath = file ? previewSourcePath(file, currentDiff) : ''
 
   useEffect(() => {
     const queues = [diffQueue.current, binaryPreviewQueue.current, conflictQueue.current]
@@ -259,7 +264,7 @@ export function WorkingTreeDiffContainer({
       if (file.status !== 'added' && currentRevisionId) {
         requests.push({
           side: 'before',
-          load: () => loadRepositoryBinaryPreview(path, currentRevisionId, !preferences.binaryDiffVisible)
+          load: () => loadRepositoryBinaryPreview(beforePath, currentRevisionId, !preferences.binaryDiffVisible)
         })
       }
       if (file.status !== 'deleted') {
@@ -276,7 +281,12 @@ export function WorkingTreeDiffContainer({
 
       setBinaryPreviewLoading(true)
       await queue
-        .run(() => settleTasksSequentially(requests.map((request) => request.load)))
+        .run(() =>
+          settleTasksSequentially(
+            requests.map((request) => request.load),
+            () => requestId === binaryPreviewRequestCounter.current
+          )
+        )
         .then((results) => {
           if (requestId !== binaryPreviewRequestCounter.current) return
           const next: BinaryDiffPreview = {}
@@ -296,6 +306,7 @@ export function WorkingTreeDiffContainer({
             setBinaryPreviewError(errors.join('；') || t('loreReturnPreviewableFileContent_451e'))
           }
         })
+        .catch(ignoreSupersededTaskError)
         .finally(() => {
           if (requestId === binaryPreviewRequestCounter.current) {
             setBinaryPreviewLoading(false)
@@ -312,6 +323,7 @@ export function WorkingTreeDiffContainer({
   }, [
     applicationMode,
     currentRevisionId,
+    beforePath,
     effectiveContentKind,
     file,
     loadRepositoryBinaryPreview,
@@ -324,7 +336,7 @@ export function WorkingTreeDiffContainer({
       fileLock={fileLock}
       selectionLabel={selectionLabel}
       selectedCount={selectedCount}
-      diff={diff}
+      diff={currentDiff}
       loading={diffLoading}
       error={diffError}
       binaryPreview={binaryPreview}

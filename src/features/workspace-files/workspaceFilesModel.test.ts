@@ -3,6 +3,8 @@ import { describe, expect, it } from 'bun:test'
 import type { ChangeFile, RepositoryFileReference, WorkspaceDirectoryEntry } from '../../types'
 import {
   buildDemoDirectoryEntries,
+  createDirectoryProjection,
+  matchingWorkspacePaths,
   collectDirectoriesWithChanges,
   mergeDirectoryEntriesWithChanges,
   indexWorkspaceChanges
@@ -77,6 +79,18 @@ describe('workspaceFilesModel', () => {
     expect(mergeDirectoryEntriesWithChanges(' A/B', [], indexWorkspaceChanges(deleted))[0].change?.id).toBe('0')
     expect(mergeDirectoryEntriesWithChanges('A/B', [], indexWorkspaceChanges(deleted))[0].change?.id).toBe('1')
     expect(buildDemoDirectoryEntries(' A/B', deleted)[0].path).toBe(' A/B/lost.txt')
+  })
+
+  it('reuses sorted entries until their directory changes and finds loaded descendants once', () => {
+    const index = indexWorkspaceChanges([])
+    const project = createDirectoryProjection(index)
+    const entries: WorkspaceDirectoryEntry[] = [{ path: 'Root/Lib/App.ts', name: 'App.ts', kind: 'file', size: 13 }]
+    expect(project('Root/Lib', entries)).toBe(project('Root/Lib', entries))
+    expect(project('Root/Lib', [{ ...entries[0], size: 28 }])[0].entry.size).toBe(28)
+    expect(matchingWorkspacePaths('app.ts', { 'Root/Lib': entries }, index)).toEqual(
+      new Set(['Root', 'Root/Lib', 'Root/Lib/App.ts'])
+    )
+    expect(matchingWorkspacePaths('  ', {}, index)).toBeNull()
   })
 
   it('collects all ancestor directories containing local changes', () => {

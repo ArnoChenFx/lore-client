@@ -7,11 +7,14 @@ export interface WorkspaceFileNode {
   deletedOnly: boolean
 }
 
+// 复用同一个排序器，比较时无需为每对文件分配两个小写字符串。
+const workspaceNameOrder = new Intl.Collator('en-US', { sensitivity: 'accent' })
+
 function compareWorkspaceEntries(left: WorkspaceDirectoryEntry, right: WorkspaceDirectoryEntry): number {
   const leftRank = left.kind === 'file' ? 1 : 0
   const rightRank = right.kind === 'file' ? 1 : 0
   if (leftRank !== rightRank) return leftRank - rightRank
-  const lowerOrder = left.name.toLocaleLowerCase('en-US').localeCompare(right.name.toLocaleLowerCase('en-US'))
+  const lowerOrder = workspaceNameOrder.compare(left.name, right.name)
   if (lowerOrder !== 0) return lowerOrder
   return left.name < right.name ? -1 : left.name > right.name ? 1 : 0
 }
@@ -66,6 +69,48 @@ export function mergeDirectoryEntriesWithChanges(
   }
   nodes.sort((left, right) => compareWorkspaceEntries(left.entry, right.entry))
   return nodes
+}
+
+/**
+ * 一个快照只保留每个目录的最新投影。更换快照时由调用方整体丢弃索引，
+ * 选择文件、接收锁状态或输入筛选词时不重新合并和排序同一份磁盘列表。
+ */
+export function createDirectoryProjection(index: ReturnType<typeof indexWorkspaceChanges>) {
+  const cache = new Map<
+    string,
+    { entries: readonly WorkspaceDirectoryEntry[] | undefined; nodes: WorkspaceFileNode[] }
+  >()
+  return (directory: string, entries?: readonly WorkspaceDirectoryEntry[]) => {
+    const hit = cache.get(directory)
+    if (hit && hit.entries === entries) return hit.nodes
+    const nodes = mergeDirectoryEntriesWithChanges(directory, entries ?? [], index)
+    cache.set(directory, { entries, nodes })
+    return nodes
+  }
+}
+
+/** 对已加载项建立匹配路径集合。向上补齐祖先后，渲染时不必对每个祖先重复递归扫描后代。 */
+export function matchingWorkspacePaths(
+  query: string,
+  entries: Record<string, WorkspaceDirectoryEntry[]>,
+  index: ReturnType<typeof indexWorkspaceChanges>
+) {
+  const filter = query.trim().toLocaleLowerCase()
+  if (!filter) return null
+  const matched = new Set<string>()
+  const include = (path: string) => {
+    if (!path.toLocaleLowerCase().includes(filter)) return
+    let current = path
+    while (current && !matched.has(current)) {
+      matched.add(current)
+      const slash = current.lastIndexOf('/')
+      if (slash < 0) break
+      current = current.slice(0, slash)
+    }
+  }
+  for (const children of Object.values(entries)) for (const child of children) include(child.path)
+  for (const [path, file] of index.changesByPath) if (file.status === 'deleted') include(path)
+  return matched
 }
 
 /** 收集所有包含本地变更的祖先目录路径，让未展开的文件夹也能显示状态标记。 */

@@ -1,4 +1,18 @@
-import type { BinaryPreviewKind } from '../../types'
+import type { BinaryPreviewKind, ChangeFile, WorkingTreeDiff } from '../../types'
+import { changeFilePath, changeFilePathTransition } from './changeTreeModel'
+
+/**
+ * 移动后的资源在旧修订中仍使用来源路径。优先使用仓库清单确认的移动关系，
+ * 仅在补丁属于当前文件且明确标记为 move 时补全来源。其他动作不猜测旧文件名。
+ */
+export function previewSourcePath(file: ChangeFile, diff?: WorkingTreeDiff | null): string {
+  const path = changeFilePath(file)
+  const move = changeFilePathTransition(file)
+  if (move) return move.sourcePath
+  return diff?.action === 'move' && diff.path.replaceAll('\\', '/') === path && diff.previousPath
+    ? diff.previousPath.replaceAll('\\', '/')
+    : path
+}
 
 /**
  * 前后端共同支持的内嵌预览格式。

@@ -79,6 +79,29 @@ describe('latest task queue', () => {
     await expect(Promise.reject(unexpected).catch(ignoreSupersededTaskError)).rejects.toBe(unexpected)
   })
 
+  it('skips the remaining asset reads after the primary selection changes', async () => {
+    let active = true
+    const calls: string[] = []
+    const before = createDeferred<number>()
+    const pending = settleTasksSequentially(
+      [
+        () => {
+          calls.push('before')
+          return before.promise
+        },
+        async () => {
+          calls.push('after')
+          return 2
+        }
+      ],
+      () => active
+    )
+    active = false
+    before.resolve(1)
+    await expect(pending).rejects.toBeInstanceOf(SupersededTaskError)
+    expect(calls).toEqual(['before'])
+  })
+
   it('settles paired binary previews without overlapping their large payloads', async () => {
     let activeTasks = 0
     let maximumActiveTasks = 0

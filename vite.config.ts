@@ -26,8 +26,8 @@ export default defineConfig({
         }
       : undefined,
     watch: {
-      // Rust 构建目录体积较大且变化频繁，不应触发前端热更新。
-      ignored: ['**/src-tauri/**', '**/.browser-profile/**']
+      // 本地构建、中间测试证据和截图都不参与模块依赖。监听它们会增加冷启动开销并触发无关的刷新。
+      ignored: ['**/src-tauri/**', '**/.browser-profile/**', '**/artifacts/**', '**/docs/note/**']
     }
   }
 })

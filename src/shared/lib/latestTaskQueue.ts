@@ -36,10 +36,13 @@ interface PendingTask {
  * Rust、IPC 与 WebView 解码链路中活动。
  */
 export async function settleTasksSequentially<T>(
-  tasks: Array<() => Promise<T>>
+  tasks: Array<() => Promise<T>>,
+  isCurrent: () => boolean = () => true
 ): Promise<Array<PromiseSettledResult<T>>> {
   const results: Array<PromiseSettledResult<T>> = []
   for (const task of tasks) {
+    // 第一侧已经开始的 IPC 无法中断。若用户已切换对象，连第二侧的元数据都无需再读取。
+    if (!isCurrent()) throw new SupersededTaskError()
     try {
       results.push({ status: 'fulfilled', value: await task() })
     } catch (reason) {

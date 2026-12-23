@@ -123,6 +123,16 @@ export function HistoryPanel({
     setHistoryLimit(historyQuery.limit)
   })
 
+  // 一个修订可以指向多个标签。按精确 ID 一次分组，避免每一行重复扫描全部标签。
+  const tagsByRevision = useMemo(() => {
+    const byId = new Map<string, LoreTag[]>()
+    for (const tag of tags) {
+      const group = byId.get(tag.revision)
+      if (group) group.push(tag)
+      else byId.set(tag.revision, [tag])
+    }
+    return byId
+  }, [tags])
   const laneModeRevisions = useMemo(
     () => revisionsForLaneMode(revisions, repository, branches, preferences.revisionHistoryLaneMode),
     [branches, preferences.revisionHistoryLaneMode, repository, revisions]
@@ -445,7 +455,7 @@ export function HistoryPanel({
           filteredRevisions.map((revision, revisionIndex) => {
             const presentation = revisionPresentation(revision, t, now)
             const selected = revision.id === selectedId
-            const attachedTags = tags.filter((tag) => tag.revision === revision.id)
+            const attachedTags = tagsByRevision.get(revision.id) ?? []
             const visibleBranchPointers = branchPointersForLaneMode(
               revision.branchPointers,
               repository,

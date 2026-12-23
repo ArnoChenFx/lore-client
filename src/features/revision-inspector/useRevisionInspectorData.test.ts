@@ -83,6 +83,9 @@ describe('revision inspector projection', () => {
 
   it('hides stale async results from a previously selected revision', () => {
     const projection = projectRevisionInspector({
+      repositoryPath: 'repo',
+      revisionChangesRepositoryPath: 'repo',
+      revisionFilesRepositoryPath: 'repo',
       applicationMode: 'tauri',
       selectedRevision: revision,
       demoRevisionFiles: [],
@@ -98,8 +101,30 @@ describe('revision inspector projection', () => {
     expect(projection.inspectorRevision).toBe(revision)
   })
 
+  it('does not expose the previous workspace contents even for identical revision IDs', () => {
+    const view = projectRevisionInspector({
+      applicationMode: 'tauri',
+      selectedRevision: revision,
+      demoRevisionFiles: [],
+      repositoryPath: 'other',
+      revisionChangesRepositoryPath: 'first',
+      revisionFilesRepositoryPath: 'first',
+      revisionChanges: [change],
+      revisionChangesRevisionId: revision.id,
+      revisionFiles: [treeFile],
+      revisionFilesRevisionId: revision.id
+    })
+    expect(view.revisionTreeReady).toBe(false)
+    expect(view.visibleInspectorFiles).toEqual([])
+    expect(view.visibleRevisionFiles).toEqual([])
+    expect(view.inspectorRevision?.filesChanged).toBe(7)
+  })
+
   it('updates only the loaded file count for real lightweight changes', () => {
     const projection = projectRevisionInspector({
+      repositoryPath: 'repo',
+      revisionChangesRepositoryPath: 'repo',
+      revisionFilesRepositoryPath: 'repo',
       applicationMode: 'tauri',
       selectedRevision: revision,
       demoRevisionFiles: [],
@@ -120,6 +145,9 @@ describe('revision inspector projection', () => {
 
   it('derives demo summaries and immutable tree rows from fixture changes', () => {
     const projection = projectRevisionInspector({
+      repositoryPath: 'repo',
+      revisionChangesRepositoryPath: 'repo',
+      revisionFilesRepositoryPath: 'repo',
       applicationMode: 'browser-demo',
       selectedRevision: revision,
       demoRevisionFiles: [change],

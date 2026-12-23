@@ -49,7 +49,8 @@ import type { WorkspaceLockState } from '../useWorkspaceFileLock'
 import {
   buildDemoDirectoryEntries,
   collectDirectoriesWithChanges,
-  mergeDirectoryEntriesWithChanges,
+  createDirectoryProjection,
+  matchingWorkspacePaths,
   indexWorkspaceChanges,
   type WorkspaceFileNode
 } from '../workspaceFilesModel'
@@ -405,6 +406,11 @@ export function WorkspaceFilesPanel({
     return map
   }, [fileLocks, selectedFilePath, selectedLock])
   const changeIndex = useMemo(() => indexWorkspaceChanges(changes), [changes])
+  const directoryNodes = useMemo(() => createDirectoryProjection(changeIndex), [changeIndex])
+  const paths = useMemo(
+    () => matchingWorkspacePaths(filter, entriesByDir, changeIndex),
+    [filter, entriesByDir, changeIndex]
+  )
   const directoriesWithChanges = useMemo(() => collectDirectoriesWithChanges(changes), [changes])
 
   // 目录请求按当前仓库的快照代次去重；刷新与快速切换时旧请求丢弃，不能污染新选区。
@@ -413,7 +419,7 @@ export function WorkspaceFilesPanel({
     if (!selectedFilePath) return
     const slash = selectedFilePath.lastIndexOf('/')
     if ((slash < 0 ? '' : selectedFilePath.slice(0, slash)) !== directory) return
-    const node = mergeDirectoryEntriesWithChanges(directory, entries, changeIndex).find(
+    const node = directoryNodes(directory, entries).find(
       (item) => item.entry.path === selectedFilePath && item.entry.kind === 'file'
     )
     // 即使大小和时间相同也重新交给预览面板，确保用户手动刷新后读到新内容。
@@ -518,27 +524,6 @@ export function WorkspaceFilesPanel({
       void loadDirectory(path, requestEpochRef.current)
   }
 
-  const normalizedFilter = filter.trim().toLocaleLowerCase()
-
-  const matchesFilter = (node: WorkspaceFileNode): boolean => {
-    if (!normalizedFilter) return true
-    if (
-      node.entry.name.toLocaleLowerCase().includes(normalizedFilter) ||
-      node.entry.path.toLocaleLowerCase().includes(normalizedFilter)
-    ) {
-      return true
-    }
-    if (node.entry.kind === 'directory' && (Object.hasOwn(entriesByDir, node.entry.path) || node.deletedOnly)) {
-      const children = mergeDirectoryEntriesWithChanges(
-        node.entry.path,
-        Object.hasOwn(entriesByDir, node.entry.path) ? entriesByDir[node.entry.path] : [],
-        changeIndex
-      )
-      return children.some((child) => matchesFilter(child))
-    }
-    return false
-  }
-
   const openNodeContextMenu = (
     node: WorkspaceFileNode,
     event: ReactMouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>
@@ -586,21 +571,21 @@ export function WorkspaceFilesPanel({
       )
     }
 
-    const mergedNodes = mergeDirectoryEntriesWithChanges(directoryPath, rawEntries ?? [], changeIndex)
-    const visibleNodes = mergedNodes.filter(matchesFilter)
+    const mergedNodes = directoryNodes(directoryPath, rawEntries)
+    const visibleNodes = paths ? mergedNodes.filter((node) => paths.has(node.entry.path)) : mergedNodes
 
     if (visibleNodes.length === 0) {
       if (depth === 0) {
         return (
           <div className="workspace-files__empty">
             <Folder size={22} />
-            <strong>{normalizedFilter ? t('noLoadedFilesMatch') : t('emptyDirectory')}</strong>
+            <strong>{paths ? t('noLoadedFilesMatch') : t('emptyDirectory')}</strong>
           </div>
         )
       }
       return (
         <div className="workspace-files__notice" style={{ '--tree-depth': depth } as CSSProperties}>
-          <span>{normalizedFilter ? t('noLoadedFilesMatch') : t('emptyDirectory')}</span>
+          <span>{paths ? t('noLoadedFilesMatch') : t('emptyDirectory')}</span>
         </div>
       )
     }

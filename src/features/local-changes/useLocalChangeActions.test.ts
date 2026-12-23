@@ -2,9 +2,29 @@ import { describe, expect, it } from 'bun:test'
 
 import { initialChanges } from '../../demo'
 import { changeFileObjectId } from '../../shared/lib'
-import { createChangeStagePlan, reconcileChangeSelection } from './useLocalChangeActions'
+import {
+  completeFileHistory,
+  createChangeStagePlan,
+  reconcileChangeSelection,
+  selectionForSnapshot
+} from './useLocalChangeActions'
 
 describe('local change selection reconciliation', () => {
+  it('keeps the primary target in the retained selection even when other files still exist', () => {
+    const [first, second] = initialChanges.map((file) => changeFileObjectId(file.id))
+    expect(reconcileChangeSelection(initialChanges, [first], second).primaryId).toBe(first)
+  })
+
+  it('isolates identical file IDs across workspaces and skips repeated snapshot work', () => {
+    const ids = initialChanges.slice(0, 2).map((file) => changeFileObjectId(file.id))
+    const a = { repositoryKey: 'A', files: initialChanges, selectedIds: ids, primaryId: ids[1] }
+    expect(selectionForSnapshot('A', initialChanges, a)).toBe(a)
+    expect(selectionForSnapshot('A', [...initialChanges], a).selectedIds).toEqual(ids)
+    expect(selectionForSnapshot('B', initialChanges, a).selectedIds).toHaveLength(1)
+    const empty = { ...a, selectedIds: [], primaryId: '' }
+    expect(selectionForSnapshot('A', initialChanges, empty)).toBe(empty)
+  })
+
   it('preserves available selections and the current primary object', () => {
     const first = changeFileObjectId(initialChanges[0].id)
     const second = changeFileObjectId(initialChanges[1].id)
@@ -25,6 +45,23 @@ describe('local change selection reconciliation', () => {
       selectedIds: [],
       primaryId: ''
     })
+  })
+})
+
+describe('file history ownership', () => {
+  it('ignores late successes and errors after closing or reopening the same file', () => {
+    const first = {
+      owner: 'workspace',
+      file: initialChanges[0],
+      mode: 'history' as const,
+      entries: [],
+      error: null,
+      loading: true
+    }
+    const reopened = { ...first }
+    expect(completeFileHistory(null, first, [], null)).toBeNull()
+    expect(completeFileHistory(reopened, first, [], 'late error')).toBe(reopened)
+    expect(completeFileHistory(reopened, reopened, [], null)?.loading).toBe(false)
   })
 })
 
