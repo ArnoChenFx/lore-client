@@ -26,19 +26,18 @@ resvg = { version = "0.51", default-features = false, features = ["text", "syste
 # Diff 预览只解码单张受限尺寸纹理。EXR 默认的 Rayon 并行解码会把短命像素块
 # 分散到全局工作线程的分配器缓存，在 Windows 上每次刷新都抬高数百 MiB Private Bytes。
 exr = { version = "1.74", default-features = false }
-zstd = "0.14"
+zstd = "0.14.6"
 # Blender 旧版压缩文件使用 gzip；关闭系统 zlib，保持桌面构建可复现且不引入额外动态库。
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-lore = { git = "https://github.com/EpicGames/lore.git", rev = "5a7cf46c69694332c54149c14b733dbbb571ddc9" }
-# 认证变更需要调用 Lore 顶层 crate 尚未暴露的 Transport 连接失效入口；
-# 依赖必须与 `lore` 锁定到完全相同的提交，避免协议实现漂移或重复版本。
-lore-revision = { git = "https://github.com/EpicGames/lore.git", rev = "5a7cf46c69694332c54149c14b733dbbb571ddc9" }
+# 固定到上游 v0.16.1 的同一提交。直接使用的修订与路径校验接口必须和 Lore 运行时一致。
+lore = { git = "https://github.com/EpicGames/lore.git", rev = "b878bc10334b639f4dd5dd89b591eb16f510cb9a" }
+lore-revision = { git = "https://github.com/EpicGames/lore.git", rev = "b878bc10334b639f4dd5dd89b591eb16f510cb9a" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-process = "2"
-tauri-plugin-updater = "2.10"
+tauri-plugin-updater = "2.14"
 tauri-plugin-window-state = "2"
 # 统一在 WebView 初始化阶段禁用浏览器默认快捷键；Windows 功能同时启用 WebView2
 # 原生总开关，其他平台由插件注入的初始化脚本执行同一策略。
@@ -51,7 +50,7 @@ tauri-plugin-log = "2.10.2"
 log = "0.4"
 # 归档预览只读取 ZIP 中央目录，正文不会解压或写入磁盘；关闭默认功能可避免
 # 引入本功能不需要的加密与额外压缩算法。
-zip = { version = "9.10", default-features = false, features = ["deflate"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 # 作为外部 Git 依赖时，上游工作区的 path patch 不会自动传播，因此在客户端侧
 # 携带同一份 vendored crate，确保依赖图与固定 Lore 提交完全一致：

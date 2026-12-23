@@ -130,9 +130,23 @@ semantics at once. Work through it in this order:
    contract test named in the section for the pinned version and compare real events
    with the frontend parsers.
 
-### Embedded Lore v0.16.0
+### Embedded Lore v0.16.1
 
-Both Git dependencies use [v0.16.0](https://github.com/EpicGames/lore/releases/tag/v0.16.0)
+`lore` and `lore-revision` use the same [v0.16.1 release](https://github.com/EpicGames/lore/releases/tag/v0.16.1) commit, `b878bc10334b639f4dd5dd89b591eb16f510cb9a`. The upstream workspace reports `0.16.1-nightly`. This release preserves out-of-view changes in cherry-pick, revert, merge-into and link merge operations. Both vendored patches, native build scripts and FFI error code assignments are unchanged from v0.16.0.
+
+Run `cargo check --locked --tests` and `cargo test --locked --lib` in `src-tauri`. Use a matching CLI on `PATH` and a disposable anonymous server bound to loopback for the additional checks. Set the port to match your test server.
+
+```powershell
+cargo test --locked --lib instance_clone_matches_the_real_lore -- --ignored --test-threads=1
+$env:LORE_TEST_SERVER = 'lore://127.0.0.1:41337'
+cargo test --locked --lib anonymous_server_ -- --ignored --test-threads=1
+```
+
+These tests create disposable repositories and exercise publishing, branch listing, scopes, store limits and link-only conflicts. Never point them at a shared server.
+
+### Previous upgrade to Lore v0.16.0
+
+Both Git dependencies used [v0.16.0](https://github.com/EpicGames/lore/releases/tag/v0.16.0)
 at `5a7cf46c69694332c54149c14b733dbbb571ddc9`. The upstream workspace reports
 `0.15.1-nightly`. Both vendored patches (`vendor/quinn-proto` and `vendor/glob-match`) are unchanged from v0.15.0.
 
@@ -142,11 +156,6 @@ at `5a7cf46c69694332c54149c14b733dbbb571ddc9`. The upstream workspace reports
 - **Revision & branch APIs.** `LoreRevisionInfoArgs.repository` supports reading revisions of another repository (exposed via optional `repositoryId` on `lore_revision_info`). `LoreBranchDiffArgs` keeps `file_diff = 0` for the lightweight branch change list.
 - **Failures & validation.** Added `CallsStillRunning` (194) and `ShutDownInCallback` (195) to `lore_error_code_name`, localized `Cancelled` (33) and `RepositoryRenameIncomplete` (54), and aligned `validate_repository_name` with upstream `is_valid_name` (rejecting dot-prefixed segments).
 - **Not adopted yet.** Cancel tokens (`lore::cancel`) currently cover only `revision::info`, `notification::subscribe`, and batch storage calls upstream; SWFS virtual clones (`--vfs swfs --prefetch`) remain out of scope because ordinary clones continue using the regular filesystem.
-
-From `src-tauri`, run `cargo test --lib instance_clone_matches_the_real_lore -- --ignored --test-threads=1`.
-For the anonymous smoke tests, put the matching Lore CLI on `PATH`, start a disposable v0.16.0 server on loopback and run
-`LORE_TEST_SERVER=lore://127.0.0.1:41337 cargo test --lib anonymous_server_ -- --ignored --test-threads=1`.
-These tests create disposable repositories and exercise Publish, branch listing, scopes, store limits and a Link-only merge.
 
 ### Previous upgrade to Lore v0.15.0
 

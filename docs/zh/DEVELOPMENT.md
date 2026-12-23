@@ -123,9 +123,23 @@ Bun 1.5 会把 `vi.mock()` 提升到导入和顶层变量初始化之前。需�
    `{ "data": [16 个字节] }`，不是十六进制字符串）。运行当前固定版本章节里点名的、默认被忽略的
    真实 Lore 契约测试，并比对真实事件与前端解析器。
 
-### 内嵌 Lore v0.16.0
+### 内嵌 Lore v0.16.1
 
-两个 Git 依赖都固定到官方 [v0.16.0](https://github.com/EpicGames/lore/releases/tag/v0.16.0)
+`lore` 和 `lore-revision` 固定到官方 [v0.16.1](https://github.com/EpicGames/lore/releases/tag/v0.16.1) 的同一提交 `b878bc10334b639f4dd5dd89b591eb16f510cb9a`。上游工作区声明的版本为 `0.16.1-nightly`。本次更新修复了拣选、撤销以及部分分支和链接合并操作遗漏当前 View 范围外变更的问题。与 v0.16.0 相比，两份本地补丁、原生构建脚本和 FFI 错误码分配均未变化。
+
+升级后在 `src-tauri` 下运行 `cargo check --locked --tests` 和 `cargo test --locked --lib`。另用匹配的 CLI 与仅监听回环地址的临时服务器验证实例克隆和远端操作。以下命令使用 PowerShell，端口应与该临时服务器一致。
+
+```powershell
+cargo test --locked --lib instance_clone_matches_the_real_lore -- --ignored --test-threads=1
+$env:LORE_TEST_SERVER = 'lore://127.0.0.1:41337'
+cargo test --locked --lib anonymous_server_ -- --ignored --test-threads=1
+```
+
+这些测试会创建临时仓库，覆盖发布、分支列表、作用域、存储上限和仅涉及 Link 的冲突。请勿指向共享服务器。
+
+### 历史升级记录 v0.16.0
+
+两个 Git 依赖曾固定到官方 [v0.16.0](https://github.com/EpicGames/lore/releases/tag/v0.16.0)
 提交 `5a7cf46c69694332c54149c14b733dbbb571ddc9`。上游 workspace 声明的版本为
 `0.15.1-nightly`。两份 vendored 补丁（`vendor/quinn-proto` 与 `vendor/glob-match`）与 v0.15.0 一致。
 
@@ -135,11 +149,6 @@ Bun 1.5 会把 `vi.mock()` 提升到导入和顶层变量初始化之前。需�
 - **修订与分支接口。** `LoreRevisionInfoArgs.repository` 支持读取其他仓库（如关联仓库）的修订，通过 `lore_revision_info` 的可选 `repositoryId` 暴露；`LoreBranchDiffArgs` 在分支比较列表中保持 `file_diff = 0`，避免额外拉取完整补丁。
 - **错误码与校验。** 在 `lore_error_code_name` 中补齐 `CallsStillRunning`（194）与 `ShutDownInCallback`（195），为 `Cancelled`（33）与 `RepositoryRenameIncomplete`（54）添加本地化文案，并使 `validate_repository_name` 与上游 `is_valid_name` 对齐（拒绝以 `.` 开头的名称段）。
 - **暂未采用。** 上游取消令牌（`lore::cancel`）目前仅覆盖 `revision::info`、`notification::subscribe` 与批量存储调用；SWFS 虚拟克隆（`--vfs swfs --prefetch`）暂不启用，常规克隆继续使用普通文件系统。
-
-在 `src-tauri` 下运行 `cargo test --lib instance_clone_matches_the_real_lore -- --ignored --test-threads=1`。
-将配套 Lore CLI 加入 `PATH`，启动仅监听本机的临时匿名 v0.16.0 服务器，然后运行
-`LORE_TEST_SERVER=lore://127.0.0.1:41337 cargo test --lib anonymous_server_ -- --ignored --test-threads=1`。
-这些测试会在临时服务器创建仓库，验证发布、分支列表、作用域、存储上限和纯 Link 冲突处理。
 
 ### 历史升级记录 v0.15.0
 
