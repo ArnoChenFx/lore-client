@@ -15,75 +15,47 @@
 
 ---
 
-![Lore Client revision history](docs/img/lore-client-revision-history-dark.png)
-
-## What you can do
-
-### Explore project history
-
-Revision History opens in Flat mode by default, focusing on the current branch’s revisions, its local/remote pointers, and the exact workspace HEAD. Switch to the multi-lane topology graph to follow merged lines of work and inspect revision messages, authors, labels, verification status, changed files, and complete file trees. Filter topology history by starting revision, branch, date, or branch ancestry, tune shared Diff context and whitespace preferences, and collapse or restore the revision Diff pane independently. Your lane presentation is remembered across restarts.
-
----
-
-### Prepare and commit changes
-
-Review local changes in a flat list or folder tree, select files and directories with familiar desktop shortcuts, stage or unstage them, inspect file Diffs, independently collapse or restore the right-side Diff pane, and create a new revision with the intended identity and message. File context menus also expose advisory collaborative-lock status and actions, with branch-wide management in Repository Settings.
-
-Configure multiple External Diff and External Merge tools from client settings. Built-in presets resolve command names from the system `PATH`, custom tools may use explicit executable paths and argument templates, and only tools that are actually available appear in file menus. Local Changes and Revision Changes can launch two-file comparisons; conflict files can launch a four-way merge with temporary BASE, LOCAL, and REMOTE versions when those files are not present in the workspace.
-
-![Local changes, staging areas, and file Diff](docs/img/lore-client-local-changes-light.png)
-
----
-
-### Manage branches, labels, and conflicts
-
-Work with local, remote, and archived branches without losing track of the current checkout. Create and switch branches, merge lines of work, cherry-pick or revert revisions, compare branches, and create or manage labels. Guided conflict sessions help you resolve, restart, or abort Merge, Cherry-pick, and Revert operations.
-
-![Branch overview and revision file tree](docs/img/lore-client-branch-overview-dark.png)
-
----
-
-### Work with large and composite repositories
-
-- Edit and apply selective Views for the files needed in the current workspace.
-- Explore exact file dependency graphs in both directions, pan freely with the left mouse button, zoom around the pointer with the wheel, inspect tagged edges and cycles, and configure dependency-driven Clone or Sync with guided scope controls.
-- Clone an exact Revision or Branch, create a Bare workspace, opt into Direct File I/O for compatibility diagnostics, and compose an initial Layer with an optional Revision-matching metadata key.
-- Inspect and manage Layers and linked repositories.
-- Preview modern DDS/KTX2/EXR textures, WAV/OGG/MP3/FLAC audio, ZIP/PAK/AssetBundle and Godot PCK directories, TTF/OTF fonts, common 3D assets, editor-embedded Blender and Unreal thumbnails, and Unreal/Unity/Godot/Blender metadata inside the app.
-
----
-
-### Manage repositories from one place
-
-Open or initialize local repositories, browse a Lore server with repository descriptions, inspect remote details before cloning, publish existing work with the connected repository description prefilled, Sync and Push branches, and follow operation progress from a shared activity view. Publishing can use any signed-in account or explicitly proceed without one on anonymous servers. The device-level Accounts center manages multiple Lore identities, keeps JWTs inside Lore's credential store, and assigns different accounts to different local repositories. Protected server browsing opens browser authentication when credentials are required and retries automatically.
-
-Repository Configuration is the only place that persistently changes a repository's server. The server browser, account sign-in form, and Shared Store form use independent temporary targets.
-
----
-
-### Use a desktop workspace that remembers you
-
-Filter open repositories by name or path, browse workspace files, and pin the branch and tag trees to the left when you need them. Resize the panes, switch between light and dark themes, and use keyboard-accessible menus and navigation. The interface is available in English and Simplified Chinese.
-
-For troubleshooting, bounded application logs collect command timing and errors in the platform log directory; open that fixed location directly from Client Settings → Maintenance.
-
----
+![History in the default compact workspace](docs/img/lore-client-revision-history-dark.png)
 
 ## Get started
 
-1. Download the build for Windows x64, Linux x64, or macOS Universal from this repository's Releases page.
-2. Launch Lore Client and open an existing Lore repository, initialize a regular folder, or connect to a Lore server and clone a repository.
-3. Use History to understand the project, Changes to prepare the next revision, and Branch Overview to manage lines of work.
+1. Download [Lore Client for Windows, Linux or macOS](https://github.com/ArnoChenFx/lore-client/releases). The desktop app includes Lore.
+2. Open a local repository, initialize an existing folder, or connect to a Lore server to clone a project.
+3. Choose **Browse** to inspect local files, **History** to review revisions, or **Changes** to prepare your next commit.
 
-Lore is included with the desktop application, so a separate Lore CLI installation is not required. Server browsing, Clone, Publish, Push, and other online features require access to a Lore service.
+## Find your way around
 
----
+Switch repositories by name or local path from **Current repository**. Drag entries to keep your most-used projects together. Sync and Push show how many revisions are waiting in each direction.
 
-## Preview status
+The workspace starts with two panes. Open **Current branch** to find branches and tags, or pin both trees on the left from **View → Show branches and tags sidebar**. Pinning hides the branch dropdown. Collapse the sidebar to bring it back. The app remembers your layout, column choices, language and theme.
 
-Lore Client is still under active development. Test important workflows before using it for production repositories.
+[See the repository picker and sidebar controls](docs/en/manual/03-workspace-and-navigation.md)
 
----
+## Browse files and preview assets
+
+Browse the local folder tree, preview a file, check its history or open it in its default application. Jump from a modified file to its diff in **Changes**.
+
+![Browse a sample project with both navigation trees pinned](docs/img/lore-client-browse-en.png)
+
+Preview textures, models, audio, fonts, PDFs and archive contents. Inspect supported Unreal, Unity, Godot and Blender assets without launching their editors. Explore file dependencies, choose a selective sync view and manage layers and linked repositories.
+
+## Review and commit changes
+
+Stage files or folders, compare changes in the built-in viewer or an external tool, and create a revision. Check collaborative locks before editing shared assets. Resolve conflicts in the app or use a configured merge tool.
+
+![Staged and unstaged files alongside the selected diff](docs/img/lore-client-local-changes-light.png)
+
+## Explore history and manage branches
+
+Follow the current branch or switch to the topology graph to trace merges. Inspect authors, messages, changed files and complete revision trees. Compare branches, cherry-pick or revert revisions, and tag important milestones.
+
+![Local and remote branches alongside the revision file tree](docs/img/lore-client-branch-overview-dark.png)
+
+## Work with your team
+
+Browse remote projects, publish a local repository and follow long operations in one place. Manage signed-in identities in **Client Settings → Accounts** and choose a different account for each repository. **Repository → Settings** contains the current project's server, sync rules and maintenance tools.
+
+Lore Client is in preview. Verify important workflows before using it with production repositories.
 
 ## Documentation
 

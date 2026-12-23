@@ -1,11 +1,10 @@
 # Clone Page Reference
 
-Everyday required fields appear first; advanced materialization and compatibility choices
-are collapsed. A normal Clone needs only a local directory name and parent directory.
+Choose **Current repository → Add → Browse or clone remote repositories…** and select a repository. Confirm the local directory name and choose a target parent directory. Expand **Advanced options** to choose a branch, revision or subset of files.
 
 ![Lore Client Clone page with Advanced options in English](../../img/lore-client-clone-advanced-en.png)
 
-_Advanced options expose the history anchor, selective-sync rules, and deeper materialization choices._
+_Advanced options for a sample repository. The clone action stays disabled until you choose a parent directory._
 
 ## Complete parameter map
 
@@ -17,12 +16,12 @@ _Advanced options expose the history anchor, selective-sync rules, and deeper ma
 | **Selective sync rules** | Complete workspace | View rules file | Which historical paths are materialized locally; never edits the remote Revision. |
 | **Use Shared Store** | Device policy/matching Store | On/off | Where reusable Fragments are stored; does not share work state. |
 | **Bare Clone** | Off | On/off | Whether to skip workspace materialization entirely. |
-| **Direct File I/O** | Off | On/off | Whether file materialization bypasses memory mapping. |
+| **Direct File Write** | Off | On/off | Bypass the Windows file cache for this clone. |
 | **Layer repository** | Empty | Repository name/ID on the same remote | Source repository for an initial local overlay. |
 | **Layer metadata key** | Empty | Metadata key | How main and Layer Revisions are paired by equal metadata value. |
 | **Dependency root files** | Empty | Repository-relative paths, line/comma separated | Starting points of the materialized dependency closure. |
 | **Dependency tags** | Empty | Tags, line/comma separated | Which tagged dependency edges can participate. |
-| **Include transitive dependencies** | Off | On/off | Direct edges only versus recursive traversal. |
+| **Include transitive dependencies** | Checked by default, active after you enter dependency roots | On/off | Direct edges only versus recursive traversal. |
 | **Dependency depth limit** | `0` | `0–1024` | Maximum edge distance; `0` is unlimited. |
 
 These parameters separately control location, history anchor, materialized content,
@@ -101,15 +100,11 @@ limits set when it was created, shared by all its instances.
 ### Bare Clone
 
 Clones repository state and the Revision tree without writing workspace files. It disables
-View, Direct File I/O, initial Layer, and dependency materialization options.
+View, Direct File Write, initial Layer, and dependency materialization options.
 
-### Direct File I/O
+### Direct File Write
 
-Bypasses memory-mapped file access for compatibility diagnosis and may reduce performance.
-Leave it off unless a filesystem issue requires it. Unavailable with Bare.
-
-It does not change Revision content, Fragment format, or the selected file set. Typical
-reasons are special/network filesystems or security software incompatible with mapping.
+On Windows this option bypasses the file cache for this clone only. Later operations follow the new instance’s own settings. A clone writes files at their destination paths with either setting. Bare Clone disables this option because it writes no workspace files.
 
 ## Initial Layer
 
@@ -153,7 +148,7 @@ target Branch/Revision
 
 View and dependency selection jointly constrain materialization; make sure roots are not
 excluded by the View. Bare stops before materialization and therefore disables its
-options. Direct File I/O changes how the final set is written, not which files are in it.
+options. Direct File Write changes how the final set is written, not which files are in it.
 
 ## Example combinations
 
@@ -183,7 +178,7 @@ propagate to collaborators.
 | --- | --- |
 | Start Clone disabled | Parent or directory name is empty. |
 | View/Layer/dependency controls disabled | Bare is enabled. |
-| Direct File I/O disabled | Bare is enabled. |
+| Direct File Write disabled | Bare is enabled. |
 | Layer metadata key disabled | Layer repository is empty. |
 | Tags/recursive disabled | Dependency roots are empty. |
 | Depth disabled | Transitive traversal is off or roots are empty. |

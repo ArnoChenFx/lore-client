@@ -23,6 +23,8 @@ other recognized languages select English.
 
 ## 2. Accounts
 
+![Account management and sign-in options in Client Settings](../../img/lore-client-accounts-en.png)
+
 Accounts are device-level resources and remain available in **Client Settings → Accounts** without an open
 repository. The left pane lists stored accounts; the right pane switches between Account
 details and repository assignments. Raw JWTs remain inside the Rust/Lore credential store.
