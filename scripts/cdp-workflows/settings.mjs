@@ -22,8 +22,7 @@ export async function runSettingsWorkflow({ cdp, results, assert, delay, waitFor
     };
   })()`)
   assert(
-    !results.frontendBrowserShortcuts.findPrevented &&
-      !results.frontendBrowserShortcuts.shiftedPalettePrevented,
+    !results.frontendBrowserShortcuts.findPrevented && !results.frontendBrowserShortcuts.shiftedPalettePrevented,
     `The browser demo unexpectedly blocked native shortcuts: ${JSON.stringify(results.frontendBrowserShortcuts)}`
   )
 
@@ -92,11 +91,7 @@ export async function runSettingsWorkflow({ cdp, results, assert, delay, waitFor
   await delay(40)
 
   await cdp.evaluate(`document.querySelector('button[aria-label="客户端设置"]')?.click()`)
-  await waitForEvaluatedState(
-    cdp,
-    'Boolean(document.querySelector(".settings-dialog"))',
-    (visible) => visible
-  )
+  await waitForEvaluatedState(cdp, 'Boolean(document.querySelector(".settings-dialog"))', (visible) => visible)
   results.settings = await cdp.evaluate(`({
     visible: Boolean(document.querySelector(".settings-dialog")),
     categories: document.querySelectorAll(
@@ -111,11 +106,30 @@ export async function runSettingsWorkflow({ cdp, results, assert, delay, waitFor
   })`)
   assert(
     results.settings.visible &&
-      results.settings.categories === 5 &&
+      results.settings.categories === 6 &&
       results.settings.activePanel === 'settings-panel-general' &&
       results.settings.themeOptions === 3,
     `The settings panel category workspace is invalid: ${JSON.stringify(results.settings)}`
   )
+  // 客户端设置和视图菜单共用同一个偏好。切换两次，确保保留进入测试前的布局。
+  const layoutState = `(() => ({
+    pinned:document.querySelector('.settings-sidebar-option input')?.checked,
+    sidebar:Boolean(document.querySelector('.sidebar:not([hidden])')),
+    picker:Boolean(document.querySelector('.toolbar-dropdown__trigger--branch'))
+  }))()`
+  const initial = await cdp.evaluate(layoutState)
+  for (const expected of [!initial.pinned, initial.pinned]) {
+    await cdp.evaluate(`document.querySelector('.settings-sidebar-option input')?.click()`)
+    const actual = await waitForEvaluatedState(
+      cdp,
+      layoutState,
+      (state) => state?.pinned === expected && state.sidebar === expected && state.picker === !expected
+    )
+    assert(
+      actual?.pinned === expected && actual.sidebar === expected && actual.picker === !expected,
+      'Settings must display exactly one branch navigator'
+    )
+  }
   await cdp.evaluate(`(() => {
     const activeTab = document.querySelector(
       '.settings-categories > button[aria-selected="true"]'
@@ -126,6 +140,16 @@ export async function runSettingsWorkflow({ cdp, results, assert, delay, waitFor
       bubbles: true
     }));
   })()`)
+  await delay(40)
+  assert(
+    await cdp.evaluate(
+      'Boolean(document.querySelector("#settings-tab-accounts[aria-selected=true]") && document.querySelector(".auth-account-manager"))'
+    ),
+    'Arrow navigation did not open Accounts'
+  )
+  await cdp.evaluate(
+    `document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))`
+  )
   await delay(40)
   Object.assign(
     results.settings,

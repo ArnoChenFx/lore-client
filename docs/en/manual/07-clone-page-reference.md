@@ -189,4 +189,4 @@ propagate to collaborators.
 | Depth disabled | Transitive traversal is off or roots are empty. |
 | Shared Store cannot be unchecked | Device automatic use is enabled. |
 
-[Previous: Large Repositories](06-large-and-composite-repositories.md) · [Next: Repository Tools](08-repository-tools-reference.md)
+[Previous: Large Repositories](06-large-and-composite-repositories.md) · [Next: Repository Settings](08-repository-tools-reference.md)

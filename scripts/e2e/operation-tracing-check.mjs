@@ -297,12 +297,14 @@ async function checkUiWorkflow(workspaces) {
   seedPreferences(workspaces.map(workspace => workspace.repositoryPath))
   await openSession()
   await waitFor(() => execute(`
-    return document.querySelectorAll('.repository-tab__select').length === 2 &&
-      document.querySelector('.sidebar__repo-heading small')?.title === arguments[0]
-  `, [workspaces[0].repositoryPath]), 'both canonical workspace tabs and active A')
+    const trigger=document.querySelector('.toolbar-dropdown__trigger--repository')
+    if(trigger?.title!==arguments[0])return false
+    if(trigger.getAttribute('aria-expanded')==='false')trigger.click()
+    return document.querySelectorAll('.toolbar-repo-item__select').length===2
+  `, [workspaces[0].repositoryPath]), 'both canonical workspaces and active A')
   await execute(`
-    const button = [...document.querySelectorAll('.sidebar__primary button')]
-      .find(element => element.textContent.includes('Local Changes'))
+    document.querySelector('.toolbar-dropdown__trigger--repository').click()
+    const button = document.querySelector('.workspace-tabs [data-view="changes"]')
     if (!button) throw new Error('Local Changes navigation not found')
     button.click()
   `)
@@ -387,14 +389,16 @@ async function checkUiWorkflow(workspaces) {
     call.context?.requestId === window.__uiOperationTrace.stageContext?.requestId)`, [workspaces[0].repositoryPath])
   assert.deepEqual(snapshot.context, stageContext, 'Mutation and authoritative refresh must share context')
   assert.equal(await activeCount(), 1, 'The root remains active between child commands')
+  await execute(`document.querySelector('.toolbar-dropdown__trigger--repository').click()`)
+  await waitFor(()=>execute(`return document.querySelectorAll('.toolbar-repo-item__select').length===2`),'workspace list to open')
   await execute(`
-    const tab = [...document.querySelectorAll('.repository-tab__select')]
+    const tab = [...document.querySelectorAll('.toolbar-repo-item__select')]
       .find(element => element.title.includes(arguments[0]))
     if (!tab) throw new Error('Workspace B tab not found')
     tab.click()
     return true
   `, [workspaces[1].repositoryPath])
-  await waitFor(() => execute(`return document.querySelector('.sidebar__repo-heading small')?.title === arguments[0]`,
+  await waitFor(() => execute(`return document.querySelector('.toolbar-dropdown__trigger--repository')?.title === arguments[0]`,
     [workspaces[1].repositoryPath]), 'workspace B to open')
   await waitFor(async () => await activeCount() === 1, 'B startup reads to finish while A remains active')
   assert.equal(await execute('return Boolean(document.querySelector(".statusbar__progress"))'), false,

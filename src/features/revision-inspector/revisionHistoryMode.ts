@@ -7,6 +7,13 @@ import type {
   RevisionHistoryQuery
 } from '../../types'
 
+/** 全局搜索、分支树与标签共用同一判断，缺失和被筛选的目标都不能回退到第一行。 */
+export function resolveHistoryTarget(id: string, loaded: readonly Revision[], visible: readonly Revision[]) {
+  const revision = visible.find((item) => item.id === id)
+  if (revision) return { kind: 'visible' as const, revision }
+  return loaded.some((item) => item.id === id) ? { kind: 'hidden' as const } : { kind: 'missing' as const }
+}
+
 /** 找到当前工作区实际附着的本地 Branch；名称回退只用于兼容缺少 `isCurrent` 的离线列表。 */
 function findCurrentLocalBranch(repository: Pick<Repository, 'branch'>, branches: Branch[]): Branch | undefined {
   return (

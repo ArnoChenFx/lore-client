@@ -9,7 +9,7 @@ import {
 } from '../../features/repository-session'
 import { useDismissiblePopover } from '../../hooks/useDismissiblePopover'
 import type { RepositoryAccentColor } from '../../shared/lib'
-import { RepositoryIconGlyph, TextInput } from '../../shared/ui'
+import { RepositoryIconGlyph, TextInput, TextButton } from '../../shared/ui'
 import type { Repository, RepositoryIconId } from '../../types'
 
 interface RepositoryDropdownProps {
@@ -22,6 +22,7 @@ interface RepositoryDropdownProps {
   onClose: (repositoryId: string) => void
   onCloseOthers: (repositoryId: string) => void
   onCloseAll: () => void
+  onReorder: (source: string, target: string) => void
   onRename: (repositoryPath: string, name: string) => void
   onRestoreName: (repositoryPath: string) => void
   onColorChange: (repositoryPath: string, color: RepositoryAccentColor | null) => void
@@ -46,6 +47,7 @@ export function RepositoryDropdown({
   onClose,
   onCloseOthers,
   onCloseAll,
+  onReorder,
   onRename,
   onRestoreName,
   onColorChange,
@@ -55,6 +57,13 @@ export function RepositoryDropdown({
 }: RepositoryDropdownProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
+  // 拖放只接受同一列表发起的会话，外部文本、文件和路径都不能改变仓库顺序。
+  const [dragging, setDragging] = useState<string | null>(null)
+  const [dropTarget, setDropTarget] = useState<string | null>(null)
+  const clearDrag = () => {
+    setDragging(null)
+    setDropTarget(null)
+  }
   const [addMenuOpen, setAddMenuOpen] = useState(false)
   const [filter, setFilter] = useState('')
   const [menuRequest, setMenuRequest] = useState<RepositoryTabMenuRequest | null>(null)
@@ -68,6 +77,7 @@ export function RepositoryDropdown({
   const rootRef = useDismissiblePopover<HTMLDivElement>(open && !menuRequest, () => {
     setOpen(false)
     setAddMenuOpen(false)
+    clearDrag()
     setEditingSessionKey(null)
   })
 
@@ -131,15 +141,15 @@ export function RepositoryDropdown({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={t('currentRepository')}
-        onClick={() =>
-          setOpen((current) => {
-            if (current) {
-              setAddMenuOpen(false)
-              setEditingSessionKey(null)
-            }
-            return !current
-          })
-        }
+        title={repositoryOpen ? repository.path : t('noRepositoryOpen')}
+        onClick={() => {
+          if (open) {
+            setAddMenuOpen(false)
+            setEditingSessionKey(null)
+            clearDrag()
+          }
+          setOpen(!open)
+        }}
       >
         <span className="toolbar-dropdown__icon" data-repository-icon={repositoryIcon}>
           <RepositoryIconGlyph icon={repositoryIcon} size={16} />
@@ -165,8 +175,14 @@ export function RepositoryDropdown({
           <header className="toolbar-dropdown__controls">
             <label className="toolbar-dropdown__filter composite-input">
               <Search size={13} aria-hidden="true" />
-              <input
+              <TextInput
                 ref={filterInputRef}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+                  event.preventDefault()
+                  const options = rootRef.current?.querySelectorAll<HTMLButtonElement>('[role=option]')
+                  if (options?.length) options[event.key === 'ArrowDown' ? 0 : options.length - 1]?.focus()
+                }}
                 value={filter}
                 onChange={(event) => setFilter(event.target.value)}
                 placeholder={t('filterRepositories')}
@@ -174,8 +190,7 @@ export function RepositoryDropdown({
               />
             </label>
             <div ref={addMenuRef} className="toolbar-dropdown__add-wrap">
-              <button
-                type="button"
+              <TextButton
                 className="toolbar-dropdown__add-btn"
                 aria-haspopup="menu"
                 aria-expanded={addMenuOpen}
@@ -184,7 +199,7 @@ export function RepositoryDropdown({
                 <Plus size={13} />
                 <span>{t('addRepositoryMenu')}</span>
                 <ChevronDown size={12} aria-hidden="true" />
-              </button>
+              </TextButton>
               {addMenuOpen && (
                 <div className="toolbar-dropdown__sub-menu" role="menu">
                   <button
@@ -197,7 +212,7 @@ export function RepositoryDropdown({
                     }}
                   >
                     <FolderOpen size={14} />
-                    <span>{t('openLocalRepositoryAction')}</span>
+                    <span>{t('openLocalRepository')}</span>
                   </button>
                   <button
                     type="button"
@@ -209,7 +224,7 @@ export function RepositoryDropdown({
                     }}
                   >
                     <CloudCog size={14} />
-                    <span>{t('cloneRemoteRepositoryAction')}</span>
+                    <span>{t('browseOrCloneRemoteRepositories_2')}</span>
                   </button>
                 </div>
               )}
@@ -217,13 +232,31 @@ export function RepositoryDropdown({
           </header>
 
           <div className="toolbar-dropdown__list" role="listbox" aria-label={t('openRepositories')}>
-            {filteredTabs.map((tab) => {
+            {filteredTabs.map((tab, index) => {
               const isActive = tab.sessionKey === activeId
               return (
                 <div
                   key={tab.sessionKey}
                   className={`toolbar-repo-item ${isActive ? 'is-active' : ''}`}
                   onContextMenu={(event) => openContextMenu(event, tab)}
+                  data-drop={
+                    dropTarget === tab.sessionKey
+                      ? filteredTabs.findIndex((item) => item.sessionKey === dragging) < index
+                        ? 'after'
+                        : 'before'
+                      : undefined
+                  }
+                  onDragOver={(event) => {
+                    if (!dragging || dragging === tab.sessionKey) return
+                    event.preventDefault()
+                    event.dataTransfer.dropEffect = 'move'
+                    setDropTarget(tab.sessionKey)
+                  }}
+                  onDrop={(event) => {
+                    event.preventDefault()
+                    if (dragging && dragging !== tab.sessionKey) onReorder(dragging, tab.sessionKey)
+                    clearDrag()
+                  }}
                 >
                   {editingSessionKey === tab.sessionKey ? (
                     <TextInput
@@ -251,6 +284,40 @@ export function RepositoryDropdown({
                       aria-selected={isActive}
                       className="toolbar-repo-item__select"
                       title={tab.repository.path}
+                      draggable={filteredTabs.length > 1}
+                      onDragStart={(event) => {
+                        event.dataTransfer.effectAllowed = 'move'
+                        event.dataTransfer.setData('application/x-lore-repository-tab', tab.sessionKey)
+                        setDragging(tab.sessionKey)
+                      }}
+                      onDragEnd={clearDrag}
+                      onKeyDown={(event) => {
+                        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                          event.preventDefault()
+                          const anchor = event.currentTarget
+                          const rect = anchor.getBoundingClientRect()
+                          setMenuRequest({ tab, x: rect.left + 20, y: rect.bottom, anchor })
+                          return
+                        }
+                        // 同时兼容旧标签的左右方向键，纵向列表优先使用上下键。
+                        const offset = ['ArrowDown', 'ArrowRight'].includes(event.key)
+                          ? 1
+                          : ['ArrowUp', 'ArrowLeft'].includes(event.key)
+                            ? -1
+                            : 0
+                        if (!offset && !['Home', 'End'].includes(event.key)) return
+                        event.preventDefault()
+                        const next =
+                          event.key === 'Home' ? 0 : event.key === 'End' ? filteredTabs.length - 1 : index + offset
+                        const target = filteredTabs[next]
+                        if (!target) return
+                        if (event.altKey && offset) onReorder(tab.sessionKey, target.sessionKey)
+                        else
+                          event.currentTarget
+                            .closest('[role=listbox]')
+                            ?.querySelectorAll<HTMLButtonElement>('[role=option]')
+                            [next]?.focus()
+                      }}
                       onClick={() => {
                         onSelect(tab.sessionKey)
                         setOpen(false)
@@ -285,6 +352,7 @@ export function RepositoryDropdown({
               </div>
             )}
           </div>
+          {filteredTabs.length > 1 && <small className="toolbar-dropdown__sort-hint">{t('repositorySortHint')}</small>}
         </section>
       )}
 
@@ -295,7 +363,10 @@ export function RepositoryDropdown({
           onClose={() => setMenuRequest(null)}
           onCloseTab={onClose}
           onCloseOthers={onCloseOthers}
-          onCloseAll={onCloseAll}
+          onCloseAll={() => {
+            setOpen(false)
+            onCloseAll()
+          }}
           onRename={beginRename}
           onRestoreName={onRestoreName}
           onColorChange={onColorChange}

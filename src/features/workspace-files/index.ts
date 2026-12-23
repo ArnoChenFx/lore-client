@@ -2,3 +2,4 @@
 export * from './components/WorkspaceFilePreview'
 export * from './components/WorkspaceFilesPanel'
 export * from './workspaceFilesModel'
+export * from './useWorkspaceFileLock'

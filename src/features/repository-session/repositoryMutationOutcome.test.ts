@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 
 import type { RepositorySnapshot } from '../../types'
-import { classifyRepositoryMutationOutcome } from './repositoryMutationOutcome'
+import { classifyRepositoryMutationOutcome, hasConflict } from './repositoryMutationOutcome'
 
 function createSnapshot(conflict: boolean): RepositorySnapshot {
   return {
@@ -51,6 +51,21 @@ function createSnapshot(conflict: boolean): RepositorySnapshot {
 }
 
 describe('repository mutation outcome classification', () => {
+  it('blocks ordinary file mutations throughout conflict resolution, including link-only sessions', () => {
+    const snapshot = createSnapshot(false)
+    expect(hasConflict(snapshot)).toBe(false)
+    expect(hasConflict({ ...snapshot, changes: createSnapshot(true).changes })).toBe(true)
+    const session = createSnapshot(true).conflictSession!
+    expect(hasConflict({ ...snapshot, conflictSession: session })).toBe(true)
+    const pin = { revision: 'r', branch: 'main', sourcePath: 'Content', flags: 0 }
+    expect(
+      hasConflict({
+        ...snapshot,
+        conflictSession: { ...session, linkConflicts: [{ linkPath: 'Art', mine: pin, theirs: pin }] }
+      })
+    ).toBe(true)
+    expect(hasConflict({ ...snapshot, repository: { ...snapshot.repository, conflictCount: 1 } })).toBe(true)
+  })
   it('reports a newly started merge conflict and routes to local changes', () => {
     const outcome = classifyRepositoryMutationOutcome(createSnapshot(false), createSnapshot(true), 'history')
 

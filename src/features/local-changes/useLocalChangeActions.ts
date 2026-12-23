@@ -50,6 +50,7 @@ import type {
 import { operationMessage } from '../operations'
 import {
   conflictActionLabelKey,
+  hasConflict,
   conflictOperationLabel,
   type AppNotify,
   type RunRepositoryMutation
@@ -163,6 +164,7 @@ interface UseLocalChangeActionsOptions {
   revisionDiffSource: string | null
   diffPreferences: DiffPreferences
   defaultIdentity: string
+  busy?: boolean
   notify: AppNotify
   runRepositoryMutation: RunRepositoryMutation
   upsertSnapshot: (snapshot: RepositorySnapshot) => void
@@ -182,6 +184,7 @@ export function useLocalChangeActions({
   revisionDiffSource,
   diffPreferences,
   defaultIdentity,
+  busy = false,
   notify,
   runRepositoryMutation,
   upsertSnapshot
@@ -194,10 +197,12 @@ export function useLocalChangeActions({
   const [fileHistoryLoading, setFileHistoryLoading] = useState(false)
   const [fileHistoryError, setFileHistoryError] = useState<string | null>(null)
 
+  // 写入口再次核对最新快照。文件浏览器、快捷键或仍然打开的旧菜单不能绕过冲突会话。
+  const ordinaryWritesBlocked = busy || !activeSnapshot || hasConflict(activeSnapshot)
   /** 对明确文件集合执行暂存或取消暂存；混合选区由菜单预先拆分。 */
   const stageChangeFiles = useCallback(
     async (files: ChangeFile[], staged: boolean) => {
-      if (!activeSnapshot || files.length === 0) return
+      if (ordinaryWritesBlocked || !activeSnapshot || files.length === 0) return
       const ids = new Set(files.map((file) => file.id))
       // Unstage 仍需覆盖 Move 两端；Stage 则交给 Lore 原生 stage_move 保留原子关系。
       const paths = changeFileOperationPaths(files)
@@ -234,12 +239,12 @@ export function useLocalChangeActions({
         'changes'
       )
     },
-    [activeSnapshot, applicationMode, runRepositoryMutation, upsertSnapshot]
+    [ordinaryWritesBlocked, activeSnapshot, applicationMode, runRepositoryMutation, upsertSnapshot]
   )
 
   const stageAll = useCallback(
     async (staged: boolean) => {
-      if (!activeSnapshot) return
+      if (ordinaryWritesBlocked || !activeSnapshot) return
       if (applicationMode === 'browser-demo') {
         upsertSnapshot({
           ...activeSnapshot,
@@ -258,7 +263,7 @@ export function useLocalChangeActions({
         'changes'
       )
     },
-    [activeSnapshot, applicationMode, runRepositoryMutation, upsertSnapshot]
+    [ordinaryWritesBlocked, activeSnapshot, applicationMode, runRepositoryMutation, upsertSnapshot]
   )
 
   /** 对明确选中的冲突文件或单个挂载点执行 Lore 原生解决动作。 */
@@ -488,7 +493,7 @@ export function useLocalChangeActions({
 
   const discardChangeFiles = useCallback(
     async (files: ChangeFile[]) => {
-      if (!activeSnapshot || files.length === 0) return
+      if (ordinaryWritesBlocked || !activeSnapshot || files.length === 0) return
       const paths = files.map(changeFilePath)
       const confirmed = confirmLocalized(
         [
@@ -528,12 +533,12 @@ export function useLocalChangeActions({
         'changes'
       )
     },
-    [activeSnapshot, applicationMode, notify, runRepositoryMutation, upsertSnapshot]
+    [ordinaryWritesBlocked, activeSnapshot, applicationMode, notify, runRepositoryMutation, upsertSnapshot]
   )
 
   const ignoreChangeFiles = useCallback(
     async (files: RepositoryFileReference[], byExtension: boolean, instanceOnly = false) => {
-      if (!activeSnapshot || files.length === 0) return
+      if (ordinaryWritesBlocked || !activeSnapshot || files.length === 0) return
       const paths = files.map(changeFilePath)
       if (applicationMode === 'browser-demo') {
         notify(
@@ -561,7 +566,7 @@ export function useLocalChangeActions({
         'changes'
       )
     },
-    [activeSnapshot, applicationMode, notify, runRepositoryMutation]
+    [ordinaryWritesBlocked, activeSnapshot, applicationMode, notify, runRepositoryMutation]
   )
 
   const setChangeFilesUnmergeable = useCallback(

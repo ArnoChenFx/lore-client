@@ -119,9 +119,9 @@ export function useAppToolbarActions({
         onCreateTag()
         return
       }
-      if (action === 'files') {
+      if (action === 'branches' || action === 'tags' || action === 'files' || action === 'history') {
         if (!activeSnapshot) return openRepository()
-        setActiveView('files')
+        setActiveView(action)
         return
       }
       if (action === 'configuration') return openRepositoryTool('configuration')

@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useClientPreferences } from '../../../hooks/useClientPreferences'
-import { loadBinaryFilePreview, loadWorkspaceText } from '../../../services/lore'
+import { LoreCommandClientError, loadBinaryFilePreview, loadWorkspaceText } from '../../../services/lore'
 import {
   binaryPreviewKind,
   fileLockOwnerLabel,
@@ -20,7 +20,13 @@ import {
   LatestTaskQueue,
   readErrorMessage
 } from '../../../shared/lib'
-import { BinaryDiffPreview, createBinaryDiffPreviewView, type BinaryDiffPreviewView } from '../../../shared/ui'
+import {
+  IconButton,
+  TextButton,
+  BinaryDiffPreview,
+  createBinaryDiffPreviewView,
+  type BinaryDiffPreviewView
+} from '../../../shared/ui'
 import type { ApplicationMode, ChangeFile, LoreFileLock, WorkspaceDirectoryEntry } from '../../../types'
 
 interface WorkspaceFilePreviewProps {
@@ -38,7 +44,7 @@ interface WorkspaceFilePreviewProps {
 type LoadedPreview =
   | { kind: 'text'; content: string }
   | { kind: 'binary'; preview: BinaryDiffPreviewView }
-  | { kind: 'deleted' }
+  | { kind: 'demo' | 'deleted' | 'tooLarge' | 'unsupported' }
 
 /**
  * 工作区本地文件右侧预览面板：自动在文本正文与二进制/引擎资产预览之间切换。
@@ -58,7 +64,7 @@ export function WorkspaceFilePreview({
   const { preferences } = useClientPreferences()
   const [loaded, setLoaded] = useState<LoadedPreview | null>(null)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<unknown>(null)
   const requestCounter = useRef(0)
   const taskQueue = useRef(new LatestTaskQueue())
 
@@ -92,10 +98,7 @@ export function WorkspaceFilePreview({
       }
 
       if (applicationMode === 'browser-demo') {
-        setLoaded({
-          kind: 'text',
-          content: `// Browser demo preview for ${file.path}\n`
-        })
+        setLoaded({ kind: 'demo' })
         setLoading(false)
         return
       }
@@ -104,7 +107,7 @@ export function WorkspaceFilePreview({
       const preferBinary = binaryPreviewKind(file.path) !== null
       await taskQueue.current
         .run(async () => {
-          if (preferBinary) {
+          const readBinary = async () => {
             const binary = await loadBinaryFilePreview(
               repositoryPath,
               file.path,
@@ -112,29 +115,23 @@ export function WorkspaceFilePreview({
               false,
               preferences.binaryPreviewLimitMib
             )
-            return {
-              kind: 'binary' as const,
-              preview: createBinaryDiffPreviewView({ after: binary })
-            }
+            return { kind: 'binary' as const, preview: createBinaryDiffPreviewView({ after: binary }) }
           }
+          if (preferBinary) return readBinary()
           try {
             const content = await loadWorkspaceText(repositoryPath, file.path)
             return { kind: 'text' as const, content }
           } catch (textError) {
-            const message = readErrorMessage(textError)
-            if (message.includes('not classified as text')) {
-              const binary = await loadBinaryFilePreview(
-                repositoryPath,
-                file.path,
-                undefined,
-                false,
-                preferences.binaryPreviewLimitMib
-              )
-              return {
-                kind: 'binary' as const,
-                preview: createBinaryDiffPreviewView({ after: binary })
-              }
+            // IPC 消息会被本地化，只按稳定错误码决定是否退回受限二进制预览。
+            if (textError instanceof LoreCommandClientError && textError.code === 'workspace_text_unavailable') {
+              // 用户已切换文件时不再为过期的文本请求启动第二次大文件读取。
+              if (requestId !== requestCounter.current) throw textError
+              return readBinary()
             }
+            if (textError instanceof LoreCommandClientError && textError.code === 'workspace_text_too_large')
+              return { kind: 'tooLarge' as const }
+            if (textError instanceof LoreCommandClientError && textError.code === 'workspace_text_decode_failed')
+              return { kind: 'unsupported' as const }
             throw textError
           }
         })
@@ -145,7 +142,7 @@ export function WorkspaceFilePreview({
         })
         .catch((loadError) => {
           if (requestId === requestCounter.current) {
-            setError(readErrorMessage(loadError))
+            setError(loadError)
           }
         })
         .finally(() => {
@@ -187,23 +184,31 @@ export function WorkspaceFilePreview({
             </span>
           )}
           {change && onViewInChanges && (
-            <button type="button" onClick={() => onViewInChanges(change)}>
+            <TextButton
+              title={t('viewInChanges')}
+              aria-label={t('viewInChanges')}
+              onClick={() => onViewInChanges(change)}
+            >
               <GitCompareArrows size={13} />
               <span>{t('viewInChanges')}</span>
-            </button>
+            </TextButton>
           )}
           {change?.status !== 'deleted' && (
-            <button type="button" onClick={() => onOpenFile(file.path)}>
+            <TextButton
+              title={t('openWithDefaultApp')}
+              aria-label={t('openWithDefaultApp')}
+              onClick={() => onOpenFile(file.path)}
+            >
               <FileCode2 size={13} />
               <span>{t('open')}</span>
-            </button>
+            </TextButton>
           )}
-          <button type="button" onClick={() => onRevealFile(file.path)} title={t('showInFileManager')}>
-            <FolderOpen size={13} />
-          </button>
-          <button type="button" onClick={() => onFileHistory(file.path)} title={t('fileHistory')}>
-            <History size={13} />
-          </button>
+          <IconButton
+            icon={<FolderOpen size={13} />}
+            label={t('showInFileManager')}
+            onClick={() => onRevealFile(file.path)}
+          />
+          <IconButton icon={<History size={13} />} label={t('fileHistory')} onClick={() => onFileHistory(file.path)} />
         </div>
       </header>
 
@@ -215,14 +220,28 @@ export function WorkspaceFilePreview({
           </div>
         )}
 
-        {!loading && error && (
+        {!loading && error != null && (
           <div className="empty-state is-error" role="alert">
             <FileWarning size={24} />
             <strong>{t('unableToLoadFilePreview')}</strong>
-            <span>{error}</span>
+            <span>{readErrorMessage(error)}</span>
           </div>
         )}
 
+        {!loading &&
+          loaded &&
+          (loaded.kind === 'demo' || loaded.kind === 'tooLarge' || loaded.kind === 'unsupported') && (
+            <div className="empty-state">
+              <FileWarning size={22} />
+              <span>
+                {loaded.kind === 'demo'
+                  ? t('workspaceFilePreviewDemo')
+                  : loaded.kind === 'tooLarge'
+                    ? t('workspacePreviewTextLimit')
+                    : t('workspacePreviewUnsupported')}
+              </span>
+            </div>
+          )}
         {!loading && !error && loaded?.kind === 'deleted' && (
           <div className="empty-state">
             <FileWarning size={24} />

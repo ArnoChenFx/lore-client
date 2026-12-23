@@ -27,7 +27,7 @@ Revision History opens in Flat mode by default, focusing on the current branchâ€
 
 ### Prepare and commit changes
 
-Review local changes in a flat list or folder tree, select files and directories with familiar desktop shortcuts, stage or unstage them, inspect file Diffs, independently collapse or restore the right-side Diff pane, and create a new revision with the intended identity and message. File context menus also expose advisory collaborative-lock status and actions, with branch-wide management in Repository Tools.
+Review local changes in a flat list or folder tree, select files and directories with familiar desktop shortcuts, stage or unstage them, inspect file Diffs, independently collapse or restore the right-side Diff pane, and create a new revision with the intended identity and message. File context menus also expose advisory collaborative-lock status and actions, with branch-wide management in Repository Settings.
 
 Configure multiple External Diff and External Merge tools from client settings. Built-in presets resolve command names from the system `PATH`, custom tools may use explicit executable paths and argument templates, and only tools that are actually available appear in file menus. Local Changes and Revision Changes can launch two-file comparisons; conflict files can launch a four-way merge with temporary BASE, LOCAL, and REMOTE versions when those files are not present in the workspace.
 
@@ -63,7 +63,7 @@ Repository Configuration is the only place that persistently changes a repositor
 
 ### Use a desktop workspace that remembers you
 
-Keep multiple repositories open in tabs, resize and restore your layout, switch between light and dark themes, and use keyboard-accessible menus and navigation. The interface is available in English and Simplified Chinese.
+Filter open repositories by name or path, browse workspace files, and pin the branch and tag trees to the left when you need them. Resize the panes, switch between light and dark themes, and use keyboard-accessible menus and navigation. The interface is available in English and Simplified Chinese.
 
 For troubleshooting, bounded application logs collect command timing and errors in the platform log directory; open that fixed location directly from Client Settings â†’ Maintenance.
 
@@ -73,7 +73,7 @@ For troubleshooting, bounded application logs collect command timing and errors 
 
 1. Download the build for Windows x64, Linux x64, or macOS Universal from this repository's Releases page.
 2. Launch Lore Client and open an existing Lore repository, initialize a regular folder, or connect to a Lore server and clone a repository.
-3. Start with Revision History to understand the project, Local Changes to prepare the next revision, and Branch Overview to manage lines of work.
+3. Use History to understand the project, Changes to prepare the next revision, and Branch Overview to manage lines of work.
 
 Lore is included with the desktop application, so a separate Lore CLI installation is not required. Server browsing, Clone, Publish, Push, and other online features require access to a Lore service.
 

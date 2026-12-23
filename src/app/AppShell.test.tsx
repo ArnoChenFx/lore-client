@@ -34,6 +34,7 @@ describe('AppShell toast diagnostics', () => {
       <AppShell
         repository={repository}
         repositoryOpen
+        sidebarWidth={0}
         repositoryIcon="gamepad"
         theme="dark"
         operationCount={0}
@@ -67,6 +68,7 @@ describe('AppShell toast diagnostics', () => {
         onCloseRepository={() => undefined}
         onCloseOtherRepositories={() => undefined}
         onCloseAllRepositories={() => undefined}
+        onReorderRepositories={() => undefined}
         onRenameRepositoryTab={() => undefined}
         onRestoreRepositoryTabName={() => undefined}
         onRepositoryTabColorChange={() => undefined}

@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 
 import { DEFAULT_REPOSITORY_ICON_ID, REPOSITORY_ICON_IDS, REPOSITORY_TAB_COLOR_MATRIX } from '../../../shared/lib'
 import type { RepositoryAccentColor } from '../../../shared/lib'
-import { REPOSITORY_ICON_ACCESSIBLE_NAMES, RepositoryIconGlyph, type ContextMenuPoint } from '../../../shared/ui'
+import { RepositoryIconGlyph, type ContextMenuPoint } from '../../../shared/ui'
 import type { RepositoryIconId } from '../../../types'
 import type { RepositoryTab } from './repositoryTabsModel'
 
@@ -73,9 +73,9 @@ function menuItems(menu: HTMLElement | null): HTMLButtonElement[] {
 }
 
 /**
- * 项目 Tab 专用桌面上下文菜单。
+ * 仓库列表专用桌面上下文菜单。
  *
- * 菜单使用 Portal 脱离标签栏裁剪，测量后避让视口边缘；关闭时恢复右击锚点焦点。
+ * 菜单使用 Portal 脱离下拉列表裁剪，测量后避让视口边缘；关闭时恢复右击锚点焦点。
  * 颜色只通过受控调色板写入 CSS 变量，绝不接受偏好文件中的任意样式值。
  */
 export function RepositoryTabContextMenu({
@@ -250,7 +250,7 @@ export function RepositoryTabContextMenu({
             <div className="repository-tab-menu__icon-grid">
               {REPOSITORY_ICON_IDS.map((option) => {
                 const selected = tab.displayIcon === option
-                const iconLabel = REPOSITORY_ICON_ACCESSIBLE_NAMES[option]
+                const iconLabel = t(`workspaceIcons.${option}` as const)
                 return (
                   <button
                     key={option}

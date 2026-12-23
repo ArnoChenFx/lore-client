@@ -16,22 +16,41 @@ function compareWorkspaceEntries(left: WorkspaceDirectoryEntry, right: Workspace
   return left.name < right.name ? -1 : left.name > right.name ? 1 : 0
 }
 
-/**
- * 合并单层磁盘目录项与当前目录的已删除变更。
- *
- * 本地删除的文件已经不在磁盘上，但对 Perforce 风格的工作区视图来说仍需要可见，
- * 以便用户识别待提交或可恢复的删除项。
- */
+/** 将变更按直接父目录建立索引，避免展开或筛选每个目录时反复扫描全仓变更。 */
+export function indexWorkspaceChanges(changes: readonly ChangeFile[]) {
+  const changesByPath = new Map<string, ChangeFile>()
+  const removedChildren = new Map<string, Map<string, WorkspaceFileNode>>()
+  for (const change of changes) {
+    const fullPath = changeFilePath(change)
+    changesByPath.set(fullPath, change)
+    if (change.status !== 'deleted') continue
+    // 删除整棵目录后，磁盘枚举不再返回它。按每级路径段补齐可展开的只读祖先，
+    // 只有最终叶子绑定真实变更，避免把一个文件的写动作套到整棵树。
+    let parent = ''
+    for (const name of fullPath.split('/')) {
+      if (!name) break
+      const path = parent ? parent + '/' + name : name
+      const directory = path !== fullPath
+      const siblings = removedChildren.get(parent) ?? new Map<string, WorkspaceFileNode>()
+      if (!siblings.has(path))
+        siblings.set(path, {
+          entry: { path, name, kind: directory ? 'directory' : 'file', size: 0 },
+          change: directory ? undefined : change,
+          deletedOnly: true
+        })
+      removedChildren.set(parent, siblings)
+      parent = path
+    }
+  }
+  return { changesByPath, removedChildren }
+}
+
 export function mergeDirectoryEntriesWithChanges(
   directoryPath: string,
   diskEntries: readonly WorkspaceDirectoryEntry[],
-  changes: readonly ChangeFile[]
+  index: ReturnType<typeof indexWorkspaceChanges>
 ): WorkspaceFileNode[] {
-  const changesByPath = new Map<string, ChangeFile>()
-  for (const change of changes) {
-    changesByPath.set(changeFilePath(change), change)
-  }
-
+  const { changesByPath, removedChildren } = index
   const seenPaths = new Set<string>()
   const nodes: WorkspaceFileNode[] = diskEntries.map((entry) => {
     seenPaths.add(entry.path)
@@ -42,28 +61,9 @@ export function mergeDirectoryEntriesWithChanges(
     }
   })
 
-  const normalizedParent = directoryPath
-    .trim()
-    .replaceAll('\\', '/')
-    .replace(/^\/+|\/+$/g, '')
-  for (const change of changes) {
-    if (change.status !== 'deleted') continue
-    const fullPath = changeFilePath(change)
-    const parent = change.path === '.' ? '' : change.path.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
-    if (parent !== normalizedParent || seenPaths.has(fullPath)) continue
-    seenPaths.add(fullPath)
-    nodes.push({
-      entry: {
-        path: fullPath,
-        name: change.name,
-        kind: 'file',
-        size: 0
-      },
-      change,
-      deletedOnly: true
-    })
+  for (const child of removedChildren.get(directoryPath)?.values() ?? []) {
+    if (!seenPaths.has(child.entry.path)) nodes.push(child)
   }
-
   nodes.sort((left, right) => compareWorkspaceEntries(left.entry, right.entry))
   return nodes
 }
@@ -85,10 +85,7 @@ export function buildDemoDirectoryEntries(
   directoryPath: string,
   files: readonly RepositoryFileReference[]
 ): WorkspaceDirectoryEntry[] {
-  const normalizedParent = directoryPath
-    .trim()
-    .replaceAll('\\', '/')
-    .replace(/^\/+|\/+$/g, '')
+  const normalizedParent = directoryPath.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
   const prefix = normalizedParent ? `${normalizedParent}/` : ''
   const entries = new Map<string, WorkspaceDirectoryEntry>()
 

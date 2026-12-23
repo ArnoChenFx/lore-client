@@ -43,7 +43,7 @@ function describeTree<T>(nodes: SidebarPathTreeNode<T>[]): unknown[] {
   )
 }
 
-describe('sidebar Lore tools and archived branches', () => {
+describe('pinned branch and tag navigation', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('en-US')
   })
@@ -180,25 +180,18 @@ describe('sidebar Lore tools and archived branches', () => {
             updatedAt: 1
           }
         ]}
-        demoMode={false}
-        activeView="history"
+        visible
         selectedBranchId={selectedBranch.id}
         selectedTagId="tag:release"
-        changeCount={0}
-        repositoryIcon="gamepad"
-        onViewChange={() => undefined}
+        onOverview={() => undefined}
+        onCreateBranch={() => undefined}
+        onCreateTag={() => undefined}
         onBranchSelect={() => undefined}
         onBranchCheckout={() => undefined}
         onBranchContextMenu={() => undefined}
         onTagSelect={() => undefined}
         onTagLocateRevision={() => undefined}
         onTagContextMenu={() => undefined}
-        onOpenOperations={() => undefined}
-        onOpenServer={() => undefined}
-        onOpenConfiguration={() => undefined}
-        onOpenAccounts={() => undefined}
-        onOpenRepositoryTools={() => undefined}
-        onRepositoryIconChange={() => undefined}
       />
     )
 
@@ -209,9 +202,10 @@ describe('sidebar Lore tools and archived branches', () => {
       /class="tree-row tree-row--local tree-row--path-node tree-row--branch-node is-selected"[^>]*aria-pressed="true"/
     )
     expect(html).toMatch(
-      /class="tree-row tree-row--tag tree-row--path-node is-selected"[^>]*aria-label="release\/v1"[^>]*aria-pressed="true"/
+      /class="tree-row tree-row--tag tree-row--path-node toolbar-tag-row is-selected"[^>]*aria-label="release\/v1"[^>]*aria-pressed="true"/
     )
-    expect(html).toContain('<span>v1</span>')
-    expect(html).toContain('aria-label="Change workspace icon"')
+    expect(html).toContain('>v1</span>')
+    expect(html).toContain('aria-label="Hide branches and tags sidebar"')
+    expect(html).not.toContain('sidebar__primary')
   })
 })

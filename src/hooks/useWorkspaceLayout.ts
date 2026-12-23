@@ -4,7 +4,7 @@ import type { WorkspaceLayout } from '../types'
 import { useClientPreferences } from './useClientPreferences'
 
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
-  sidebarWidth: 244,
+  sidebarWidth: 224,
   inspectorWidth: 620
 }
 const SIDEBAR_MIN = 190
@@ -19,6 +19,36 @@ const WORKSPACE_FRAME = 2
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum))
+}
+
+/** 侧栏和中栏各保留独立的偏好宽度。只在显示时扣除侧栏，收起时能恢复原来拖动的位置。 */
+export function resolveWorkspaceColumns(
+  layout: WorkspaceLayout,
+  containerWidth: number,
+  alignedWidth: number,
+  pinned: boolean
+) {
+  const sidebarWidth = pinned
+    ? clamp(
+        layout.sidebarWidth,
+        SIDEBAR_MIN,
+        Math.min(SIDEBAR_MAX, containerWidth - CONTENT_MIN - INSPECTOR_MIN - 2 * RESIZER_TOTAL)
+      )
+    : 0
+  const available = containerWidth - (pinned ? sidebarWidth + RESIZER_TOTAL : 0)
+  // 固定后顶部不再展示分支选择器，不能用缩短后的工具栏宽度挤压中栏。
+  // 小窗口优先给右栏留出文件树和 Diff 的空间，宽窗口仍让历史标题有完整的默认列宽。
+  const preferred = pinned
+    ? Math.min(
+        DEFAULT_PRIMARY_WIDTH,
+        Math.max(
+          DEFAULT_PRIMARY_WIDTH - sidebarWidth - RESIZER_TOTAL,
+          available - DEFAULT_WORKSPACE_LAYOUT.inspectorWidth - RESIZER_TOTAL
+        )
+      )
+    : alignedWidth
+  const primaryWidth = clampPrimaryWidth(layout.primaryWidth ?? preferred, available)
+  return { sidebarWidth, primaryWidth }
 }
 
 function clampPrimaryWidth(width: number, containerWidth: number): number {
@@ -106,7 +136,7 @@ export function workspaceLayoutReducer(
         sidebarWidth: clamp(
           action.width,
           SIDEBAR_MIN,
-          Math.min(SIDEBAR_MAX, action.containerWidth - current.inspectorWidth - CONTENT_MIN - RESIZER_TOTAL)
+          Math.min(SIDEBAR_MAX, action.containerWidth - INSPECTOR_MIN - CONTENT_MIN - 2 * RESIZER_TOTAL)
         )
       }
       break
@@ -225,9 +255,24 @@ export function useWorkspaceLayout() {
     dispatch({ type: 'inspector', width: nextWidth, containerWidth: nextContainerWidth, commit })
   }, [])
 
-  const resizePrimary = useCallback((nextWidth: number, nextContainerWidth: number, commit = true) => {
-    dispatch({ type: 'primary', width: nextWidth, containerWidth: nextContainerWidth, commit })
-  }, [])
+  const { sidebarWidth, primaryWidth } = resolveWorkspaceColumns(
+    layout,
+    containerWidth,
+    alignedPrimaryWidth,
+    preferences.branchSidebarVisible
+  )
+  const resizePrimary = useCallback(
+    (nextWidth: number, nextContainerWidth: number, commit = true) => {
+      // 拖动的起点是中栏本身的可见宽度，约束时只计算一次侧栏和它的分割线。
+      dispatch({
+        type: 'primary',
+        width: nextWidth,
+        containerWidth: nextContainerWidth - (sidebarWidth ? sidebarWidth + RESIZER_TOTAL : 0),
+        commit
+      })
+    },
+    [sidebarWidth]
+  )
 
   const resetLayout = useCallback(() => {
     const nextContainerWidth =
@@ -237,9 +282,8 @@ export function useWorkspaceLayout() {
     dispatch({ type: 'reset', containerWidth: nextContainerWidth })
   }, [])
 
-  const primaryWidth = layout.primaryWidth ?? clampPrimaryWidth(alignedPrimaryWidth, containerWidth)
-
   return {
+    sidebarWidth,
     layout,
     primaryWidth,
     resizeSidebar,

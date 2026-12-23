@@ -349,44 +349,25 @@ export function useAppVersionActions({
 
   const locateTagRevision = useCallback(
     (tag: LoreTag) => {
-      const revision = snapshotRevisions?.find((item) => item.id === tag.revision)
-      if (!revision) {
-        notify(
-          t('revisionLoadedHistory_5d63'),
-          t('status.revisionMaybeNotInBranchHistory', { id: tag.revision.slice(0, 8) }),
-          'warning'
-        )
-        return
-      }
       setSelectedTagId(tag.id)
-      setSelectedRevisionId(revision.id)
-      setActiveView('history')
+      revealRevision(tag.revision)
     },
-    [snapshotRevisions, notify, setActiveView, setSelectedRevisionId, setSelectedTagId]
+    [setSelectedTagId, revealRevision]
   )
 
-  /** 已归档分支只允许定位精确 Latest，不能触发检出或隐式恢复。 */
-  const locateArchivedBranchRevision = useCallback(
+  /** 所有定位入口只使用分支自身的精确目标；定位不改变实例附着点。 */
+  const locateSidebarBranchRevision = useCallback(
     (branch: Branch) => {
-      if (!branch.latest) {
-        notify(t('archivedBranchAvailableRevision_62c0'), branch.name, 'warning')
-        return
-      }
-      const revision = snapshotRevisions?.find((item) => item.id === branch.latest)
-      if (!revision) {
-        notify(
-          t('revisionLoadedHistory_5d63'),
-          t('status.revisionMaybeNotInHistory', { id: branch.latest.slice(0, 8) }),
-          'warning'
-        )
-        return
-      }
       setSelectedBranchId(branch.id)
-      setSelectedRevisionId(revision.id)
-      setActiveView('history')
+      if (!branch.latest) {
+        notify(t('historyTargetUnavailable'), t('status.branchTipUnavailable', { name: branch.name }), 'warning')
+        return
+      }
+      revealRevision(branch.latest)
     },
-    [snapshotRevisions, notify, setActiveView, setSelectedBranchId, setSelectedRevisionId]
+    [notify, revealRevision, setSelectedBranchId]
   )
+  const locateArchivedBranchRevision = locateSidebarBranchRevision
 
   const openTagContextMenu = useCallback(
     (tag: LoreTag, point: ContextMenuPoint) => {
@@ -429,23 +410,6 @@ export function useAppVersionActions({
       setSelectedBranchId(branch.id)
     },
     [setSelectedBranchId]
-  )
-
-  const locateSidebarBranchRevision = useCallback(
-    (branch: Branch) => {
-      // 侧栏单击先保留 Branch 浏览上下文，但绝不把它升级为 Checkout。
-      setSelectedBranchId(branch.id)
-      const revisionId = resolveSidebarBranchRevisionId(branch, snapshotRevisions ?? [])
-      if (!revisionId) {
-        /*
-         * 历史可能受 Lore 查询上限约束。目标不在当前真实快照时保持现有 Revision，
-         * 不能把第一行或工作区 HEAD 冒充成该 Branch 的 latest。
-         */
-        return
-      }
-      revealRevision(revisionId)
-    },
-    [snapshotRevisions, revealRevision, setSelectedBranchId]
   )
 
   const openRevisionContextMenu = useCallback(

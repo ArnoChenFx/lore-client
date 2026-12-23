@@ -8,7 +8,7 @@ interface UseAppWorkspaceNavigationOptions {
   preferredInspectorTab: InspectorTab
   preferencesReady: boolean
   onInspectorTabPreferenceChange: (tab: InspectorTab) => void
-  onRevisionSelect: (revisionId: string) => void
+  repositoryKey: string
   onBranchSelect: (branchId: string) => void
 }
 
@@ -51,13 +51,21 @@ export function useAppWorkspaceNavigation({
   preferredInspectorTab,
   preferencesReady,
   onInspectorTabPreferenceChange,
-  onRevisionSelect,
+  repositoryKey,
   onBranchSelect
 }: UseAppWorkspaceNavigationOptions) {
   const [activeView, setActiveView] = useState<NavigationView>('history')
   const [inspectorTab, setInspectorTabState] = useState<InspectorTab>(preferredInspectorTab)
   const [revisionRevealRequest, setRevisionRevealRequest] = useState<RevisionRevealRequest | null>(null)
 
+  // 定位请求属于当前会话，切换项目或离开历史时撤销尚未消费的目标。
+  useAdjustFromProps(activeView, () => {
+    if (activeView !== 'history') setRevisionRevealRequest(null)
+  })
+  useAdjustFromProps(repositoryKey, () => setRevisionRevealRequest(null))
+  const consumeRevealRequest = useCallback((request: RevisionRevealRequest) => {
+    setRevisionRevealRequest((current) => (current === request ? null : current))
+  }, [])
   const setInspectorTab = useCallback(
     (tab: InspectorTab) => {
       setInspectorTabState(tab)
@@ -71,18 +79,15 @@ export function useAppWorkspaceNavigation({
     setInspectorTabState(preferredInspectorTab)
   })
 
-  const revealRevision = useCallback(
-    (revisionId: string) => {
-      /*
-       * 视图、选中态与滚动事件必须来自同一入口。请求带递增序号，因此历史面板已
-       * 选中该 Revision 时，用户再次点击来源对象仍能重新定位，而不会被状态去重。
-       */
-      setActiveView('history')
-      onRevisionSelect(revisionId)
-      setRevisionRevealRequest((previous) => nextRevisionRevealRequest(previous, revisionId))
-    },
-    [onRevisionSelect]
-  )
+  const revealRevision = useCallback((revisionId: string) => {
+    /*
+     * 视图、选中态与滚动事件必须来自同一入口。请求带递增序号，因此历史面板已
+     * 选中该 Revision 时，用户再次点击来源对象仍能重新定位，而不会被状态去重。
+     */
+    setActiveView('history')
+    // 选中态由历史面板在实际可见的行上提交，不能提前让 Inspector 跳到不在列表里的项。
+    setRevisionRevealRequest((previous) => nextRevisionRevealRequest(previous, revisionId))
+  }, [])
 
   const handleSearchResult = useCallback(
     (result: SearchResult) => {
@@ -101,6 +106,7 @@ export function useAppWorkspaceNavigation({
     inspectorTab,
     setInspectorTab,
     revisionRevealRequest,
+    consumeRevealRequest,
     revealRevision,
     handleSearchResult
   }

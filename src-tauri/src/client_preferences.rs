@@ -52,7 +52,7 @@ impl Default for DiffPreference {
 impl Default for WorkspaceLayoutPreference {
     fn default() -> Self {
         Self {
-            sidebar_width: 244.0,
+            sidebar_width: 224.0,
             inspector_width: 520.0,
             primary_width: None,
         }
@@ -201,6 +201,8 @@ pub struct ClientPreferences {
     pub automatically_check_for_updates: bool,
     /// 仓库没有配置身份时用于单次提交的客户端默认值；空字符串表示未配置。
     pub default_identity: String,
+    /// 老版本未保存固定侧栏状态，使用结构体默认值保持紧凑导航。
+    pub branch_sidebar_visible: bool,
     pub workspace_layout: WorkspaceLayoutPreference,
     pub inspector_tab: String,
     pub local_changes_view: String,
@@ -243,6 +245,7 @@ impl Default for ClientPreferences {
             language: "zh-CN".to_owned(),
             automatically_check_for_updates: true,
             default_identity: String::new(),
+            branch_sidebar_visible: false,
             workspace_layout: WorkspaceLayoutPreference::default(),
             inspector_tab: "changes".to_owned(),
             local_changes_view: "tree".to_owned(),
@@ -661,6 +664,21 @@ mod tests {
         } else {
             path.strip_prefix("\\\\?\\").unwrap_or(&path).to_owned()
         }
+    }
+
+    #[test]
+    fn pinned_sidebar_preferences_round_trip_and_default_to_hidden() {
+        let mut preferences: ClientPreferences = serde_json::from_str("{}").unwrap();
+        assert!(!preferences.branch_sidebar_visible);
+        preferences.branch_sidebar_visible = true;
+        preferences.workspace_layout.sidebar_width = 273.0;
+        preferences.workspace_layout.primary_width = Some(501.0);
+        let stored = serde_json::to_string(&preferences).unwrap();
+        let loaded: ClientPreferences = serde_json::from_str(&stored).unwrap();
+        assert!(loaded.branch_sidebar_visible);
+        assert_eq!(loaded.workspace_layout.sidebar_width, 273.0);
+        assert_eq!(loaded.workspace_layout.primary_width, Some(501.0));
+        validate_preferences(&loaded).unwrap();
     }
 
     #[test]

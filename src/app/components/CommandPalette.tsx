@@ -41,10 +41,12 @@ export function CommandPalette({ onClose, onRun }: CommandPaletteProps) {
       { id: 'push', label: t('pushCurrentBranch'), group: t('repository'), icon: ArrowUpFromLine },
       { id: 'open-workspace', label: t('openProjectDirectory'), group: t('repository'), icon: FolderOpen },
       { id: 'revision', label: t('createNewRevision'), group: t('workspace'), icon: Plus },
+      { id: 'branches', label: t('branchOverview'), group: t('navigation'), icon: GitBranch },
+      { id: 'tags', label: t('tagList'), group: t('navigation'), icon: Tags },
       { id: 'files', label: t('browseLocalFiles'), group: t('navigation'), icon: FolderTree },
       { id: 'new-branch', label: t('newBranch_2'), group: t('branch'), icon: GitBranch },
       { id: 'new-tag', label: t('newTag_2'), group: t('branch'), icon: Tags },
-      { id: 'configuration', label: t('openRepositoryConfigurationCommand'), group: 'Lore', icon: Settings2 },
+      { id: 'configuration', label: t('openRepositoryConfiguration'), group: 'Lore', icon: Settings2 },
       {
         id: 'view',
         label: t('editSelectiveSyncRules'),

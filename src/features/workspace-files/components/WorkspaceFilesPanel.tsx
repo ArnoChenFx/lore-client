@@ -22,8 +22,8 @@ import {
   Search
 } from 'lucide-react'
 import {
-  useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -34,9 +34,9 @@ import {
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
-import { loadWorkspaceDirectoryEntries } from '../../../services/lore'
+import { LoreCommandClientError, loadWorkspaceDirectoryEntries } from '../../../services/lore'
 import { fileLockOwnerLabel, formatPreviewBytes, readErrorMessage } from '../../../shared/lib'
-import { IconButton, type ContextMenuPoint } from '../../../shared/ui'
+import { IconButton, TextInput, focusMenuItem, type ContextMenuPoint } from '../../../shared/ui'
 import type {
   ApplicationMode,
   ChangeFile,
@@ -45,10 +45,12 @@ import type {
   ToastMessage,
   WorkspaceDirectoryEntry
 } from '../../../types'
+import type { WorkspaceLockState } from '../useWorkspaceFileLock'
 import {
   buildDemoDirectoryEntries,
   collectDirectoriesWithChanges,
   mergeDirectoryEntriesWithChanges,
+  indexWorkspaceChanges,
   type WorkspaceFileNode
 } from '../workspaceFilesModel'
 
@@ -56,6 +58,13 @@ interface WorkspaceFilesPanelProps {
   applicationMode: ApplicationMode
   repositoryPath: string
   changes: ChangeFile[]
+  snapshotVersion: string
+  refreshing: boolean
+  onRefresh: () => Promise<void>
+  busy: boolean
+  conflictActive: boolean
+  selectedLock?: LoreFileLock
+  selectedLockState: WorkspaceLockState
   fileLocks?: LoreFileLock[]
   lockAvailable: boolean
   demoFiles?: RepositoryFileReference[]
@@ -81,7 +90,7 @@ const statusBadges = {
 
 type FileContextMenuRequest = {
   node: WorkspaceFileNode
-  lock?: LoreFileLock
+  version: string
 } & ContextMenuPoint
 
 function workspaceEntryIcon(entry: WorkspaceDirectoryEntry) {
@@ -109,6 +118,10 @@ const EMPTY_DEMO_FILES: RepositoryFileReference[] = []
 function WorkspaceFileContextMenu({
   request,
   lockAvailable,
+  lock,
+  lockState,
+  busy,
+  conflictActive,
   onClose,
   onOpenFile,
   onRevealFile,
@@ -121,6 +134,10 @@ function WorkspaceFileContextMenu({
   onNotify
 }: {
   request: FileContextMenuRequest
+  lock?: LoreFileLock
+  lockState: WorkspaceLockState
+  busy: boolean
+  conflictActive: boolean
   lockAvailable: boolean
   onClose: () => void
   onOpenFile: (path: string) => void
@@ -136,7 +153,20 @@ function WorkspaceFileContextMenu({
   const { t } = useTranslation()
   const menuRef = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState({ left: request.x, top: request.y, ready: false })
-  const { node, lock } = request
+  const { node } = request
+  const blockedReason = conflictActive
+    ? t('workspaceMutationInConflict')
+    : busy
+      ? t('waitCurrentLoreCommandFinish_8cd5')
+      : undefined
+  const writeProps = { disabled: Boolean(blockedReason), title: blockedReason }
+  const lockReason = busy
+    ? t('waitCurrentLoreCommandFinish_8cd5')
+    : lockState === 'loading'
+      ? t('collaborativeLockStatusLoading')
+      : lockState !== 'ready'
+        ? t('collaborativeLockStatusUnavailable')
+        : undefined
   const isFile = node.entry.kind === 'file'
 
   useLayoutEffect(() => {
@@ -148,22 +178,52 @@ function WorkspaceFileContextMenu({
       top: Math.max(VIEWPORT_GAP, Math.min(request.y, window.innerHeight - bounds.height - VIEWPORT_GAP)),
       ready: true
     })
-  }, [request.x, request.y])
+  }, [request.x, request.y, lock, lockState, t])
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => focusMenuItem(menuRef.current, 'first'))
+    return () => {
+      cancelAnimationFrame(frame)
+      if (request.anchor.isConnected) request.anchor.focus({ preventScroll: true })
+    }
+  }, [request.anchor])
 
   useEffect(() => {
     const handlePointer = (event: PointerEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) onClose()
     }
     const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        event.preventDefault()
+        onClose()
+        return
+      }
+      const direction =
+        event.key === 'Home'
+          ? 'first'
+          : event.key === 'End'
+            ? 'last'
+            : event.key === 'ArrowDown'
+              ? 1
+              : event.key === 'ArrowUp'
+                ? -1
+                : null
+      if (direction) {
+        event.preventDefault()
+        focusMenuItem(menuRef.current, direction)
+      }
     }
     document.addEventListener('pointerdown', handlePointer, true)
     document.addEventListener('keydown', handleKey)
     window.addEventListener('resize', onClose)
+    const handleScroll = (event: Event) => {
+      if (!menuRef.current?.contains(event.target as Node)) onClose()
+    }
+    window.addEventListener('scroll', handleScroll, true)
     return () => {
       document.removeEventListener('pointerdown', handlePointer, true)
       document.removeEventListener('keydown', handleKey)
       window.removeEventListener('resize', onClose)
+      window.removeEventListener('scroll', handleScroll, true)
     }
   }, [onClose])
 
@@ -198,9 +258,14 @@ function WorkspaceFileContextMenu({
         type="button"
         role="menuitem"
         onClick={() =>
-          run(() => {
-            void navigator.clipboard?.writeText(node.entry.path)
-            onNotify(t('userCodeCopied'), node.entry.path)
+          run(async () => {
+            try {
+              if (!navigator.clipboard?.writeText) throw new Error(t('currentRuntimeWriteClipboard_0377'))
+              await navigator.clipboard.writeText(node.entry.path)
+              onNotify(t('status.labelCopied', { label: t('relativePath') }), node.entry.path, 'success')
+            } catch (error) {
+              onNotify(t('status.labelCopyFailed', { label: t('relativePath') }), readErrorMessage(error), 'warning')
+            }
           })
         }
       >
@@ -219,6 +284,7 @@ function WorkspaceFileContextMenu({
           <button
             type="button"
             role="menuitem"
+            {...writeProps}
             onClick={() => run(() => onStageFile(node.change!, !node.change!.staged))}
           >
             {node.change.staged ? <Minus size={14} /> : <Plus size={14} />}
@@ -227,7 +293,7 @@ function WorkspaceFileContextMenu({
         </>
       )}
       {node.change && onDiscardFile && (
-        <button type="button" role="menuitem" onClick={() => run(() => onDiscardFile(node.change!))}>
+        <button type="button" role="menuitem" {...writeProps} onClick={() => run(() => onDiscardFile(node.change!))}>
           <RotateCcw size={14} />
           <span>{t('discardLocalChanges')}</span>
         </button>
@@ -236,13 +302,25 @@ function WorkspaceFileContextMenu({
         <>
           <hr />
           {lock && onReleaseLock ? (
-            <button type="button" role="menuitem" onClick={() => run(() => onReleaseLock(node.entry.path))}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={Boolean(lockReason)}
+              title={lockReason}
+              onClick={() => run(() => onReleaseLock(node.entry.path))}
+            >
               <LockKeyholeOpen size={14} />
               <span>{t('releaseCollaborativeLock')}</span>
             </button>
           ) : (
             onAcquireLock && (
-              <button type="button" role="menuitem" onClick={() => run(() => onAcquireLock(node.entry.path))}>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={Boolean(lockReason)}
+                title={lockReason}
+                onClick={() => run(() => onAcquireLock(node.entry.path))}
+              >
                 <LockKeyhole size={14} />
                 <span>{t('acquireCollaborativeLock')}</span>
               </button>
@@ -250,15 +328,25 @@ function WorkspaceFileContextMenu({
           )}
         </>
       )}
-      {onIgnorePath && (
+      {onIgnorePath && !node.deletedOnly && (
         <>
           <hr />
-          <button type="button" role="menuitem" onClick={() => run(() => onIgnorePath(node.entry.path, false))}>
+          <button
+            type="button"
+            role="menuitem"
+            {...writeProps}
+            onClick={() => run(() => onIgnorePath(node.entry.path, false))}
+          >
             <EyeOff size={14} />
             <span>{t('ignoreFilePath')}</span>
           </button>
-          {isFile && node.entry.name.includes('.') && (
-            <button type="button" role="menuitem" onClick={() => run(() => onIgnorePath(node.entry.path, true))}>
+          {isFile && node.entry.name.lastIndexOf('.') > 0 && !node.entry.name.endsWith('.') && (
+            <button
+              type="button"
+              role="menuitem"
+              {...writeProps}
+              onClick={() => run(() => onIgnorePath(node.entry.path, true))}
+            >
               <EyeOff size={14} />
               <span>{t('ignoreFileExtension')}</span>
             </button>
@@ -277,6 +365,13 @@ export function WorkspaceFilesPanel({
   applicationMode,
   repositoryPath,
   changes,
+  snapshotVersion,
+  onRefresh,
+  refreshing,
+  busy,
+  conflictActive,
+  selectedLock,
+  selectedLockState,
   fileLocks = EMPTY_FILE_LOCKS,
   lockAvailable,
   demoFiles = EMPTY_DEMO_FILES,
@@ -296,98 +391,131 @@ export function WorkspaceFilesPanel({
   const [filter, setFilter] = useState('')
   const [entriesByDir, setEntriesByDir] = useState<Record<string, WorkspaceDirectoryEntry[]>>({})
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set())
-  const [errorsByDir, setErrorsByDir] = useState<Record<string, string>>({})
+  const [errorsByDir, setErrorsByDir] = useState<Record<string, unknown>>({})
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
   const [contextMenu, setContextMenu] = useState<FileContextMenuRequest | null>(null)
   const requestEpochRef = useRef(0)
 
-  const locksByPath = useMemo(() => new Map(fileLocks.map((lock) => [lock.path, lock] as const)), [fileLocks])
+  const locksByPath = useMemo(() => {
+    const map = new Map(fileLocks.map((lock) => [lock.path, lock] as const))
+    if (selectedFilePath) {
+      if (selectedLock) map.set(selectedFilePath, selectedLock)
+      else map.delete(selectedFilePath)
+    }
+    return map
+  }, [fileLocks, selectedFilePath, selectedLock])
+  const changeIndex = useMemo(() => indexWorkspaceChanges(changes), [changes])
   const directoriesWithChanges = useMemo(() => collectDirectoriesWithChanges(changes), [changes])
 
-  const loadDirectory = useCallback(
-    async (directoryPath: string, epoch: number) => {
-      if (!repositoryPath) return
-      if (applicationMode === 'browser-demo') {
-        const demoEntries = buildDemoDirectoryEntries(directoryPath, demoFiles)
-        if (epoch !== requestEpochRef.current) return
-        setEntriesByDir((current) => ({ ...current, [directoryPath]: demoEntries }))
-        setErrorsByDir((current) => {
-          if (!(directoryPath in current)) return current
-          const next = { ...current }
-          delete next[directoryPath]
-          return next
-        })
-        return
-      }
-
-      setLoadingDirs((current) => {
-        const next = new Set(current)
-        next.add(directoryPath)
+  // 目录请求按当前仓库的快照代次去重；刷新与快速切换时旧请求丢弃，不能污染新选区。
+  const pending = useRef(new Set<string>())
+  const reconcileSelection = useEffectEvent((directory: string, entries: WorkspaceDirectoryEntry[]) => {
+    if (!selectedFilePath) return
+    const slash = selectedFilePath.lastIndexOf('/')
+    if ((slash < 0 ? '' : selectedFilePath.slice(0, slash)) !== directory) return
+    const node = mergeDirectoryEntriesWithChanges(directory, entries, changeIndex).find(
+      (item) => item.entry.path === selectedFilePath && item.entry.kind === 'file'
+    )
+    // 即使大小和时间相同也重新交给预览面板，确保用户手动刷新后读到新内容。
+    onSelectFile(node?.entry ?? null)
+  })
+  const loadDirectory = async (directoryPath: string, epoch: number) => {
+    const request = JSON.stringify([epoch, directoryPath])
+    if (!repositoryPath || epoch !== requestEpochRef.current || pending.current.has(request)) return
+    pending.current.add(request)
+    setLoadingDirs((current) => new Set(current).add(directoryPath))
+    try {
+      const entries =
+        applicationMode === 'browser-demo'
+          ? buildDemoDirectoryEntries(directoryPath, demoFiles)
+          : await loadWorkspaceDirectoryEntries(repositoryPath, directoryPath)
+      if (epoch !== requestEpochRef.current) return
+      setEntriesByDir((current) => ({ ...current, [directoryPath]: entries }))
+      setErrorsByDir((current) => {
+        if (!Object.hasOwn(current, directoryPath)) return current
+        const next = { ...current }
+        delete next[directoryPath]
         return next
       })
-      try {
-        const entries = await loadWorkspaceDirectoryEntries(repositoryPath, directoryPath)
-        if (epoch !== requestEpochRef.current) return
-        setEntriesByDir((current) => ({ ...current, [directoryPath]: entries }))
-        setErrorsByDir((current) => {
-          if (!(directoryPath in current)) return current
-          const next = { ...current }
-          delete next[directoryPath]
+      return entries
+    } catch (error) {
+      if (epoch !== requestEpochRef.current) return
+      // 已删除的父目录可能在扫描与展开之间消失。虚拟目录仍可显示删除清单。
+      if (
+        error instanceof LoreCommandClientError &&
+        error.code === 'workspace_directory_missing' &&
+        changeIndex.removedChildren.has(directoryPath)
+      )
+        return []
+      setErrorsByDir((current) => ({ ...current, [directoryPath]: error }))
+      // 刷新失败不能继续展示上一次已读取的文件正文。
+      return []
+    } finally {
+      pending.current.delete(request)
+      if (epoch === requestEpochRef.current) {
+        setLoadingDirs((current) => {
+          const next = new Set(current)
+          next.delete(directoryPath)
           return next
         })
-      } catch (error) {
-        if (epoch !== requestEpochRef.current) return
-        setErrorsByDir((current) => ({ ...current, [directoryPath]: readErrorMessage(error) }))
-      } finally {
-        if (epoch === requestEpochRef.current) {
-          setLoadingDirs((current) => {
-            if (!current.has(directoryPath)) return current
-            const next = new Set(current)
-            next.delete(directoryPath)
-            return next
-          })
-        }
       }
-    },
-    [applicationMode, demoFiles, repositoryPath]
-  )
-
-  useEffect(() => {
-    requestEpochRef.current += 1
-    const epoch = requestEpochRef.current
-    // 状态重置放在内联 async 函数中，确保切换仓库时与首次异步读取保持一致时序。
-    void (async () => {
-      setEntriesByDir({})
-      setErrorsByDir({})
-      setLoadingDirs(new Set())
-      setExpandedDirs(new Set())
-      setContextMenu(null)
-      await loadDirectory('', epoch)
-    })()
-  }, [loadDirectory, repositoryPath])
-
-  const refreshTree = () => {
-    requestEpochRef.current += 1
-    const epoch = requestEpochRef.current
-    const directoriesToReload = ['', ...expandedDirs]
-    setEntriesByDir({})
-    setErrorsByDir({})
-    for (const dir of directoriesToReload) {
-      void loadDirectory(dir, epoch)
     }
   }
-
-  const toggleDirectory = (directoryPath: string) => {
-    const willExpand = !expandedDirs.has(directoryPath)
+  const reloadTree = useEffectEvent(async (epoch: number) => {
+    // 只刷新已展开的真实目录和当前文件的父目录。父级不存在时从删除清单恢复虚拟树。
+    const realDirs = new Set([''])
+    for (const dir of expandedDirs) {
+      const parent = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : ''
+      if (
+        Object.hasOwn(entriesByDir, parent) &&
+        entriesByDir[parent].some((e) => e.path === dir && e.kind === 'directory')
+      )
+        realDirs.add(dir)
+    }
+    if (selectedFilePath?.includes('/') && changeIndex.changesByPath.get(selectedFilePath)?.status !== 'deleted') {
+      realDirs.add(selectedFilePath.slice(0, selectedFilePath.lastIndexOf('/')))
+    }
+    setContextMenu(null)
+    setEntriesByDir({})
+    setErrorsByDir({})
+    setLoadingDirs(new Set())
+    // 同时最多两个读取任务，避免展开很多目录后刷新时占满原生工作线程。
+    const iterator = realDirs.values()
+    const worker = async () => {
+      for (const dir of iterator) {
+        if (epoch !== requestEpochRef.current) return
+        const entries = await loadDirectory(dir, epoch)
+        if (epoch === requestEpochRef.current && entries) reconcileSelection(dir, entries)
+      }
+    }
+    await Promise.all([worker(), worker()])
+  })
+  const [manualRefresh, setManualRefresh] = useState(0)
+  useEffect(() => {
+    const epoch = requestEpochRef.current + 1
+    requestEpochRef.current = epoch
+    queueMicrotask(() => {
+      if (requestEpochRef.current === epoch) void reloadTree(epoch)
+    })
+    return () => {
+      requestEpochRef.current = epoch + 1
+    }
+  }, [repositoryPath, snapshotVersion, manualRefresh])
+  const refreshTree = () => {
+    if (applicationMode === 'browser-demo') setManualRefresh((current) => current + 1)
+    else void onRefresh()
+  }
+  const toggleDirectory = (node: WorkspaceFileNode) => {
+    const path = node.entry.path
+    const expand = !expandedDirs.has(path)
     setExpandedDirs((current) => {
       const next = new Set(current)
-      if (willExpand) next.add(directoryPath)
-      else next.delete(directoryPath)
+      if (expand) next.add(path)
+      else next.delete(path)
       return next
     })
-    if (willExpand && !(directoryPath in entriesByDir) && !loadingDirs.has(directoryPath)) {
-      void loadDirectory(directoryPath, requestEpochRef.current)
-    }
+    if (expand && !node.deletedOnly && !Object.hasOwn(entriesByDir, path))
+      void loadDirectory(path, requestEpochRef.current)
   }
 
   const normalizedFilter = filter.trim().toLocaleLowerCase()
@@ -400,34 +528,51 @@ export function WorkspaceFilesPanel({
     ) {
       return true
     }
-    if (node.entry.kind === 'directory' && node.entry.path in entriesByDir) {
-      const children = mergeDirectoryEntriesWithChanges(node.entry.path, entriesByDir[node.entry.path], changes)
+    if (node.entry.kind === 'directory' && (Object.hasOwn(entriesByDir, node.entry.path) || node.deletedOnly)) {
+      const children = mergeDirectoryEntriesWithChanges(
+        node.entry.path,
+        Object.hasOwn(entriesByDir, node.entry.path) ? entriesByDir[node.entry.path] : [],
+        changeIndex
+      )
       return children.some((child) => matchesFilter(child))
     }
     return false
   }
 
-  const openNodeContextMenu = (node: WorkspaceFileNode, event: ReactMouseEvent<HTMLElement>) => {
+  const openNodeContextMenu = (
+    node: WorkspaceFileNode,
+    event: ReactMouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>
+  ) => {
+    if ('key' in event && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return
     event.preventDefault()
     event.stopPropagation()
+    if (node.entry.kind === 'file') onSelectFile(node.entry)
+    const anchor = event.currentTarget
+    const bounds = anchor.getBoundingClientRect()
+    const pointer = 'clientX' in event && (event.clientX || event.clientY)
     setContextMenu({
       node,
-      lock: node.entry.kind === 'file' ? locksByPath.get(node.entry.path) : undefined,
-      x: event.clientX,
-      y: event.clientY,
-      anchor: event.currentTarget
+      version: snapshotVersion,
+      x: pointer ? event.clientX : bounds.left + 20,
+      y: pointer ? event.clientY : bounds.bottom,
+      anchor
     })
   }
 
   const renderDirectoryChildren = (directoryPath: string, depth: number) => {
     const isLoading = loadingDirs.has(directoryPath)
-    const error = errorsByDir[directoryPath]
-    const rawEntries = entriesByDir[directoryPath]
+    // 对象原型上的 constructor 等名称同样是合法目录名。
+    const error = Object.hasOwn(errorsByDir, directoryPath) ? errorsByDir[directoryPath] : undefined
+    const rawEntries = Object.hasOwn(entriesByDir, directoryPath) ? entriesByDir[directoryPath] : undefined
 
     if (error) {
       return (
         <div className="workspace-files__notice is-error" style={{ '--tree-depth': depth } as CSSProperties}>
-          <span>{error}</span>
+          <span>
+            {error instanceof LoreCommandClientError
+              ? readErrorMessage(new LoreCommandClientError(error, error.command))
+              : readErrorMessage(error)}
+          </span>
         </div>
       )
     }
@@ -441,7 +586,7 @@ export function WorkspaceFilesPanel({
       )
     }
 
-    const mergedNodes = mergeDirectoryEntriesWithChanges(directoryPath, rawEntries ?? [], changes)
+    const mergedNodes = mergeDirectoryEntriesWithChanges(directoryPath, rawEntries ?? [], changeIndex)
     const visibleNodes = mergedNodes.filter(matchesFilter)
 
     if (visibleNodes.length === 0) {
@@ -449,13 +594,13 @@ export function WorkspaceFilesPanel({
         return (
           <div className="workspace-files__empty">
             <Folder size={22} />
-            <strong>{normalizedFilter ? t('noMatchingFiles') : t('emptyDirectory')}</strong>
+            <strong>{normalizedFilter ? t('noLoadedFilesMatch') : t('emptyDirectory')}</strong>
           </div>
         )
       }
       return (
         <div className="workspace-files__notice" style={{ '--tree-depth': depth } as CSSProperties}>
-          <span>{normalizedFilter ? t('noMatchingFiles') : t('emptyDirectory')}</span>
+          <span>{normalizedFilter ? t('noLoadedFilesMatch') : t('emptyDirectory')}</span>
         </div>
       )
     }
@@ -475,8 +620,9 @@ export function WorkspaceFilesPanel({
               style={depthStyle}
               aria-expanded={expanded}
               title={entry.path}
-              onClick={() => toggleDirectory(entry.path)}
+              onClick={() => toggleDirectory(node)}
               onContextMenu={(event) => openNodeContextMenu(node, event)}
+              onKeyDown={(event) => openNodeContextMenu(node, event)}
             >
               {dirLoading ? (
                 <LoaderCircle size={12} className="is-spinning" />
@@ -516,6 +662,7 @@ export function WorkspaceFilesPanel({
             if (!node.deletedOnly) onOpenFile(entry.path)
           }}
           onContextMenu={(event) => openNodeContextMenu(node, event)}
+          onKeyDown={(event) => openNodeContextMenu(node, event)}
         >
           <span className="workspace-files__spacer" aria-hidden="true" />
           {workspaceEntryIcon(entry)}
@@ -537,17 +684,18 @@ export function WorkspaceFilesPanel({
       <header className="workspace-files__header">
         <label className="workspace-files__filter composite-input">
           <Search size={13} aria-hidden="true" />
-          <input
+          <TextInput
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder={t('filterPathsOrFiles')}
-            aria-label={t('filterPathsOrFiles')}
+            placeholder={t('filterLoadedWorkspaceFiles')}
+            aria-label={t('filterLoadedWorkspaceFiles')}
           />
         </label>
         <div className="workspace-files__actions">
           <IconButton
             icon={<RefreshCw size={14} className={loadingDirs.has('') ? 'is-spinning' : ''} />}
             label={t('refresh')}
+            disabled={busy || refreshing || loadingDirs.has('')}
             onClick={refreshTree}
           />
           <IconButton
@@ -559,13 +707,17 @@ export function WorkspaceFilesPanel({
         </div>
       </header>
 
-      <div className="workspace-files__tree" role="tree" aria-label={t('localFiles')}>
+      <div className="workspace-files__tree" role="group" aria-label={t('localFiles')}>
         {renderDirectoryChildren('', 0)}
       </div>
 
-      {contextMenu && (
+      {contextMenu && contextMenu.version === snapshotVersion && (
         <WorkspaceFileContextMenu
           request={contextMenu}
+          busy={busy || refreshing}
+          conflictActive={conflictActive}
+          lock={selectedLock}
+          lockState={selectedFilePath === contextMenu.node.entry.path ? selectedLockState : 'loading'}
           lockAvailable={lockAvailable}
           onClose={() => setContextMenu(null)}
           onOpenFile={onOpenFile}

@@ -43,25 +43,21 @@ Clone creates one new, single-level directory below the selected parent and refu
 overwrite a non-empty directory. See [Clone Page Reference](07-clone-page-reference.md)
 for an exact Revision, View, Bare mode, Layer, Shared Store, or dependency closure.
 
-## The four workspace regions
+## Explore the workspace
 
-![Lore Client Revision History workspace in English](../../img/lore-client-revision-history-dark.png)
+![Lore Client History in the default compact layout](../../img/lore-client-revision-history-dark.png)
 
-_Revision History keeps navigation, the Revision graph, and the Inspector visible in one workspace._
-
-- **Top toolbar**: repository switching, Sync, Push, New Revision, Command, Search,
-  Server, and Settings.
-- **Left sidebar**: Local Changes, Revision History, Branch Overview, Tags, the Branch
-  tree, and repository tools.
-- **Center workspace**: the selected primary view.
-- **Right Inspector**: The Revision message, Changes, and the complete File Tree.
+- The toolbar shows the current repository and branch, Sync, Push, Command, Search, server access and Client Settings.
+- Choose **Browse** for local files, **History** for revisions or **Changes** to prepare a commit.
+- Choose **View → Show branches and tags sidebar** to pin both trees on the left. The sidebar starts hidden.
+- The right pane shows the file preview, revision details or local diff for the current view.
 
 The sidebar, center, Inspector, and the two Local Changes areas are resizable. Splitters
 support dragging, keyboard adjustment, and double-click reset. Sizes are remembered.
 
 ## Create your first local Revision
 
-1. Open **Local Changes** and scan or refresh.
+1. Open **Changes** and scan or refresh.
 2. Select files. Click for one item, Ctrl/Cmd-click to toggle, and Shift-click for a range.
 3. Double-click an unstaged item, press Enter, click its `+`, or use **Stage all**.
 4. Inspect the real Diff on the right.
@@ -77,9 +73,9 @@ structured failure when neither exists.
   guided conflict session.
 - **Push** uploads missing data and then conditionally advances the remote Branch Latest.
   If another user has advanced it, Sync and Merge first.
-- **New Revision** moves you into the creation workflow; it does not bypass staging.
+- In **Changes**, stage the files you want to include before creating a revision.
 
-Before the first online operation, open **Repository Tools → Configuration** and verify
+Before the first online operation, open **Repository → Settings → Configuration** and verify
 the repository identity and Lore server root. The server root, remote repository name,
 and Branch are separate values.
 

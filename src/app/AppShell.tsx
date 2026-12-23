@@ -22,6 +22,7 @@ import { Toolbar } from './components/Toolbar'
 interface AppShellProps {
   repository: Repository
   repositoryOpen: boolean
+  sidebarWidth: number
   repositoryIcon: RepositoryIconId
   theme: ResolvedTheme
   operationCount: number
@@ -45,6 +46,7 @@ interface AppShellProps {
   onCloseRepository: (repositoryId: string) => void
   onCloseOtherRepositories: (repositoryId: string) => void
   onCloseAllRepositories: () => void
+  onReorderRepositories: (source: string, target: string) => void
   onRenameRepositoryTab: (repositoryPath: string, name: string) => void
   onRestoreRepositoryTabName: (repositoryPath: string) => void
   onRepositoryTabColorChange: (repositoryPath: string, color: RepositoryAccentColor | null) => void
@@ -72,6 +74,7 @@ interface AppShellProps {
 export function AppShell({
   repository,
   repositoryOpen,
+  sidebarWidth,
   repositoryIcon,
   theme,
   operationCount,
@@ -95,6 +98,7 @@ export function AppShell({
   onCloseRepository,
   onCloseOtherRepositories,
   onCloseAllRepositories,
+  onReorderRepositories,
   onRenameRepositoryTab,
   onRestoreRepositoryTabName,
   onRepositoryTabColorChange,
@@ -132,6 +136,7 @@ export function AppShell({
       <Toolbar
         repository={repository}
         repositoryOpen={repositoryOpen}
+        sidebarWidth={sidebarWidth}
         repositoryIcon={repositoryIcon}
         repositoryTabs={repositoryTabs}
         activeRepositoryId={activeRepositoryId}
@@ -147,6 +152,7 @@ export function AppShell({
         onCloseRepository={onCloseRepository}
         onCloseOtherRepositories={onCloseOtherRepositories}
         onCloseAllRepositories={onCloseAllRepositories}
+        onReorderRepositories={onReorderRepositories}
         onRenameRepositoryTab={onRenameRepositoryTab}
         onRestoreRepositoryTabName={onRestoreRepositoryTabName}
         onRepositoryTabColorChange={onRepositoryTabColorChange}

@@ -85,7 +85,7 @@ uses the selected Revision’s real source Branch. Creating from a Branch uses i
 Latest. On success, the workspace attaches to the new Branch.
 
 **Branch scope** is optional. Leave it blank to inherit the source scope, or enter a
-live scope name or ID on a server that supports scopes. In **Repository Tools →
+live scope name or ID on a server that supports scopes. In **Repository Settings →
 Branch Collaboration**, look up a scope by name or ID before renaming or archiving it.
 Archiving frees the name and keeps the branches. Save the ID, then look it up and
 enter a new name to restore it. The default scope is read-only.
@@ -106,6 +106,6 @@ Revision. Cherry-pick replays one Revision’s change. Revert creates a countera
 Revision. None edits an existing Revision in place, and all can enter a conflict session.
 
 Advanced Branch protection, Latest history, Reset, and read-only Branch Diff are covered
-in [Repository Tools](08-repository-tools-reference.md#7-branch-collaboration).
+in [Repository Settings](08-repository-tools-reference.md#7-branch-collaboration).
 
 [Previous: Local Changes](04-local-changes-and-revisions.md) · [Next: Large and Composite Repositories](06-large-and-composite-repositories.md)

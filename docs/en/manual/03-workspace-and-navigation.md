@@ -1,68 +1,36 @@
 # Workspace and Navigation
 
-## Top toolbar
+## Repositories and branches
 
-| Control                    | Purpose                                                                          | Notes                                                                                          |
-| -------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Repository switcher        | Switch between open repositories.                                                | Switching does not Sync or close other tabs.                                                   |
-| Remote status              | Distinguishes online, offline, local-only, and reauthentication-required states. | Offline remotes retry read-only probes automatically; uncached content may remain unavailable. |
-| **Open project directory** | Open another local repository or regular directory.                              | Initialization requires confirmation.                                                          |
-| **Sync**                   | Merge remote Branch progress locally.                                            | Local writes or conflicts may block it.                                                        |
-| **Push**                   | Advance the current Branch remotely.                                             | Requires configuration and a non-diverged remote Latest.                                       |
-| **New Revision**           | Enter the Revision creation flow.                                                | Selection, staging, and a message are still required.                                          |
-| **Command**                | Open the Command Palette.                                                        | Search and run major actions by keyboard.                                                      |
-| **Global Search**          | Search loaded Revisions, Branches, and file paths.                               | It is not a remote full-text index.                                                            |
-| **Server Settings**        | Browse the remote repository directory.                                          | The address is temporary and does not edit repository configuration.                           |
-| **Client Settings**        | Open appearance, identity, integrations, storage, and maintenance.               | Most settings apply immediately.                                                               |
+Open **Current repository** and filter by display name or local path. Select a row to switch workspaces. Closing the list hides other repository names and paths. Switching workspaces does not run Sync or Push.
 
-## Repository tabs
+- **Add** opens a local repository or lets you browse and clone remote repositories.
+- Drag a row or press `Alt+Up/Down` to reorder repositories. Right-click or press `Shift+F10` to edit the display name, color or icon, or to close one, other or all repositories. Closing a repository leaves its files on disk. Display names are local to the client.
+- **Open project directory** opens the current workspace in your file manager. The Sync and Push counters show revisions behind and ahead.
 
-Each open repository has a tab. Clicking switches repositories; closing a tab does not
-delete its directory. Repository switching is not Branch checkout: checkout materializes
-different content inside the same Instance.
+Open **Current branch** to browse branches and tags. A single click locates an active branch tip without switching the workspace. Double-click or choose Checkout to switch. Click a tag to select it, double-click to locate its revision or right-click for tag actions.
 
-Right-click a project tab, or focus it and press `Shift+F10`, to open its context menu. The
-menu can close that tab, close the other tabs, close all tabs, rename the tab, restore its
-repository-derived name, or choose one of 25 distinct category colors from the 5×5 tab color matrix. Names and colors are
-client display preferences only: they do not rename a directory, Lore repository, or remote.
+## Pin the branches and tags sidebar
 
-## Sidebar
+Compact navigation is the default. Choose **View → Show branches and tags sidebar**, use **Client Settings → General**, or use the pin button in the branch dropdown. Pinning replaces the dropdown with the sidebar. Use the plus beside a heading to create a branch or tag. Collapse the sidebar from its header to restore the dropdown. The client remembers visibility and width.
 
-![Lore Client Branch Overview workspace](../../img/lore-client-branch-overview-dark.png)
+Filter both trees with one input. Folders are sorted at each level and can be collapsed independently. Archived branches have a separate group with actions to locate revisions, create tags and copy information. Hiding and reopening the sidebar preserves the current filter, collapsed folders and selection.
 
-_Branch Overview presents workspace attachment, local and remote Branches, and the Revision file tree together._
+Open **Branch Overview** or **Tag List** from the Branch menu, the current branch dropdown or the list button beside a sidebar heading. The overview compares local and remote branches. The tag table supports filtering by name, branch, revision ID and description.
 
-Primary views are **Local Changes**, **Revision History**, **Branch Overview**, and
-**Tag List**. The Branch tree separates local, remote, and archived Branches.
+![Branch overview and revision details](../../img/lore-client-branch-overview-dark.png)
 
-Local Branches, remote Branches, and Tags use a fixed English alphabetical order that
-does not change with the interface language or operating-system locale. Slash-delimited
-active Branch and Tag names are projected into expandable path folders. Every level lists
-folders first and then real objects alphabetically. Collapsing a folder only hides rows;
-it does not change the selection, checkout, Tag location context, or real object name.
-Archived Branches remain a separate flat read-only list, also sorted alphabetically.
-Branch Overview applies the same hierarchy while keeping local Branches in the left
-column and remote Branches in the right. Tag List applies it to the filtered table rows.
+## Browse local files
 
-A single click selects a Branch; a double-click checks it out. Context menus differ:
+Choose **Browse** to read one directory level at a time. The filter searches loaded entries. If a file is missing, clear the filter and expand its parent directories. Refresh reloads the repository status and expanded directories and checks the current file again.
 
-- local: Switch, New Branch, New Tag, Push, Merge, Archive, and Copy;
-- remote: attach/switch to a local working Branch or create Branch/Tag from its Revision;
-- archived: locate its exact Revision, create a Tag, and copy metadata.
+Click a file to preview it or double-click to open it in its default application. Right-click or press `Shift+F10` for file history, relative paths and other available actions. Lock actions require a successful status check. Entirely deleted folders remain expandable while their removals are pending. Staging, unstaging, discarding and ignoring are disabled throughout a conflict session.
 
-Repository shortcuts open Clone/selective sync, Configuration, Accounts, or all
-Repository Tools. The bottom **Instance** and **Partition** rows are status information:
-Instance identifies this working directory; Partition is the repository’s content and
-permission boundary.
+## History and Changes
 
-## Revision History controls
+Use **Changes** to stage files, review diffs, resolve conflicts and create revisions. In **History**, click a revision to inspect it or double-click to check it out. If a target is hidden by a filter or the current history mode, your selection stays unchanged. Choose **Show target revision** to inspect it separately. The desktop client can also request an unloaded target by its exact ID.
 
-Text filtering works on loaded history. **Filter options** include Merge-only, starting
-Revision, Branch, before date, result limit, and selected-Branch ancestry. **Display
-options** control Author/Time columns and Topology versus Flat mode.
-
-Topology uses real parent relationships. Flat mode focuses on the current Branch.
-Filtering never rewrites history or infers topology from Branch names.
+Filter the loaded revisions by title, author or ID. **Filter options** include starting revision, branch, cutoff date, result limit and ancestry. **Display options** remember your author and time column visibility and the flat or topology layout.
 
 ## Inspector
 
@@ -81,7 +49,7 @@ Global Search groups loaded results into Revisions, Branches, and workspace file
 result is located, not executed as a write action.
 
 Open Command Palette with `Ctrl/Cmd+P`. It includes Sync, Push, Open, New Revision,
-Switch Branch, View, Layers, locks, dependencies, Branch collaboration, Revision
+Browse, Branch Overview, Tag List, View, Layers, locks, dependencies, Branch collaboration, Revision
 recovery, Accounts, server browsing, verification, Search, Operation History, and
 Client Settings. Use Arrow keys, Enter, and Escape.
 
@@ -95,7 +63,7 @@ history only; it does not undo work.
 ## Selection and keyboard rules
 
 - `Ctrl/Cmd+P`: Command Palette.
-- `Shift+F10`: open the focused project tab context menu.
+- `Shift+F10`: open the context menu for a focused repository or file row.
 - `Escape`: close the active menu, popover, or dialog.
 - Arrow keys, Home, End: navigate supported tabs and menus.
 - `Ctrl/Cmd+A`: select all in the current file list/tree.

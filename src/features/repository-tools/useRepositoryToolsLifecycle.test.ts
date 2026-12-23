@@ -202,6 +202,7 @@ function fixture() {
     authAccountBindings: [],
     onAuthAccountBindingsChange: vi.fn(),
     authStateVersion: 0,
+    openAccounts: vi.fn(),
     onAuthenticationRequired: vi.fn(),
     onAuthStateChange: vi.fn(async () => {}),
     defaultIdentity: '',
@@ -251,7 +252,15 @@ beforeEach(() => {
 })
 
 describe('repository tools resource ownership', () => {
-  for (const target of ['maintenance', 'accounts'] as const) {
+  it('leaves repository settings when opening the device account center', async () => {
+    const { render, options } = fixture()
+    await render().open('maintenance')
+    render().dialogProps!.onOpenAccounts!()
+    expect(render().dialogProps).toBeNull()
+    expect(options.openAccounts).toHaveBeenCalledTimes(1)
+  })
+
+  for (const target of ['maintenance', 'dependencies'] as const) {
     it(`clears the previous loading state when switching to ${target}`, async () => {
       const layers = deferred<LoreLayer[]>()
       listLayers.mockReturnValue(layers.promise)
@@ -391,8 +400,7 @@ describe('repository tools resource ownership', () => {
     const layers = deferred<LoreLayer[]>()
     const { render, options } = fixture()
     options.onAuthStateChange.mockReturnValue(write.promise)
-    await render().open('accounts')
-    const auth = render().dialogProps!.onLoginAuthInteractive!('https://example.com')
+    const auth = render().accountsPanelProps.onLoginInteractive('https://example.com')
     await Promise.resolve()
     listLayers.mockReturnValueOnce(layers.promise)
     const opening = render().open('layers')
@@ -410,9 +418,7 @@ describe('repository tools resource ownership', () => {
       const layers = deferred<LoreLayer[]>()
       const { render, options } = fixture()
       options.onAuthStateChange.mockReturnValue(write.promise)
-      await render().open('accounts')
-      const props = render().dialogProps!
-      const binding = props.onSetAuthAccountBinding!(props.repository)
+      const binding = render().accountsPanelProps.onBindingChange!(options.activeSnapshot.repository)
       await Promise.resolve()
       listLayers.mockReturnValueOnce(layers.promise)
       const opening = render().open('layers')
@@ -557,7 +563,7 @@ describe('repository tools resource ownership', () => {
   it('refreshes current workspace locks when its mutation finishes after tools close', async () => {
     const write = deferred<boolean>()
     const locks = [{ path: 'file', branch: 'main', owner: 'user', lockedAt: 1 }]
-    queryFileLocks.mockResolvedValue(locks)
+    loadFileLockStatus.mockResolvedValue(locks)
     const { render, options } = fixture()
     await render().open('maintenance')
     options.runRepositoryMutation.mockReturnValueOnce(write.promise)
@@ -565,6 +571,12 @@ describe('repository tools resource ownership', () => {
     render().close()
     write.resolve(true)
     expect(await mutation).toBe(true)
+    expect(loadFileLockStatus).toHaveBeenCalledWith(
+      options.activeSnapshot.repository.path,
+      options.activeSnapshot.repository.branch,
+      ['file']
+    )
+    expect(queryFileLocks).not.toHaveBeenCalled()
     expect(render().fileLocks).toEqual(locks)
     expect(render().dialogProps).toBeNull()
   })

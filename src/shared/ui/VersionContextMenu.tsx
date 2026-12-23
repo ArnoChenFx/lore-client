@@ -71,7 +71,7 @@ export function getRevisionClipboardInfo(revision: Revision) {
   ].join('\n')
 }
 
-function focusMenuItem(menu: HTMLElement | null, direction: 1 | -1 | 'first' | 'last') {
+export function focusMenuItem(menu: HTMLElement | null, direction: 1 | -1 | 'first' | 'last') {
   if (!menu) return
   const items = Array.from(menu.querySelectorAll<HTMLButtonElement>(':scope > button[role="menuitem"]:not(:disabled)'))
   if (items.length === 0) return

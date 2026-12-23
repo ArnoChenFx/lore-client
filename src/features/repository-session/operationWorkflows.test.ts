@@ -90,8 +90,7 @@ function lifecycle(activeSnapshot: RepositorySnapshot) {
   return { run, operations }
 }
 
-function stageController(path: string) {
-  const activeSnapshot = snapshot(path)
+function stageController(path: string, activeSnapshot = snapshot(path), busy = false) {
   const mutation = lifecycle(activeSnapshot)
   let actions!: ReturnType<typeof useLocalChangeActions>
   // Exercise the real hook dispatcher so a previously cached controller is safe in bare Bun runs.
@@ -100,6 +99,7 @@ function stageController(path: string) {
       actions = useLocalChangeActions({
         applicationMode: 'tauri',
         activeSnapshot,
+        busy,
         activeRepository: activeSnapshot.repository,
         selectedRevision: null,
         revisionDiffSource: null,
@@ -151,6 +151,33 @@ beforeEach(() => {
 })
 
 describe('workflow operation identity at the IPC boundary', () => {
+  it('rejects file writes before confirmation or IPC while busy, conflicted or awaiting the final merge revision', async () => {
+    const base = snapshot('/work/A')
+    const merge = { kind: 'merge' as const, currentRevision: 'a', stagedRevision: 'b' }
+    const unresolved = { ...files[0], conflict: true, conflictUnresolved: true }
+    const pin = { revision: 'r', branch: 'main', sourcePath: 'Art', flags: 0 }
+    const guarded = [
+      stageController('/work/A', base, true),
+      stageController('/work/A', { ...base, changes: [unresolved] }),
+      stageController('/work/A', { ...base, conflictSession: merge }),
+      stageController('/work/A', {
+        ...base,
+        conflictSession: { ...merge, linkConflicts: [{ linkPath: 'Art', mine: pin, theirs: pin }] }
+      })
+    ]
+    for (const { actions, operations } of guarded) {
+      await actions.stageChangeFiles(files, true)
+      await actions.stageChangeFiles(files, false)
+      await actions.stageAll(true)
+      await actions.stageAll(false)
+      await actions.discardChangeFiles(files)
+      await actions.ignoreChangeFiles(files, false)
+      await actions.ignoreChangeFiles(files, true, true)
+      expect(operations).toHaveLength(0)
+    }
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+
   it('keeps stage, move and authoritative snapshot under one request while overlapping A/B workflows stay isolated', async () => {
     const firstStage = deferred<unknown>()
     invokeMock.mockImplementation(async (command, args) => {

@@ -2,7 +2,7 @@ import { LazyViewBoundary } from '../../shared/ui'
 import type { RepositoryToolsController } from './types'
 
 /*
- * 工具面板包含依赖图、诊断、认证账号等大量子面板，而绝大多数会话从不打开它。
+ * 工具面板包含依赖图、诊断、分支协作等大量子面板，而绝大多数会话从不打开它。
  * 只有控制器真正给出 dialogProps 时才加载，避免它们进入每次启动都要解析的主包。
  */
 const loadRepositoryToolsDialog = () =>

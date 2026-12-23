@@ -82,7 +82,7 @@ describe('RepositoryToolsDialog publishing account', () => {
 
   it('keeps the dialog close action available while a repository operation is busy', () => {
     const html = renderToStaticMarkup(<RepositoryToolsDialog {...createDialogProps({ loading: true })} />)
-    const closeButton = html.match(/<button[^>]+aria-label="关闭仓库工具"[^>]*>/)?.[0]
+    const closeButton = html.match(/<button[^>]+aria-label="关闭仓库设置"[^>]*>/)?.[0]
 
     expect(closeButton).toBeTruthy()
     expect(closeButton).not.toContain('disabled')

@@ -67,6 +67,12 @@ The `bun run test` script enables Bun's `--isolate` mode so module mocks and glo
 
 Bun 1.5 hoists `vi.mock()` above imports and top-level initialization. When a mock needs real module exports or local variables, prepare them first, register the mock with `vi.doMock()`, then load the module under test with `await import()`. Call `vi.doUnmock()` in `afterAll` to remove the mock when the file finishes.
 
+### Navigation and workspace files
+
+The repository picker stores order and appearance by workspace path. The View menu, Client Settings and the branch dropdown share `branchSidebarVisible`. The sidebar starts hidden. Pinning unmounts the branch dropdown and leaves the repository picker, Sync and Push available. Splitter sizes are stored in `workspaceLayout`. The dropdown and sidebar share tree controls. Navigation checks the visible history before updating the inspector.
+
+`src/features/workspace-files/` requests one directory at a time through `lore_workspace_directory_entries`. Directory listings, previews and locks follow the active snapshot or selected file. Check for conflicts in both the UI and the action controller when adding a file mutation. Run `bun run test:ui` and `bun run test:visual` after navigation changes and verify both compact and pinned layouts.
+
 ## Common development tasks
 
 ### Change the interface
@@ -217,7 +223,7 @@ Client compatibility assessment and adaptations:
 
 New capabilities consumed:
 
-- **Clone Instance** (Repository Tools → Diagnostics).
+- **Clone Instance** (Repository Settings → Diagnostics).
   `lore_repository_instance_clone` previews with Lore's own dry run, then
   clones. Only an instance on a Shared Store can be cloned. The destination
   must not exist (checked at the native boundary). Where the volume cannot

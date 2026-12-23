@@ -67,6 +67,12 @@ bun tauri build --debug --no-bundle
 
 Bun 1.5 会把 `vi.mock()` 提升到导入和顶层变量初始化之前。需要真实模块导出或本地变量的测试应先准备依赖，用 `vi.doMock()` 注册替身，再用 `await import()` 加载被测模块。测试文件结束时用 `afterAll` 和 `vi.doUnmock()` 解除替换。
 
+### 导航与工作区文件
+
+仓库选择器按工作区路径持久化顺序和外观。视图菜单、客户端设置和分支下拉共用 `branchSidebarVisible`。默认收起侧栏，展开时卸载顶部的分支下拉框，仓库选择和同步、推送保持可用。分割线尺寸通过 `workspaceLayout` 保存。下拉与侧栏复用分支和标签树，定位先核对当前可见历史，再更新右侧详情。
+
+`src/features/workspace-files/` 按目录请求 `lore_workspace_directory_entries`。目录缓存、文件预览和协作锁分别按快照或主选区更新。新增普通文件写入口时，界面与命令控制器都要检查冲突会话。修改导航后运行 `bun run test:ui` 和 `bun run test:visual`，同时检查紧凑和固定布局。
+
 ## 常见开发任务
 
 ### 修改界面
@@ -190,7 +196,7 @@ FFI 错误码表与 v0.13.0 完全相同。
 
 新消费的能力：
 
-- **克隆 Instance**（仓库工具 → 高级诊断）。`lore_repository_instance_clone` 先用 Lore 自己的
+- **克隆 Instance**（仓库设置 → 高级诊断）。`lore_repository_instance_clone` 先用 Lore 自己的
   dry run 预检，再克隆。只有使用共享 Store 的 Instance 才能克隆；目标必须不存在（在原生边界
   检查）；所在卷无法共享数据块时，Lore 拒绝，除非用户允许复制且空间足够。克隆会持有 Instance 与
   Store 的锁，因此经 Repository 写队列执行，并先弹出写明克隆方式的确认；进度事件会流式推送，

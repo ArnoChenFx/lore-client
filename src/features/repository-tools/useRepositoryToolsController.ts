@@ -293,6 +293,7 @@ interface UseRepositoryToolsControllerOptions {
   authAccountBindings: RepositoryAuthAccountBinding[]
   onAuthAccountBindingsChange: (bindings: RepositoryAuthAccountBinding[]) => void
   authStateVersion: number
+  openAccounts: () => void
   onAuthenticationRequired: (serverUrl: string) => void
   onAuthStateChange: (serverUrl?: string, context?: OperationContext) => Promise<unknown>
   defaultIdentity: string
@@ -319,6 +320,7 @@ export function useRepositoryToolsController({
   authAccountBindings,
   onAuthAccountBindingsChange,
   authStateVersion,
+  openAccounts,
   onAuthenticationRequired,
   onAuthStateChange,
   defaultIdentity,
@@ -470,7 +472,7 @@ export function useRepositoryToolsController({
   const open = useCallback(
     async (nextTab: RepositoryToolTab) => {
       if (!resourcesActiveRef.current) return
-      if (!activeSnapshot && nextTab !== 'accounts') {
+      if (!activeSnapshot) {
         await openRepository()
         return
       }
@@ -483,11 +485,9 @@ export function useRepositoryToolsController({
       setToolSession(session)
       const requestId = ++resourceRequestCounter.current
       setLoading(false)
-      if (nextTab === 'accounts' || nextTab === 'maintenance' || applicationMode !== 'tauri') {
+      if (nextTab === 'maintenance' || applicationMode !== 'tauri') {
         return
       }
-      if (!activeSnapshot) return
-
       if (nextTab === 'configuration') {
         setConnectedRemoteDescription('')
         setConnectedRemoteName('')
@@ -597,7 +597,7 @@ export function useRepositoryToolsController({
       if (requestId !== resourceRequestCounter.current) return
       setLoading(false)
       releaseRepositoryToolResources()
-      if (tab && (activeSnapshot || tab === 'accounts')) void open(tab)
+      if (tab && activeSnapshot) void open(tab)
       else close()
     })
   }, [activeSnapshot, close, open, releaseRepositoryToolResources, tab])
@@ -742,16 +742,22 @@ export function useRepositoryToolsController({
               count: uniquePaths.length
             })
       )
+      // 文件浏览器只刷新选择路径，完整分支锁列表仅在锁管理页打开时读取。
       if (succeeded) {
         try {
-          await loadLocks()
+          // 设置页可能在写入期间关闭，仍须更新原工作区的变更路径和本次涉及的文件。
+          const pathsToRefresh =
+            isToolSessionCurrent(toolSession) && toolSession?.tab === 'locks'
+              ? undefined
+              : [...uniquePaths, ...(activeSnapshot?.changes.map(changeFilePath) ?? [])]
+          await loadLocks(pathsToRefresh)
         } catch (error) {
           notify(t('failedToRefreshCollaborativeLocks'), readErrorMessage(error), 'warning')
         }
       }
       return succeeded
     },
-    [loadLocks, notify, runRepositoryMutation]
+    [loadLocks, notify, runRepositoryMutation, isToolSessionCurrent, toolSession, activeSnapshot]
   )
 
   const releaseActiveFileLocks = useCallback(
@@ -770,16 +776,22 @@ export function useRepositoryToolsController({
               count: uniquePaths.length
             })
       )
+      // 文件浏览器只刷新选择路径，完整分支锁列表仅在锁管理页打开时读取。
       if (succeeded) {
         try {
-          await loadLocks()
+          // 设置页可能在写入期间关闭，仍须更新原工作区的变更路径和本次涉及的文件。
+          const pathsToRefresh =
+            isToolSessionCurrent(toolSession) && toolSession?.tab === 'locks'
+              ? undefined
+              : [...uniquePaths, ...(activeSnapshot?.changes.map(changeFilePath) ?? [])]
+          await loadLocks(pathsToRefresh)
         } catch (error) {
           notify(t('failedToRefreshCollaborativeLocks'), readErrorMessage(error), 'warning')
         }
       }
       return succeeded
     },
-    [loadLocks, notify, runRepositoryMutation]
+    [loadLocks, notify, runRepositoryMutation, isToolSessionCurrent, toolSession, activeSnapshot]
   )
 
   const queryActiveDependencies = useCallback(
@@ -1243,22 +1255,9 @@ export function useRepositoryToolsController({
   )
 
   const dialogProps = useMemo<RepositoryToolsDialogProps | null>(() => {
-    if (!tab || (!activeSnapshot && tab !== 'accounts')) return null
-    const ownsResources = toolSession?.repositoryPath === (activeSnapshot?.repository.path ?? '')
-    const repository = activeSnapshot?.repository ?? {
-      id: 'device-accounts',
-      name: t('accounts'),
-      branch: t('noWorkspaceOpen'),
-      revision: '',
-      path: '',
-      ahead: 0,
-      behind: 0,
-      online: false,
-      remoteState: 'local',
-      color: '#78a4ff',
-      conflictCount: 0,
-      unresolvedConflictCount: 0
-    }
+    if (!tab || !activeSnapshot) return null
+    const repository = activeSnapshot.repository
+    const ownsResources = toolSession?.repositoryPath === repository.path
     return {
       tab,
       repository,
@@ -1362,15 +1361,11 @@ export function useRepositoryToolsController({
         locateRevision(revision)
         close()
       },
-      onListAuthIdentities: accountsPanelProps.onList,
-      authStateVersion,
-      accountRepositories: accountsPanelProps.repositories,
       authAccountBindings,
-      onSetAuthAccountBinding: accountsPanelProps.onBindingChange,
-      onLoginAuthInteractive: accountsPanelProps.onLoginInteractive,
-      onLoginAuthWithToken: accountsPanelProps.onLoginWithToken,
-      onLogoutAuthIdentity: accountsPanelProps.onLogout,
-      onClearAuthIdentities: accountsPanelProps.onClear,
+      onOpenAccounts: () => {
+        close()
+        openAccounts()
+      },
       onLoadMetadata: (scope, target, revision) => loadMetadata(repository.path, scope, target, revision),
       onVerifyPath: async (path, heal) => {
         if (!heal) return verifyRepositoryPath(repository.path, path, false)
@@ -1436,9 +1431,8 @@ export function useRepositoryToolsController({
       onClose: close
     }
   }, [
-    accountsPanelProps,
+    openAccounts,
     activeSnapshot,
-    authStateVersion,
     authAccountBindings,
     addActiveLayer,
     addActiveLink,

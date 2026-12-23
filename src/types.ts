@@ -1283,6 +1283,8 @@ export interface ClientPreferences {
    * 空字符串表示未配置；该值只保存在客户端偏好文件，不会隐式写入仓库。
    */
   defaultIdentity: string
+  /** 默认为紧凑模式。固定侧栏只影响导航展示，不改变仓库选区。 */
+  branchSidebarVisible: boolean
   workspaceLayout: WorkspaceLayout
   inspectorTab: InspectorTab
   localChangesView: 'flat' | 'tree'

@@ -6,7 +6,7 @@ what remains a private local overlay.
 
 ## Reduce the workspace with a View
 
-1. Open **Repository Tools → Selective Sync View**.
+1. Open **Repository Settings → Selective Sync View**.
 2. Enter ordered path rules.
 3. Click **Preview impact**.
 4. Review included files, materialize/dematerialize counts, estimated size, and paths.

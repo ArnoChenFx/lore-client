@@ -1,9 +1,13 @@
+import { clickControl } from './navigation.mjs'
+
 /** Real pointer/layout and remount checks for independent Local Changes sections. */
 export async function runLocalChangesLayoutWorkflow({ cdp, results, assert, waitForEvaluatedState }) {
   const originalViewport = await cdp.evaluate('({ width: innerWidth, height: innerHeight })')
   const navigate = async (label, selector) => {
-    await cdp.evaluate(`Array.from(document.querySelectorAll('.sidebar__primary button'))
-      .find(button => button.textContent.includes(${JSON.stringify(label)}))?.click()`)
+    if(label==='分支总览'){
+      await clickControl(cdp,'.toolbar-dropdown__trigger--branch')
+      await clickControl(cdp,'.toolbar-dropdown__panel--branch [aria-label="分支总览"]')
+    } else await clickControl(cdp,'.workspace-tabs [data-view="changes"]')
     const ready = await waitForEvaluatedState(cdp, `Boolean(document.querySelector(${JSON.stringify(selector)}))`, Boolean)
     assert(ready, `Navigation to ${label} did not mount ${selector}`)
   }

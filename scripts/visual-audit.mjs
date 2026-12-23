@@ -1,3 +1,4 @@
+import {clickControl,closeAllRepositories,openRepositorySettings,setBranchSidebar} from './cdp-workflows/navigation.mjs'
 import { spawn } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -368,6 +369,8 @@ async function assertSelectHoverBorder(cdp, selector, label) {
     });
     if (!(select instanceof HTMLSelectElement)) return null;
     select.blur();
+    // 远端协作面板的可用下拉框可能位于滚动容器下方，先确保指针真正命中控件。
+    select.scrollIntoView({ block:'center', inline:'nearest', behavior:'instant' });
     const rect = select.getBoundingClientRect();
     return {
       x: Math.round(rect.left + rect.width / 2),
@@ -429,18 +432,22 @@ async function auditViewport(cdp, width, height, theme) {
   })()`)
   await delay(80)
 
-  let flatSurfaceStyles = await assertFlatSurfaces(cdp, ['.repository-switcher'])
+  // 同一组窗口尺寸依次检查紧凑与固定布局，使用真实视图菜单切换。
+  await setBranchSidebar(cdp,false)
+  await captureScreenshotEvidence(cdp,`ui-${theme}-compact-${width}.png`)
+  await setBranchSidebar(cdp,true)
+  let flatSurfaceStyles = await assertFlatSurfaces(cdp, ['.toolbar-dropdown__trigger--repository'])
   if (theme === 'dark' && width === 1280) {
     // 深色模式额外进入分支总览，覆盖用户指出的当前分支摘要。
-    await clickMatchingButton(cdp, '.sidebar__primary button', '分支总览')
-    flatSurfaceStyles = await assertFlatSurfaces(cdp, ['.repository-switcher', '.current-branch-card'])
+    await clickControl(cdp,'.sidebar-section__overview[aria-label="分支总览"]')
+    flatSurfaceStyles = await assertFlatSurfaces(cdp, ['.toolbar-dropdown__trigger--repository', '.current-branch-card'])
     const branchScreenshot = await cdp.send('Page.captureScreenshot', {
       format: 'png',
       captureBeyondViewport: false,
       fromSurface: true
     })
     await writeVisualEvidence(new URL('ui-dark-branches.png', outputDirectory), branchScreenshot.data, 'base64')
-    await clickMatchingButton(cdp, '.sidebar__primary button', '修订历史')
+    await clickControl(cdp,'.workspace-tabs [data-view="history"]')
     await delay(50)
   }
 
@@ -760,7 +767,7 @@ async function collectUnexpectedDarkSurfaces(cdp, checkpoint) {
      * 的正文对比度下限，精确覆盖用户指出的两个计数徽标。
      */
     const lowContrastCounters = [
-      ".sidebar__primary",
+      ".workspace-tabs",".toolbar__sync-segment",
       ".inspector-tabs"
     ].flatMap((rootSelector) => {
       const root = document.querySelector(rootSelector);
@@ -932,6 +939,7 @@ async function auditDarkSettingsCategories(cdp) {
   const checkpoints = []
   const categories = [
     { label: null, name: 'settings' },
+    { label: '账户', name: 'settings-accounts' },
     { label: '默认提交身份', name: 'settings-identity' },
     { label: '集成', name: 'settings-integrations' },
     { label: '存储', name: 'settings-storage' },
@@ -1020,6 +1028,18 @@ async function auditLightThemeComponents(cdp) {
   await delay(80)
 
   const checkpoints = []
+  await setBranchSidebar(cdp,false)
+  for(const selector of ['repository','branch']){
+    const trigger='.toolbar-dropdown__trigger--'+selector
+    await clickControl(cdp,trigger)
+    checkpoints.push(await captureCheckpoint(cdp,'navigation-'+selector))
+    await clickControl(cdp,trigger)
+  }
+  await setBranchSidebar(cdp,true)
+  await clickControl(cdp,'.workspace-tabs [data-view="files"]')
+  await waitForSelector(cdp,'.workspace-files__row')
+  checkpoints.push(await captureCheckpoint(cdp,'workspace-files'))
+  await clickControl(cdp,'.workspace-tabs [data-view="history"]')
   /*
    * 侧栏和历史筛选都是外层负责边界的复合输入框。两种主题下聚焦内部 input，
    * 必须只看到外层品牌蓝边框，内部 border/outline 均保持为零。
@@ -1605,7 +1625,7 @@ async function auditLightThemeComponents(cdp) {
   checkpoints.push(await captureCheckpoint(cdp, 'revision-file-history'))
   await clickButtonByAriaLabel(cdp, '关闭文件历史')
 
-  await clickMatchingButton(cdp, '.sidebar__primary button', '本地更改')
+  await clickControl(cdp,'.workspace-tabs [data-view="changes"]')
   checkpoints.push(await captureCheckpoint(cdp, 'local-changes-tree'))
   await assertInteractiveIconButton(
     cdp,
@@ -1750,8 +1770,8 @@ async function auditLightThemeComponents(cdp) {
   await clickButtonByAriaLabel(cdp, '关闭文件历史')
   await delay(50)
 
-  await clickMatchingButton(cdp, '.sidebar__primary button', '分支总览')
-  await assertFlatSurfaces(cdp, ['.repository-switcher', '.current-branch-card'])
+  await clickControl(cdp,'.sidebar-section__overview[aria-label="分支总览"]')
+  await assertFlatSurfaces(cdp, ['.toolbar-dropdown__trigger--repository', '.current-branch-card'])
   const branchColumnLayout = await cdp.evaluate(`(() => {
     const localColumn = document.querySelector(".branch-overview__column--local");
     const remoteColumn = document.querySelector(".branch-overview__column--remote");
@@ -1844,7 +1864,7 @@ async function auditLightThemeComponents(cdp) {
   }))`)
   await delay(50)
 
-  await clickMatchingButton(cdp, '.sidebar__primary button', '标签列表')
+  await clickControl(cdp,'.sidebar-section__overview[aria-label="标签列表"]')
   // 同一张截图同时覆盖选中行和悬停行，确保状态背景不会吞没列分割线。
   const tagRowsVisualState = await cdp.evaluate(`(() => {
     const rows = document.querySelectorAll(".tag-row");
@@ -2038,7 +2058,7 @@ async function auditLightThemeComponents(cdp) {
     screenWidth: 1280,
     screenHeight: 720
   })
-  await clickMatchingButton(cdp, '.sidebar__scroll .tree-row--root', '仓库工具')
+  await openRepositorySettings(cdp)
   // 仓库工具弹层同样按需加载，首次打开要等待动态 import 完成，否则截到的是加载占位。
   await waitForSelector(cdp, '.tools-dialog__nav')
   checkpoints.push(await captureCheckpoint(cdp, 'repository-tools'))
@@ -2061,7 +2081,7 @@ async function auditLightThemeComponents(cdp) {
   })()`)
   if (
     !repositoryToolsLayout?.vertical ||
-    repositoryToolsLayout.activeTab !== 'repository-tool-tab-maintenance' ||
+    repositoryToolsLayout.activeTab !== 'repository-tool-tab-configuration' ||
     repositoryToolsLayout.navigationOverflow ||
     repositoryToolsLayout.contentOverflow
   ) {
@@ -2188,10 +2208,13 @@ async function auditLightThemeComponents(cdp) {
    * Accounts 是设备级双栏中心：远端地址只服务于本次登录，不能再依赖当前仓库。
    * 该页单独遍历双主题，避免只验收默认 Maintenance。
    */
-  await clickMatchingButton(cdp, '.tools-dialog__nav button', '账户')
+  await clickButtonByAriaLabel(cdp,'关闭仓库设置')
+  await clickButtonByAriaLabel(cdp,'客户端设置')
+  await waitForSelector(cdp,'#settings-tab-accounts')
+  await clickControl(cdp,'#settings-tab-accounts')
   checkpoints.push(await captureCheckpoint(cdp, 'repository-accounts'))
   const repositoryAccountCenter = await cdp.evaluate(`(() => {
-    const content = document.querySelector(".tools-dialog__body");
+    const content = document.querySelector(".settings-content");
     const remote = document.querySelector(
       ".auth-account-manager__remote-controls input"
     );
@@ -2237,6 +2260,9 @@ async function auditLightThemeComponents(cdp) {
   await cdp.evaluate(`document.documentElement.dataset.theme = "light"`)
   await delay(40)
 
+  await clickButtonByAriaLabel(cdp,'关闭设置')
+  await openRepositorySettings(cdp)
+  await waitForSelector(cdp,'.tools-dialog__nav')
   await clickMatchingButton(cdp, '.tools-dialog__nav button', '协作文件锁')
   checkpoints.push(await captureCheckpoint(cdp, 'repository-locks'))
   const collaborativeLocksDensity = await cdp.evaluate(`(() => {
@@ -2895,7 +2921,7 @@ async function auditLightThemeComponents(cdp) {
     throw new Error(`Repository P2 layout overflowed: ${JSON.stringify(repositoryP2Layout)}`)
   }
 
-  await clickMatchingButton(cdp, '.tools-dialog__nav button', '修订发现与恢复')
+  await clickMatchingButton(cdp, '.tools-dialog__nav button', '查找与恢复修订')
   checkpoints.push(await captureCheckpoint(cdp, 'repository-revision-discovery'))
   await assertSelectHoverBorder(cdp, '.revision-recovery select', 'Repository Revision Recovery select')
   const revisionFindDensity = await cdp.evaluate(`(() => {
@@ -2942,7 +2968,7 @@ async function auditLightThemeComponents(cdp) {
   await captureScreenshotEvidence(cdp, 'ui-dark-repository-revision-discovery.png')
   await cdp.evaluate(`document.documentElement.dataset.theme = "light"`)
   await delay(40)
-  await clickButtonByAriaLabel(cdp, '关闭仓库工具')
+  await clickButtonByAriaLabel(cdp, '关闭仓库设置')
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 1600,
     height: 900,
@@ -2973,25 +2999,12 @@ async function auditLightThemeComponents(cdp) {
   checkpoints.push(await captureCheckpoint(cdp, 'about'))
   await clickButtonByAriaLabel(cdp, '关闭关于')
 
-  await clickMatchingButton(cdp, '.sidebar__primary button', '分支总览')
+  await clickControl(cdp,'.sidebar-section__overview[aria-label="分支总览"]')
   await clickMatchingButton(cdp, '.branch-overview__header button', '新建分支')
   checkpoints.push(await captureCheckpoint(cdp, 'branch-create'))
   await clickButtonByAriaLabel(cdp, '关闭')
 
-  // 最后依次关闭当前仓库标签，保留真正空工作区的亮色主题视觉证据。
-  // 每次关闭后应用会自动激活下一仓库，因此重复点击当前可见的关闭按钮即可。
-  for (let index = 0; index < 6; index += 1) {
-    const closed = await cdp.evaluate(`(() => {
-      const button = document.querySelector(
-        '.repository-tab button[aria-label^="关闭仓库"]'
-      );
-      if (!button) return false;
-      button.click();
-      return true;
-    })()`)
-    if (!closed) break
-    await delay(45)
-  }
+  await closeAllRepositories(cdp)
   checkpoints.push(await captureCheckpoint(cdp, 'repository-welcome'))
 
   const failures = checkpoints.filter(

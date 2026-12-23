@@ -40,29 +40,6 @@ export const REPOSITORY_ICON_COMPONENTS = {
   rocket: Rocket
 } satisfies Record<RepositoryIconId, LucideIcon>
 
-/**
- * 图标选项没有可见名称或 Tooltip；稳定英文短名只作为 radiogroup 内的可访问名称，
- * 避免为纯图形选项维护一整套不会展示给用户的双语资源。
- */
-export const REPOSITORY_ICON_ACCESSIBLE_NAMES = {
-  boxes: 'Default',
-  'folder-git': 'Source',
-  code: 'Code',
-  gamepad: 'Game',
-  globe: 'Web',
-  database: 'Data',
-  package: 'Package',
-  book: 'Documentation',
-  palette: 'Design',
-  image: 'Image',
-  music: 'Audio',
-  film: 'Video',
-  flask: 'Experiment',
-  cpu: 'System',
-  terminal: 'Tooling',
-  rocket: 'Release'
-} satisfies Record<RepositoryIconId, string>
-
 interface RepositoryIconGlyphProps {
   icon: RepositoryIconId
   size?: number

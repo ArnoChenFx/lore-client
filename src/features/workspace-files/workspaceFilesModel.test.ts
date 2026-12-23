@@ -4,7 +4,8 @@ import type { ChangeFile, RepositoryFileReference, WorkspaceDirectoryEntry } fro
 import {
   buildDemoDirectoryEntries,
   collectDirectoriesWithChanges,
-  mergeDirectoryEntriesWithChanges
+  mergeDirectoryEntriesWithChanges,
+  indexWorkspaceChanges
 } from './workspaceFilesModel'
 
 const deferredText = { kind: 'text', source: 'deferred' } as const
@@ -48,7 +49,7 @@ describe('workspaceFilesModel', () => {
       }
     ]
 
-    const merged = mergeDirectoryEntriesWithChanges('', diskEntries, changes)
+    const merged = mergeDirectoryEntriesWithChanges('', diskEntries, indexWorkspaceChanges(changes))
     expect(
       merged.map((node) => ({ path: node.entry.path, status: node.change?.status, deletedOnly: node.deletedOnly }))
     ).toEqual([
@@ -56,6 +57,26 @@ describe('workspaceFilesModel', () => {
       { path: 'README.md', status: 'modified', deletedOnly: false },
       { path: 'Removed.txt', status: 'deleted', deletedOnly: true }
     ])
+  })
+
+  it('reconstructs removed parents and never merges a whitespace-prefixed directory with its sibling', () => {
+    const deleted = [' A/B', 'A/B'].map((path, index): ChangeFile => ({
+      id: String(index),
+      path,
+      name: 'lost.txt',
+      status: 'deleted',
+      staged: true,
+      additions: 0,
+      deletions: 1,
+      contentClassification: deferredText
+    }))
+    const root = mergeDirectoryEntriesWithChanges('', [], indexWorkspaceChanges(deleted))
+    expect(root.map((node) => node.entry.path).sort()).toEqual([' A', 'A'])
+    expect(root.every((node) => node.deletedOnly && node.entry.kind === 'directory' && !node.change)).toBe(true)
+    expect(mergeDirectoryEntriesWithChanges(' A', [], indexWorkspaceChanges(deleted))[0].entry.path).toBe(' A/B')
+    expect(mergeDirectoryEntriesWithChanges(' A/B', [], indexWorkspaceChanges(deleted))[0].change?.id).toBe('0')
+    expect(mergeDirectoryEntriesWithChanges('A/B', [], indexWorkspaceChanges(deleted))[0].change?.id).toBe('1')
+    expect(buildDemoDirectoryEntries(' A/B', deleted)[0].path).toBe(' A/B/lost.txt')
   })
 
   it('collects all ancestor directories containing local changes', () => {

@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 
 import { AuthAccountsPanel, type AuthAccountsPanelProps } from '../../features/repository-tools'
 import { useAdjustFromProps } from '../../hooks/useAdjustFromProps'
+import { useClientPreferences } from '../../hooks/useClientPreferences'
 import { t } from '../../i18n'
 import { loadApplicationLogInfo, openApplicationLogDirectory } from '../../services/logging'
 import { DEFAULT_BINARY_PREVIEW_LIMIT_MIB, MIN_BINARY_PREVIEW_LIMIT_MIB } from '../../services/preferences'
@@ -146,6 +147,7 @@ export function SettingsDialog({
   onClose
 }: SettingsDialogProps) {
   const { t } = useTranslation()
+  const { preferences, update } = useClientPreferences()
   const [identity, setIdentity] = useState(() => parseCommitIdentity(defaultIdentity))
   const [sharedStoreRemoteUrl, setSharedStoreRemoteUrl] = useState(initialSharedStoreRemoteUrl)
   const [storeLimits, setStoreLimits] = useState(defaultStoreLimits)
@@ -181,7 +183,7 @@ export function SettingsDialog({
   const languageOptions = [
     // 语言选项只展示用户可读名称，内部语言标签不作为界面次级文案暴露。
     { id: 'zh-CN' as const, label: t('simplifiedChinese') },
-    { id: 'en-US' as const, label: 'English' }
+    { id: 'en-US' as const, label: t('englishLanguageName') }
   ]
 
   const settingsCategories = [
@@ -508,7 +510,7 @@ export function SettingsDialog({
           </span>
           <span>
             <small>CLIENT</small>
-            <h2 id="settings-title">{t('options')}</h2>
+            <h2 id="settings-title">{t('clientSettings')}</h2>
           </span>
           <button type="button" aria-label={t('closeSettings')} onClick={onClose}>
             <X size={16} />
@@ -604,6 +606,13 @@ export function SettingsDialog({
                     )
                   })}
                 </div>
+                <label className="tool-check settings-sidebar-option">
+                  <CheckboxInput
+                    checked={preferences.branchSidebarVisible}
+                    onChange={(event) => update({ branchSidebarVisible: event.target.checked })}
+                  />
+                  <span>{t('showBranchSidebar')}</span>
+                </label>
               </fieldset>
               <fieldset className="settings-group settings-group--language">
                 <legend>{t('interfaceLanguage')}</legend>

@@ -24,6 +24,20 @@ describe('client preferences stored on disk', () => {
     expect(getClientPreferences().inspectorTab).toBe('changes')
   })
 
+  it('persists the pinned branch sidebar independently from layout resets', () => {
+    expect(DEFAULT_CLIENT_PREFERENCES.branchSidebarVisible).toBe(false)
+    const layout = { sidebarWidth: 275, inspectorWidth: 520 }
+    updateClientPreferences({ branchSidebarVisible: true, workspaceLayout: { ...layout, primaryWidth: 470 } })
+    updateClientPreferences({ workspaceLayout: layout })
+    expect(getClientPreferences().branchSidebarVisible).toBe(true)
+    expect(getClientPreferences().workspaceLayout).toEqual(layout)
+    updateClientPreferences({
+      branchSidebarVisible: false,
+      workspaceLayout: DEFAULT_CLIENT_PREFERENCES.workspaceLayout
+    })
+    expect(getClientPreferences().branchSidebarVisible).toBe(false)
+  })
+
   it('covers all interface state previously persisted in separate stores', () => {
     expect(DEFAULT_CLIENT_PREFERENCES).toMatchObject({
       theme: 'system',
@@ -31,7 +45,7 @@ describe('client preferences stored on disk', () => {
       automaticallyCheckForUpdates: true,
       defaultIdentity: '',
       workspaceLayout: {
-        sidebarWidth: 244,
+        sidebarWidth: 224,
         inspectorWidth: 520
       },
       inspectorTab: 'changes',

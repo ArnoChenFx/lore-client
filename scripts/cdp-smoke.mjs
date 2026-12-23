@@ -1,3 +1,4 @@
+import { clickControl, closeAllRepositories, openRepositorySettings } from './cdp-workflows/navigation.mjs'
 import { spawn } from 'node:child_process'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -1124,7 +1125,7 @@ async function runFullSuite(context) {
     const workspace = document.querySelector(".workspace");
     const dividers = document.querySelectorAll(".workspace > .pane-resizer");
     const sidebarWidth = Number(dividers[0]?.getAttribute("aria-valuenow") ?? 0);
-    const inspectorWidth = Number(dividers[1]?.getAttribute("aria-valuenow") ?? 0);
+    const inspectorWidth = document.querySelector(".inspector")?.getBoundingClientRect().width ?? 0;
     const containerWidth = workspace?.clientWidth ?? 0;
     return {
       viewportWidth: document.documentElement.clientWidth,
@@ -1132,7 +1133,7 @@ async function runFullSuite(context) {
       sidebarWidth,
       inspectorWidth,
       expectedMaximum:
-        containerWidth - sidebarWidth - 340 - 10
+        containerWidth - sidebarWidth - 320 - 10
     };
   })()`)
   assert(
@@ -1177,7 +1178,11 @@ async function runFullSuite(context) {
     )}`
   )
 
-  // 在宽窗口中真实向左拖动 Inspector 分割线，捕获固定最大宽度提前截断的问题。
+  await cdp.send('Emulation.setDeviceMetricsOverride', {width:1920,height:1080,deviceScaleFactor:1,mobile:false})
+  await delay(70)
+  // 恢复宽窗口默认布局，验证分割线可以真实向左推进到中栏最小值。
+  await cdp.evaluate(`document.querySelectorAll(".workspace > .pane-resizer")[1].dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`)
+  await delay(80)
   const inspectorDragStart = await cdp.evaluate(`(() => {
     const resizers = document.querySelectorAll(".workspace > .pane-resizer");
     const divider = resizers[1]?.getBoundingClientRect();
@@ -1279,7 +1284,7 @@ async function runFullSuite(context) {
   assert(
     inspectorDragStart.dividerLeft - results.inspectorResizerRange.dividerLeft >= 270 &&
       results.inspectorResizerRange.inspectorWidth - inspectorDragStart.inspectorWidth >= 270 &&
-      results.inspectorResizerRange.centerWidth >= 340,
+      results.inspectorResizerRange.centerWidth >= 320,
     `Dragging the inspector resizer left was prematurely limited by a fixed width: ${JSON.stringify(
       results.inspectorResizerRange
     )}`
@@ -1353,6 +1358,7 @@ async function runFullSuite(context) {
   )
   await delay(40)
 
+  await cdp.send('Emulation.clearDeviceMetricsOverride')
   await cdp.evaluate(`document.querySelector('button[aria-label="切换到浅色主题"]')?.click()`)
   await delay(60)
   results.lightTheme = await cdp.evaluate(`({
@@ -2287,11 +2293,7 @@ async function runFullSuite(context) {
     )}`
   )
 
-  await cdp.evaluate(`
-    Array.from(document.querySelectorAll(".sidebar__primary button"))
-      .find((button) => button.textContent.includes("本地更改"))
-      ?.click()
-  `)
+  await clickControl(cdp,'.workspace-tabs [data-view="changes"]')
   await delay(60)
 
   // Fork 式变更工作区默认显示树视图，右侧应立即呈现主选中文本文件的真实补丁。
@@ -3117,11 +3119,7 @@ async function runFullSuite(context) {
   await cdp.evaluate(`document.querySelector("button[title='文件夹树视图']")?.click()`)
   await delay(50)
 
-  await cdp.evaluate(`
-    Array.from(document.querySelectorAll(".sidebar__primary button"))
-      .find((button) => button.textContent.includes("分支总览"))
-      ?.click()
-  `)
+  await clickControl(cdp,'.sidebar-section__overview[aria-label="分支总览"]')
   await delay(60)
   results.branches = await cdp.evaluate(`document.querySelectorAll(".branch-card").length`)
   assert(results.branches >= 6, 'The branch overview card count is invalid')
@@ -3483,6 +3481,8 @@ async function runFullSuite(context) {
         ".sidebar-path-folder--local > .tree-row--folder"
       ) ?? []
     ).map((button) => button.getAttribute("aria-label") ?? "");
+    const remoteToggle = branchSection?.querySelectorAll(".tree-group-label")[1]
+    if (remoteToggle?.getAttribute('aria-expanded')==='false') {remoteToggle.click();await waitForRender()}
     const remoteFolders = Array.from(
       branchSection?.querySelectorAll(
         ".sidebar-path-folder--remote > .tree-row--folder"
@@ -3502,19 +3502,7 @@ async function runFullSuite(context) {
     worldFolder?.click();
     await waitForRender();
 
-    const loreSection = findSection("LORE");
-    const loreToggle = loreSection
-      ?.querySelector(":scope > .sidebar-section__title");
-    loreToggle?.click();
-    await waitForRender();
-    const loreCollapsed =
-      loreToggle?.getAttribute("aria-expanded") === "false" &&
-      !loreSection?.querySelector(".tree-row--root");
-    loreToggle?.click();
-    await waitForRender();
-    const loreEntries = Array.from(
-      loreSection?.querySelectorAll(".tree-row--root") ?? [],
-    ).map((button) => button.textContent?.trim() ?? "");
+    const overviewActions=Array.from(document.querySelectorAll(".sidebar-section__overview"),button=>button.getAttribute("aria-label"));
 
     const tagSection = findSection("标签");
     const tagToggle = tagSection
@@ -3548,12 +3536,11 @@ async function runFullSuite(context) {
     await waitForRender();
 
     const archivedToggle = document.querySelector(".sidebar__collapsed-row");
-    const loreToggleLeft =
-      loreToggle?.querySelector("svg")?.getBoundingClientRect().left ?? -1;
+    const branchToggleLeft = branchToggle?.querySelector("svg")?.getBoundingClientRect().left ?? -1;
     const archivedToggleLeft =
       archivedToggle?.querySelector("svg")?.getBoundingClientRect().left ?? -2;
     const archivedAligned =
-      Math.abs(loreToggleLeft - archivedToggleLeft) <= 0.5;
+      Math.abs(branchToggleLeft - archivedToggleLeft) <= 0.5;
     archivedToggle?.click();
     await waitForRender();
     const archivedExpanded =
@@ -3573,8 +3560,7 @@ async function runFullSuite(context) {
       tagFolders,
       sidebarTags,
       tagFolderCollapsed,
-      loreCollapsed,
-      loreEntries,
+      overviewActions,
       archivedAligned,
       archivedExpanded
     };
@@ -3585,7 +3571,6 @@ async function runFullSuite(context) {
       results.sidebarTree.pathFolderCollapsed &&
       results.sidebarTree.tagCollapsed &&
       results.sidebarTree.tagFolderCollapsed &&
-      results.sidebarTree.loreCollapsed &&
       results.sidebarTree.archivedExpanded &&
       results.sidebarTree.archivedAligned &&
       JSON.stringify(results.sidebarTree.localFolders) ===
@@ -3609,9 +3594,8 @@ async function runFullSuite(context) {
           'preview/terrain-v7',
           'release/meridian-0.8'
         ]) &&
-      JSON.stringify(results.sidebarTree.loreEntries) ===
-        JSON.stringify(['克隆 / 选择性同步', '仓库配置', '账户', '仓库工具']),
-    `Sidebar tree-group expansion, collapse, compact Lore entries, or archived alignment are invalid: ${JSON.stringify(results.sidebarTree)}`
+      JSON.stringify(results.sidebarTree.overviewActions)===JSON.stringify(['分支总览','标签列表']),
+    `Sidebar tree expansion, overview actions or archived alignment are invalid: ${JSON.stringify(results.sidebarTree)}`
   )
   await delay(50)
 
@@ -3643,8 +3627,7 @@ async function runFullSuite(context) {
   await delay(40)
 
   // Tag 主视图必须提供真实列表、单击选择、双击定位以及完整上下文菜单。
-  await cdp.evaluate(`Array.from(document.querySelectorAll(".sidebar__primary button"))
-    .find((button) => button.textContent?.includes("标签列表"))?.click()`)
+  await clickControl(cdp,'.sidebar-section__overview[aria-label="标签列表"]')
   await delay(60)
   results.tags = await cdp.evaluate(`({
     rows: document.querySelectorAll(".tag-row").length,
@@ -3653,9 +3636,7 @@ async function runFullSuite(context) {
     sidebarRows: document.querySelectorAll(".tree-row--tag").length,
     sidebarNames: Array.from(document.querySelectorAll(".tree-row--tag"))
       .map((element) => element.getAttribute("aria-label") ?? ""),
-    primaryHasCount: Boolean(Array.from(
-      document.querySelectorAll(".sidebar__primary button")
-    ).find((button) => button.textContent?.includes("标签列表"))?.querySelector("b")),
+    primaryHasCount: Boolean(document.querySelector('.workspace-tabs [data-view="tags"] b')),
     columns: Array.from(document.querySelectorAll(".tag-table__columns > span"))
       .map((element) => element.textContent?.trim())
   })`)
@@ -3870,8 +3851,7 @@ async function runFullSuite(context) {
     `Double-clicking a tag did not locate the exact revision: ${JSON.stringify(results.tagDoubleClick)}`
   )
 
-  await cdp.evaluate(`Array.from(document.querySelectorAll(".sidebar__primary button"))
-    .find((button) => button.textContent?.includes("标签列表"))?.click()`)
+  await clickControl(cdp,'.sidebar-section__overview[aria-label="标签列表"]')
   await delay(40)
   await cdp.evaluate(`(() => {
     const row = Array.from(document.querySelectorAll(".tag-row")).find((element) =>
@@ -3993,18 +3973,11 @@ async function runFullSuite(context) {
 
   await runWorkflow('settings', runSettingsWorkflow, context)
 
-  await cdp.evaluate(`Array.from(document.querySelectorAll(".tree-row"))
-    .find((button) => button.textContent.includes("账户"))
-    ?.click()`)
-  results.sidebarAccountShortcut = await waitForEvaluatedState(
-    cdp,
-    `document.querySelector('#repository-tool-tab-accounts[aria-selected="true"]')?.textContent?.trim() ?? ""`,
-    (text) => text === '账户'
-  )
-  assert(
-    results.sidebarAccountShortcut === '账户',
-    `The sidebar account shortcut did not open the Accounts tool: ${results.sidebarAccountShortcut}`
-  )
+  await clickControl(cdp,'.toolbar button[aria-label="客户端设置"]')
+  await waitForEvaluatedState(cdp,'Boolean(document.querySelector("#settings-tab-accounts"))',Boolean)
+  await clickControl(cdp,'#settings-tab-accounts')
+  results.settingsAccountShortcut=await waitForEvaluatedState(cdp,'Boolean(document.querySelector("#settings-tab-accounts[aria-selected=true]") && document.querySelector(".auth-account-manager"))', Boolean)
+  assert(results.settingsAccountShortcut,'The settings shortcut did not open Accounts')
   // 窄窗口会让远端服务器帮助文字换行，曾因此把相邻登录按钮向下推移。
   await cdp.send('Emulation.setDeviceMetricsOverride', {
     width: 900,
@@ -4065,12 +4038,9 @@ async function runFullSuite(context) {
   )
   await cdp.send('Emulation.clearDeviceMetricsOverride')
   await delay(40)
-  await cdp.evaluate(`document.querySelector('button[aria-label="关闭仓库工具"]')?.click()`)
-  await delay(40)
-  await cdp.evaluate(`Array.from(document.querySelectorAll(".tree-row"))
-    .find((button) => button.textContent.includes("仓库配置"))
-    ?.click()`)
-  await delay(50)
+  await clickControl(cdp,'.settings-dialog button[aria-label="关闭设置"]')
+  await openRepositorySettings(cdp)
+  await waitForEvaluatedState(cdp,'Boolean(document.querySelector(".repository-configuration"))',Boolean)
   results.repositoryConfiguration = await cdp.evaluate(`(() => {
     const identityAuthor = document.querySelector(
       'input[aria-label="仓库提交作者名"]'
@@ -4220,7 +4190,7 @@ async function runFullSuite(context) {
       results.repositoryIdentityCleared.includes('（客户端默认）'),
     `Clearing the repository identity did not fall back to the client default: ${results.repositoryIdentityCleared}`
   )
-  await cdp.evaluate(`document.querySelector('button[aria-label="关闭仓库工具"]')?.click()`)
+  await clickControl(cdp,'button[aria-label="关闭仓库设置"]')
   await delay(40)
 
   // 操作记录已从侧栏主导航收敛到命令面板；通过当前真实入口打开，
@@ -4275,19 +4245,8 @@ async function runFullSuite(context) {
   await cdp.evaluate(`document.querySelector('button[aria-label="关闭关于"]')?.click()`)
   await delay(40)
 
-  // 逐个关闭仓库标签，进入真正的空工作区，而不是构造脱离 React 的测试节点。
-  for (let index = 0; index < 6; index += 1) {
-    const closed = await cdp.evaluate(`(() => {
-      const button = document.querySelector(
-        '.repository-tab button[aria-label^="关闭仓库"]'
-      );
-      if (!button) return false;
-      button.click();
-      return true;
-    })()`)
-    if (!closed) break
-    await delay(35)
-  }
+  // 仓库改用下拉列表，走真实的批量关闭动作进入欢迎页。
+  await closeAllRepositories(cdp)
   results.repositoryWelcome = await cdp.evaluate(`(() => {
     // Chromium 可能按 rgb(...) 或 CSS Color 4 的 color(srgb ...) 返回计算色值；
     // 统一归一化到 0~1，避免把合法的浅色 srgb 数值再次除以 255。
@@ -4381,13 +4340,10 @@ async function runFullSuite(context) {
    * “仓库工具 → 依赖”入口进入，避免测试直接写 DOM 或调用内部 state 伪造图。
    * 真实 Lore 写按钮必须继续保持禁用。
    */
-  await cdp.send('Page.navigate', { url: applicationUrl })
-  await waitForApplication(cdp)
+  await openFreshApplicationDocument(cdp,()=>cdp.send('Page.navigate',{url:applicationUrl}))
   await cdp.evaluate(`document.querySelector('button[aria-label="切换到深色主题"]')?.click()`)
   await delay(40)
-  await cdp.evaluate(`Array.from(
-    document.querySelectorAll(".sidebar__scroll .tree-row--root")
-  ).find((button) => button.textContent?.includes("仓库工具"))?.click()`)
+  await openRepositorySettings(cdp)
   await waitForEvaluatedState(
     cdp,
     'Boolean(document.querySelector(".tools-dialog__nav"))',

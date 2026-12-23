@@ -81,6 +81,7 @@ interface LocalChangesProps {
   /** 浏览器演示模式只能查看入口与说明，不得伪造 Lore 锁写入。 */
   lockAvailable?: boolean
   conflictSession: ConflictSession | null
+  conflictDetected?: boolean
   selectedIds: string[]
   busy: boolean
   refreshing: boolean
@@ -482,6 +483,7 @@ export function LocalChanges({
   fileLockState = 'unavailable',
   lockAvailable = false,
   conflictSession,
+  conflictDetected = false,
   selectedIds,
   busy,
   refreshing,
@@ -649,7 +651,7 @@ export function LocalChanges({
   const conflictFiles = files.filter((file) => file.conflict)
   const selectedConflictFiles = selectedFiles.filter((file) => file.conflict)
   const unresolvedConflictFiles = conflictFiles.filter((file) => file.conflictUnresolved)
-  const conflictActive = Boolean(conflictSession || conflictFiles.length > 0)
+  const conflictActive = Boolean(conflictDetected || conflictSession || conflictFiles.length > 0)
   // 冲突会话要一直保留到 Revision 创建成功，但未解决数归零后必须开放唯一合法的收尾写操作。
   const conflictReadyToCommit = Boolean(
     conflictSession &&
@@ -783,7 +785,7 @@ export function LocalChanges({
       onSelectionChange(orderedIds, orderedIds[0] ?? null)
       return
     }
-    if (event.key === 'Delete' && selectedFiles.length > 0 && !conflictActive) {
+    if (event.key === 'Delete' && selectedFiles.length > 0 && !busy && !conflictActive) {
       event.preventDefault()
       onDiscardFiles(selectedFiles)
     }
@@ -923,6 +925,11 @@ export function LocalChanges({
           />
         </label>
         <div className="local-changes__tools">
+          {selectedIds.length > 1 && (
+            <span className="local-changes__selection" role="status">
+              {t('status.selectedObjectCount', { count: selectedIds.length })}
+            </span>
+          )}
           <IconButton
             className="local-changes__refresh"
             icon={refreshing ? <LoaderCircle className="is-spinning" size={14} /> : <RefreshCw size={14} />}
@@ -975,7 +982,7 @@ export function LocalChanges({
                 onExpandAll={() => setSectionCollapsedDirectories('unstaged', new Set())}
                 onCollapseAll={() => setSectionCollapsedDirectories('unstaged', new Set(allDirectoryPaths.unstaged))}
               />
-              <button type="button" disabled={conflictActive} onClick={() => onStageAll(true)}>
+              <button type="button" disabled={busy || conflictActive} onClick={() => onStageAll(true)}>
                 {t('stageAll')}
               </button>
             </div>
@@ -987,7 +994,7 @@ export function LocalChanges({
             viewMode={unstagedViewMode}
             selectedIds={selectedSet}
             actionLabel={t('stage')}
-            stageDisabled={conflictActive}
+            stageDisabled={busy || conflictActive}
             lockByPath={lockByPath}
             onToggleDirectory={(path) => toggleDirectory('unstaged', path)}
             onObjectPointer={selectObject}
@@ -1026,7 +1033,7 @@ export function LocalChanges({
                 onExpandAll={() => setSectionCollapsedDirectories('staged', new Set())}
                 onCollapseAll={() => setSectionCollapsedDirectories('staged', new Set(allDirectoryPaths.staged))}
               />
-              <button type="button" disabled={conflictActive} onClick={() => onStageAll(false)}>
+              <button type="button" disabled={busy || conflictActive} onClick={() => onStageAll(false)}>
                 {t('cancelAll')}
               </button>
             </div>
@@ -1038,7 +1045,7 @@ export function LocalChanges({
             viewMode={stagedViewMode}
             selectedIds={selectedSet}
             actionLabel={t('unstage')}
-            stageDisabled={conflictActive}
+            stageDisabled={busy || conflictActive}
             lockByPath={lockByPath}
             onToggleDirectory={(path) => toggleDirectory('staged', path)}
             onObjectPointer={selectObject}
@@ -1132,7 +1139,7 @@ export function LocalChanges({
           fileLocks={fileLocks}
           fileLockState={fileLockState}
           lockAvailable={lockAvailable}
-          mutationDisabled={conflictActive}
+          mutationDisabled={busy || conflictActive}
           externalDiffTools={externalDiffTools}
           externalMergeTools={externalMergeTools}
           onClose={() => setMenu(null)}

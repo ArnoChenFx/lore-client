@@ -599,86 +599,6 @@ kbd {
   background: var(--line);
 }
 
-.repository-switcher {
-  appearance: none;
-  align-self: center;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  height: 34px;
-  padding: 2px 7px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  /*
-   * 这里显式清空背景图和阴影。即使颜色本身是纯色，顶部内高光也会让
-   * 长条控件产生渐变错觉；仓库入口只靠边框与表面明度建立层级。
-   */
-  background-color: var(--bg-panel);
-  background-image: none;
-  box-shadow: none;
-  text-align: left;
-}
-
-.repository-switcher:hover {
-  border-color: var(--line-strong);
-  background-color: var(--bg-hover);
-  background-image: none;
-}
-
-.repository-switcher:focus-visible {
-  border-color: var(--line-strong);
-  outline-color: var(--text-soft);
-  background-color: var(--bg-hover);
-  background-image: none;
-}
-
-.repository-switcher__icon {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  /* 仓库图标只负责说明对象类型，不与“已选择”状态争夺蓝色强调。 */
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  background: var(--bg-control);
-  color: var(--text-soft);
-}
-
-.repository-switcher__icon svg {
-  width: 15px;
-  height: 15px;
-}
-
-.repository-switcher__copy {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 0;
-}
-
-.repository-switcher__copy strong {
-  overflow: hidden;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.repository-switcher__copy small {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  overflow: hidden;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .connection-pill {
   padding: 1px 4px;
   border: 1px solid var(--accent-border);
@@ -695,180 +615,8 @@ kbd {
 }
 
 /* ==========================================================================
-   仓库标签与主工作区骨架
+   仓库选择器的上下文菜单与主工作区骨架
    ========================================================================== */
-
-.repository-tabs {
-  display: flex;
-  min-width: 0;
-  align-items: stretch;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-deep);
-  user-select: none;
-}
-
-.repository-tab {
-  position: relative;
-  display: flex;
-  min-width: 145px;
-  max-width: 205px;
-  align-items: center;
-  gap: 0;
-  padding: 0;
-  border-right: 1px solid var(--line-soft);
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.repository-tab__select {
-  display: flex;
-  min-width: 0;
-  height: 100%;
-  flex: 1;
-  align-items: center;
-  gap: 7px;
-  padding: 0 8px 0 11px;
-  color: inherit;
-  text-align: left;
-}
-
-.repository-tab__select > i {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--repo-color);
-}
-
-.repository-tab__select > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.repository-tab__select small {
-  margin-left: auto;
-}
-
-/* Tab 内联改名复用共享文本输入，只在这里限定标签栏所需的紧凑尺寸。 */
-.repository-tab__rename {
-  min-width: 0;
-  height: 24px;
-  flex: 1;
-  padding: 2px 7px;
-  margin: 3px 6px;
-  font-size: 12px;
-}
-
-.repository-tab:hover {
-  background: var(--bg-panel);
-  color: var(--text-soft);
-}
-
-.repository-tab.is-active {
-  background: var(--bg-control);
-  color: var(--text);
-}
-
-.repository-tab.is-active::after {
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  background: var(--accent-solid);
-  content: '';
-}
-
-.repository-tab.is-dragging {
-  opacity: 0.48;
-}
-
-.repository-tab.is-drop-target-before::before,
-.repository-tab.is-drop-target-after::before {
-  position: absolute;
-  z-index: 2;
-  top: 5px;
-  bottom: 5px;
-  width: 2px;
-  background: var(--text-soft);
-  content: '';
-  pointer-events: none;
-}
-
-.repository-tab.is-drop-target-before::before {
-  left: 0;
-}
-
-.repository-tab.is-drop-target-after::before {
-  right: 0;
-}
-
-.repository-tab > i {
-  width: 6px;
-  height: 6px;
-  flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--repo-color);
-}
-
-.repository-tab > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.repository-tab small {
-  margin-left: auto;
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-.repository-tab__close {
-  display: grid;
-  width: 24px;
-  height: 100%;
-  flex: 0 0 auto;
-  place-items: center;
-  color: transparent;
-}
-
-.repository-tab:hover .repository-tab__close,
-.repository-tab.is-active .repository-tab__close {
-  color: var(--faint);
-}
-
-.repository-tabs__add {
-  display: grid;
-  width: 35px;
-  flex: 0 0 auto;
-  place-items: center;
-  color: var(--faint);
-}
-
-.repository-tabs__add:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.repository-tabs__spacer {
-  flex: 1;
-}
-
-.repository-tabs__cache {
-  display: flex;
-  align-items: center;
-  padding: 0 11px;
-  color: var(--faint);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-/*
- * 项目 Tab 菜单保持现有对象菜单的工业化表面；类别色只出现在小圆点中，
- * 不改变菜单选择、焦点或危险状态的语义颜色。
- */
 .revision-file-menu.repository-tab-menu {
   /*
    * 通用 Revision 菜单需要容纳较长的对象操作，因此固定为 288px；项目菜单
@@ -1030,212 +778,62 @@ kbd {
 
 .sidebar {
   display: grid;
-  grid-template-rows: 51px auto 33px minmax(0, 1fr) auto;
+  grid-template-rows: 36px minmax(0, 1fr);
   background: var(--bg-raised);
 }
 
-.sidebar__repo-heading {
+.sidebar[hidden] {
+  display: none;
+}
+.sidebar__controls {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) 30px;
   align-items: center;
-  gap: 9px;
-  padding: 7px 10px;
-  border-bottom: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line);
 }
-
-.sidebar__repo-mark {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  background: var(--bg-control);
-  color: var(--text-soft);
+.sidebar__controls .sidebar__filter {
+  height: 26px;
 }
-
-/*
- * 标题图标同时是选择器入口；复用 IconButton 的语义后，在这里恢复仓库标记原有的
- * 中性容器外观。普通 hover/focus 使用主题蓝边界，但不会把图标本身染成品牌色。
- */
-.sidebar__repo-icon-control {
+.sidebar .toolbar-branch-row__hash,
+.sidebar .toolbar-branch-row__locate {
+  display: none;
+}
+.sidebar .toolbar-branch-row > .tree-row {
+  padding-right: 7px;
+}
+.sidebar-section {
   position: relative;
-  display: grid;
 }
-
-button.sidebar__repo-mark {
-  padding: 0;
-  background: var(--bg-control);
-  box-shadow: none;
+.sidebar-section > .sidebar-section__title {
+  width: calc(100% - 52px);
 }
-
-button.sidebar__repo-mark:hover,
-button.sidebar__repo-mark[aria-expanded='true'] {
-  border-color: var(--accent-solid);
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-button.sidebar__repo-mark:focus-visible {
-  border-color: var(--accent-solid);
-  outline: 1px solid var(--accent-solid);
-  outline-offset: 1px;
-}
-
-.repository-icon-picker {
+.sidebar-section__create {
   position: absolute;
-  z-index: 60;
-  top: 34px;
-  left: 0;
-  display: flex;
-  width: 180px;
-  flex-direction: column;
-  gap: 8px;
-  padding: 9px;
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  background: var(--bg-panel);
-  color: var(--text);
+  right: 28px;
+  top: 0;
 }
-
-.repository-icon-picker__heading {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-  padding: 0 2px;
+.sidebar-section__overview {
+  position: absolute;
+  right: 2px;
+  top: 0;
 }
-
-.repository-icon-picker__heading strong {
-  font-size: 11px;
-  font-weight: 650;
+.titlebar-menu__check {
+  margin-left: auto;
 }
-
-.repository-icon-picker__heading small {
-  overflow: hidden;
-  color: var(--faint);
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.settings-sidebar-option {
+  margin-top: 8px;
 }
-
-.repository-icon-picker__grid {
-  display: grid;
-  grid-template-columns: repeat(4, 32px);
-  gap: 6px;
-  justify-content: space-between;
-}
-
-.repository-icon-picker__option.icon-button {
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--bg-control);
+.toolbar-dropdown__sort-hint {
+  padding: 6px 12px;
+  border-top: 1px solid var(--line-soft);
   color: var(--muted);
-}
-
-.repository-icon-picker__option.icon-button:hover {
-  border-color: var(--accent-solid);
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.repository-icon-picker__option.icon-button[aria-checked='true'] {
-  border-color: var(--text-soft);
-  background: var(--bg-selected);
-  color: var(--text);
-  outline: 1px solid var(--text-soft);
-  outline-offset: 1px;
-}
-
-.repository-icon-picker__option.icon-button:focus-visible {
-  border-color: var(--accent-solid);
-  outline: 1px solid var(--accent-solid);
-  outline-offset: 1px;
-}
-
-.sidebar__repo-heading > div {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.sidebar__repo-heading strong {
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 620;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sidebar__repo-heading small {
-  overflow: hidden;
-  color: var(--faint);
-  font-family: var(--mono);
   font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-
-.sidebar__repo-spark {
-  color: var(--accent-muted);
+.toolbar-repo-item[data-drop='before'] {
+  border-top: 2px solid var(--text-soft);
 }
-
-.sidebar__primary {
-  padding: 5px;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.sidebar__primary button {
-  display: grid;
-  width: 100%;
-  height: 29px;
-  grid-template-columns: 18px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 5px;
-  padding: 0 8px;
-  border-radius: 3px;
-  color: var(--text-soft);
-  text-align: left;
-}
-
-.sidebar__primary button:hover {
-  background: var(--bg-hover);
-}
-
-.sidebar__primary button.is-active {
-  background: var(--bg-selected-strong);
-  color: var(--text);
-}
-
-.sidebar__primary button svg {
-  color: var(--muted);
-}
-
-.sidebar__primary button.is-active svg {
-  color: var(--accent);
-}
-
-.sidebar__primary button b,
-.sidebar__primary button i {
-  min-width: 18px;
-  padding: 1px 5px;
-  border-radius: 8px;
-  background: var(--neutral-badge);
-  /* 紧凑计数在两种主题下都使用可读的次级正文色，不能沿用深色背景专用灰。 */
-  color: var(--text-soft);
-  font-size: 11px;
-  font-style: normal;
-  font-weight: 500;
-  text-align: center;
-}
-
-.sidebar__primary button i {
-  background: var(--accent-surface);
-  color: var(--accent);
+.toolbar-repo-item[data-drop='after'] {
+  border-bottom: 2px solid var(--text-soft);
 }
 
 .sidebar__filter {
@@ -1459,38 +1057,6 @@ button.sidebar__repo-mark:focus-visible {
   font-size: 10px;
 }
 
-.sidebar__instance {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px;
-  padding: 7px 9px;
-  border-top: 1px solid var(--line-soft);
-  background: var(--bg-subtle);
-}
-
-.sidebar__instance > div {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.sidebar__instance span {
-  color: var(--faint);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-}
-
-.sidebar__instance strong {
-  overflow: hidden;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 11px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* ==========================================================================
    中栏 Revision 历史
    ========================================================================== */
@@ -1630,6 +1196,12 @@ button.sidebar__repo-mark:focus-visible {
   gap: 3px;
 }
 
+.history-options-control > .history-target-action {
+  width: auto;
+  max-width: 165px;
+  overflow: hidden;
+  white-space: nowrap;
+}
 .history-options-control > button {
   display: grid;
   width: 27px;
@@ -3010,27 +2582,6 @@ button.sidebar__repo-mark:focus-visible {
   background: var(--bg-panel);
 }
 
-.local-changes__title {
-  display: grid;
-  grid-template-columns: auto auto;
-  align-items: center;
-  gap: 3px 8px;
-}
-
-.local-changes__title .panel-header__eyebrow {
-  grid-column: 1 / -1;
-}
-
-.local-changes__title > strong {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.local-changes__title > span:last-child {
-  color: var(--muted);
-  font-size: 11px;
-}
-
 .workspace-health {
   display: grid;
   grid-template-columns: minmax(180px, 1fr) auto;
@@ -3488,27 +3039,16 @@ button.sidebar__repo-mark:focus-visible {
   overflow: hidden;
 }
 
-.local-changes__title {
-  min-width: 0;
-  grid-template-columns: auto minmax(0, 1fr);
-}
-
-.local-changes__title > strong {
-  white-space: nowrap;
-}
-
-.local-changes__title > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .local-changes__header .inline-search {
   width: 100%;
   min-width: 0;
 }
 
+.local-changes__selection {
+  color: var(--text-soft);
+  font-size: 11px;
+  white-space: nowrap;
+}
 .local-changes__tools {
   display: flex;
   flex: 0 0 auto;
@@ -3598,57 +3138,6 @@ button.sidebar__repo-mark:focus-visible {
 .change-view-switch button:disabled {
   cursor: default;
   opacity: 0.42;
-}
-
-.local-changes__summary {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 14px;
-  padding: 0 10px;
-  border-bottom: 1px solid var(--line);
-  background: var(--bg-subtle);
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.local-changes__summary span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-}
-
-.local-changes__summary span:first-child {
-  min-width: 0;
-  margin-right: auto;
-  overflow: hidden;
-  color: var(--text-soft);
-  text-overflow: ellipsis;
-}
-
-.local-changes__summary i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--success);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 12%, transparent);
-}
-
-.local-changes__summary i.is-conflict {
-  background: var(--warning);
-  box-shadow: none;
-}
-
-.local-changes__summary i.is-ready {
-  background: var(--success);
-  box-shadow: none;
-}
-
-.local-changes__summary b {
-  color: var(--text);
-  font-family: var(--mono);
-  font-weight: 600;
 }
 
 .conflict-resolution {
@@ -14124,7 +13613,6 @@ html[data-theme='light'] {
 
 html[data-theme='light'] body,
 html[data-theme='light'] .app-shell,
-html[data-theme='light'] .repository-tabs,
 html[data-theme='light'] .statusbar {
   background: var(--bg-shell);
 }
@@ -14144,8 +13632,6 @@ html[data-theme='light'] .command-palette {
   background: var(--bg-raised);
 }
 
-html[data-theme='light'] .repository-switcher,
-html[data-theme='light'] .repository-tab.is-active,
 html[data-theme='light'] .revision-row.is-selected,
 html[data-theme='light'] .current-branch-card,
 html[data-theme='light'] .branch-card,
@@ -14163,7 +13649,6 @@ html[data-theme='light'] .server-dialog__connection > div {
   background: var(--bg-panel);
 }
 
-html[data-theme='light'] .sidebar__instance,
 html[data-theme='light'] .sidebar__filter,
 html[data-theme='light'] .inline-search,
 html[data-theme='light'] .inspector,
@@ -14182,11 +13667,6 @@ html[data-theme='light'] .tag-row.is-selected {
   color: var(--text);
 }
 
-html[data-theme='light'] .sidebar__instance strong,
-html[data-theme='light'] .sidebar__instance span {
-  color: var(--muted);
-}
-
 html[data-theme='light'] .revision-author-avatar {
   border-color: var(--line);
   background: var(--bg-hover);
@@ -14194,8 +13674,6 @@ html[data-theme='light'] .revision-author-avatar {
 }
 
 html[data-theme='light'] .toolbar-action:hover,
-html[data-theme='light'] .repository-switcher:hover,
-html[data-theme='light'] .repository-tab:hover,
 html[data-theme='light'] .tree-row:hover:not(.is-selected),
 html[data-theme='light'] .revision-row:hover,
 html[data-theme='light'] .branch-card:hover,
@@ -14261,7 +13739,9 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .toolbar-dropdown__trigger--repository {
-  width: 280px;
+  width: var(--repository-picker-width, 280px);
+  background-image: none;
+  box-shadow: none;
 }
 
 .toolbar-dropdown__trigger--branch {
@@ -14350,7 +13830,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   border-top: 0;
   border-radius: 0 0 6px 6px;
   background: var(--bg-panel);
-  box-shadow: 0 18px 42px rgb(0 0 0 / 44%);
+  box-shadow: 0 18px 42px color-mix(in srgb, var(--bg-shell) 45%, transparent);
 }
 
 .toolbar-dropdown__panel--repository {
@@ -14365,12 +13845,17 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 
 .toolbar-dropdown__tabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-items: center;
   border-bottom: 1px solid var(--line);
   background: var(--bg-subtle);
 }
 
-.toolbar-dropdown__tabs button {
+.toolbar-dropdown__tabs [role='tablist'] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.toolbar-dropdown__tabs [role='tab'] {
   display: flex;
   height: 33px;
   align-items: center;
@@ -14382,7 +13867,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   font-weight: 500;
 }
 
-.toolbar-dropdown__tabs button:hover {
+.toolbar-dropdown__tabs [role='tab']:hover {
   color: var(--text);
   background: var(--bg-hover);
 }
@@ -14457,24 +13942,9 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .toolbar-dropdown__add-btn {
-  display: inline-flex;
-  height: 28px;
-  align-items: center;
-  gap: 4px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  background: var(--bg-control);
-  color: var(--text);
-  font-size: 11.5px;
-  font-weight: 500;
+  flex: 0 0 auto;
   white-space: nowrap;
 }
-
-.toolbar-dropdown__add-btn:hover {
-  background: var(--bg-hover);
-}
-
 .toolbar-dropdown__sub-menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -14487,7 +13957,7 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   border: 1px solid var(--line-strong);
   border-radius: 5px;
   background: var(--bg-panel);
-  box-shadow: 0 12px 30px rgb(0 0 0 / 42%);
+  box-shadow: 0 12px 30px color-mix(in srgb, var(--bg-shell) 45%, transparent);
 }
 
 .toolbar-dropdown__sub-menu button {
@@ -14763,13 +14233,20 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 
 .workspace-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   align-items: stretch;
   border-bottom: 1px solid var(--line);
   background: var(--bg-subtle);
 }
 
+.workspace-tabs__item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .workspace-tabs__item {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -14811,8 +14288,8 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .workspace-tabs__item.is-active b {
-  background: var(--accent-surface);
-  color: var(--accent-strong);
+  background: var(--bg-control);
+  color: var(--text);
 }
 
 /* ==========================================================================
@@ -15038,25 +14515,9 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   flex: 0 0 auto;
 }
 
-.workspace-file-preview__actions button {
-  display: inline-flex;
-  height: 26px;
-  align-items: center;
-  gap: 5px;
-  padding: 0 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  background: var(--bg-control);
-  color: var(--text-soft);
-  font-size: 11.5px;
-}
-
-.workspace-file-preview__actions button:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
 .workspace-file-preview__lock-pill {
+  max-width: 120px;
+  overflow: hidden;
   display: inline-flex;
   height: 24px;
   align-items: center;
@@ -15111,12 +14572,13 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   line-height: 1.45;
 }
 
-html[data-theme='light'] .toolbar-dropdown__filter,
-html[data-theme='light'] .workspace-files__filter {
-  background: var(--bg-raised);
+/* 小窗口优先保留文件名，操作图标仍有可访问名称和悬停提示。 */
+.workspace-file-preview {
+  container-type: inline-size;
 }
-
-html[data-theme='light'] .toolbar-dropdown__panel,
-html[data-theme='light'] .toolbar-dropdown__sub-menu {
-  box-shadow: 0 16px 38px rgb(45 44 40 / 22%);
+@container (max-width: 490px) {
+  .workspace-file-preview__actions .control-button span,
+  .workspace-file-preview__lock-pill span {
+    display: none;
+  }
 }

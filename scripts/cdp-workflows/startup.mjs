@@ -1,3 +1,5 @@
+import { exerciseNavigation } from './navigation.mjs'
+
 export async function runStartupWorkflow({ cdp, results, assert }) {
   results.initial = await cdp.evaluate(`({
     revisionRows: document.querySelectorAll(".revision-row").length,
@@ -56,7 +58,7 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
    */
 
   /*
-   * 底部实例、分区和状态栏都是高密度缩写信息；每一项都必须提供完整 title，
+   * 底部状态栏包含高密度缩写信息；每一项都必须提供完整 title，
    * 让鼠标用户无需猜测图标或短文本的语义。
    */
   results.bottomInformationTooltips = await cdp.evaluate(`(() => {
@@ -66,14 +68,12 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
         title: element.getAttribute("title") ?? ""
       }));
     return {
-      sidebar: readItems(".sidebar__instance > div"),
       status: readItems(".statusbar > span:not(.statusbar__spacer)")
     };
   })()`)
   assert(
-    results.bottomInformationTooltips.sidebar.length === 2 &&
-      results.bottomInformationTooltips.status.length === 6 &&
-      [...results.bottomInformationTooltips.sidebar, ...results.bottomInformationTooltips.status].every(
+    results.bottomInformationTooltips.status.length === 6 &&
+      results.bottomInformationTooltips.status.every(
         (item) => item.text.length > 0 && item.title.length > 0 && item.title !== item.text && item.title.includes('：')
       ),
     `Bottom information tooltips are incomplete: ${JSON.stringify(results.bottomInformationTooltips)}`
@@ -82,7 +82,7 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
   // 桌面交互表面不允许拖出跨面板文本选区；搜索输入仍必须保留文字编辑与选择。
   results.textSelectionPolicy = await cdp.evaluate(`(() => {
     const shell = document.querySelector(".app-shell");
-    const input = document.querySelector(".sidebar__filter input");
+    const input = document.querySelector(".history-panel .inline-search input");
     return {
       shell: shell ? getComputedStyle(shell).userSelect : "",
       input: input ? getComputedStyle(input).userSelect : ""
@@ -99,9 +99,9 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
   results.compactToolbar = await cdp.evaluate(`(() => {
     const toolbar = document.querySelector(".toolbar");
     const repositorySwitcher = document.querySelector(
-      ".repository-switcher"
+      ".toolbar-dropdown__trigger--repository"
     );
-    const actions = Array.from(document.querySelectorAll(".toolbar-action"));
+    const actions = Array.from(document.querySelectorAll(".toolbar-action, .toolbar-segment-action"));
     const labeledAction = actions.find((action) =>
       action.querySelector(":scope > span")
     );
@@ -120,7 +120,7 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
       actionLabels: actions.map(
         (action) =>
           action.getAttribute("aria-label") ??
-          action.textContent?.trim() ??
+          action.querySelector(".toolbar-segment-action__label")?.textContent ?? action.textContent?.trim() ??
           "",
       ),
       labeledActionDirection: labeledAction
@@ -134,7 +134,6 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
   const expectedToolbarActions = [
     '同步',
     '推送',
-    '新建修订',
     '打开项目目录',
     '命令',
     '全局搜索',
@@ -142,9 +141,9 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
     '客户端设置'
   ]
   assert(
-    results.compactToolbar.height <= 42 &&
-      results.compactToolbar.repositoryHeight <= 34 &&
-      results.compactToolbar.maximumActionHeight <= 34 &&
+    results.compactToolbar.height <= 46 &&
+      results.compactToolbar.repositoryHeight <= 46 &&
+      results.compactToolbar.maximumActionHeight <= 46 &&
       results.compactToolbar.actionCount === expectedToolbarActions.length &&
       expectedToolbarActions.every((label) => results.compactToolbar.actionLabels.includes(label)) &&
       results.compactToolbar.labeledActionDirection === 'row' &&
@@ -172,4 +171,5 @@ export async function runStartupWorkflow({ cdp, results, assert }) {
       ),
     `Revision History did not default to the current-branch Flat view: ${JSON.stringify(results.revisionLaneDefault)}`
   )
+  await exerciseNavigation({cdp,results,assert})
 }

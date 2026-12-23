@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, CloudCog, Command, FolderOpen, Search, Settings2 } from 'lucide-react'
+import type { CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import type { RepositoryTab } from '../../features/repository-session'
@@ -11,6 +12,7 @@ import { RepositoryDropdown } from './RepositoryDropdown'
 interface ToolbarProps {
   repository: Repository
   repositoryOpen: boolean
+  sidebarWidth: number
   repositoryIcon: RepositoryIconId
   repositoryTabs: RepositoryTab[]
   activeRepositoryId: string
@@ -26,6 +28,7 @@ interface ToolbarProps {
   onCloseRepository: (repositoryId: string) => void
   onCloseOtherRepositories: (repositoryId: string) => void
   onCloseAllRepositories: () => void
+  onReorderRepositories: (source: string, target: string) => void
   onRenameRepositoryTab: (repositoryPath: string, name: string) => void
   onRestoreRepositoryTabName: (repositoryPath: string) => void
   onRepositoryTabColorChange: (repositoryPath: string, color: RepositoryAccentColor | null) => void
@@ -44,6 +47,7 @@ interface ToolbarProps {
 export function Toolbar({
   repository,
   repositoryOpen,
+  sidebarWidth,
   repositoryIcon,
   repositoryTabs,
   activeRepositoryId,
@@ -59,6 +63,7 @@ export function Toolbar({
   onCloseRepository,
   onCloseOtherRepositories,
   onCloseAllRepositories,
+  onReorderRepositories,
   onRenameRepositoryTab,
   onRestoreRepositoryTabName,
   onRepositoryTabColorChange,
@@ -77,7 +82,11 @@ export function Toolbar({
 
   return (
     <section className="toolbar" aria-label={t('repositoryToolbar')}>
-      <div className="toolbar__segments">
+      {/* 固定树负责所有分支和标签操作；仓库选择器的右边线对齐侧栏分割线。 */}
+      <div
+        className="toolbar__segments"
+        style={sidebarWidth ? ({ '--repository-picker-width': sidebarWidth + 3 + 'px' } as CSSProperties) : undefined}
+      >
         <RepositoryDropdown
           repository={repository}
           repositoryOpen={repositoryOpen}
@@ -88,6 +97,7 @@ export function Toolbar({
           onClose={onCloseRepository}
           onCloseOthers={onCloseOtherRepositories}
           onCloseAll={onCloseAllRepositories}
+          onReorder={onReorderRepositories}
           onRename={onRenameRepositoryTab}
           onRestoreName={onRestoreRepositoryTabName}
           onColorChange={onRepositoryTabColorChange}
@@ -96,23 +106,27 @@ export function Toolbar({
           onOpenServer={() => onAction('server')}
         />
 
-        <BranchDropdown
-          repository={repository}
-          repositoryOpen={repositoryOpen}
-          branches={branches}
-          tags={tags}
-          selectedBranchId={selectedBranchId}
-          selectedTagId={selectedTagId}
-          contextMenuOpen={contextMenuOpen}
-          onBranchSelect={onBranchSelect}
-          onBranchCheckout={onBranchCheckout}
-          onBranchContextMenu={onBranchContextMenu}
-          onCreateBranch={onCreateBranch}
-          onTagSelect={onTagSelect}
-          onTagLocateRevision={onTagLocateRevision}
-          onTagContextMenu={onTagContextMenu}
-          onCreateTag={onCreateTag}
-        />
+        {sidebarWidth === 0 && (
+          <BranchDropdown
+            key={activeRepositoryId}
+            onOverview={onAction}
+            repository={repository}
+            repositoryOpen={repositoryOpen}
+            branches={branches}
+            tags={tags}
+            selectedBranchId={selectedBranchId}
+            selectedTagId={selectedTagId}
+            contextMenuOpen={contextMenuOpen}
+            onBranchSelect={onBranchSelect}
+            onBranchCheckout={onBranchCheckout}
+            onBranchContextMenu={onBranchContextMenu}
+            onCreateBranch={onCreateBranch}
+            onTagSelect={onTagSelect}
+            onTagLocateRevision={onTagLocateRevision}
+            onTagContextMenu={onTagContextMenu}
+            onCreateTag={onCreateTag}
+          />
+        )}
 
         <div className="toolbar__sync-segment" role="group" aria-label={t('repository')}>
           <button
@@ -186,8 +200,8 @@ export function Toolbar({
           type="button"
           className="toolbar-action toolbar-action--icon"
           onClick={() => onAction('settings')}
-          aria-label={t('options')}
-          title={t('options')}
+          aria-label={t('clientSettings')}
+          title={t('clientSettings')}
         >
           <Settings2 size={18} />
         </button>

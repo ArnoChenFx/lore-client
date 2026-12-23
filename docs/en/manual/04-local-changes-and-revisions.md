@@ -2,7 +2,7 @@
 
 ## Scan and views
 
-Local Changes has **Unstaged** content that will not enter the next Revision and **Staged**
+The **Changes** tab shows **Unstaged** content that will not enter the next Revision and **Staged**
 content that will. Switch between Flat and Tree views. Expand/Collapse all changes folder
 visibility only; it does not clear file or folder selection.
 

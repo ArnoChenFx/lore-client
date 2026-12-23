@@ -23,6 +23,7 @@ interface HistoryPanelContainerProps {
   snapshot: RepositorySnapshot
   selectedId: string
   revealRequest: RevisionRevealRequest | null
+  onRevealConsumed: (request: RevisionRevealRequest) => void
   onSelectedIdChange: (revisionId: string) => void
   requests: RepositorySessionRequests
   onHistoryChange: (request: RepositorySessionRequest, revisions: Revision[]) => boolean
@@ -50,6 +51,7 @@ export function HistoryPanelContainer({
   snapshot,
   selectedId,
   revealRequest,
+  onRevealConsumed,
   onSelectedIdChange,
   requests,
   onHistoryChange,
@@ -74,16 +76,15 @@ export function HistoryPanelContainer({
 
   /** 只重读历史列表，保留工作区状态、Inspector 标签和其他仓库会话。 */
   const applyHistoryQuery = useCallback(
-    async (query: RevisionHistoryQuery) => {
+    async (query: RevisionHistoryQuery, exactTarget?: string) => {
       if (applicationMode !== 'tauri') {
         setHistoryQuery(query)
         return
       }
-      const effectiveQuery = revisionHistoryQueryForLaneMode(
-        query,
-        snapshot.repository,
-        preferences.revisionHistoryLaneMode
-      )
+      // 用户明确要求查看目标时允许读一段以该修订为起点的历史。普通查询仍服从当前分支过滤。
+      const effectiveQuery = exactTarget
+        ? { ...query, revision: exactTarget, onlyBranch: false }
+        : revisionHistoryQueryForLaneMode(query, snapshot.repository, preferences.revisionHistoryLaneMode)
       const request = requests.beginRead(snapshot.repository.path, 'history')
       if (!request) return
       const generation = ++queryGeneration.current
@@ -91,9 +92,19 @@ export function HistoryPanelContainer({
       try {
         setHistoryLoading(true)
         const revisions = await loadRevisionHistory(snapshot.repository, snapshot.branches, effectiveQuery)
-        if (!isCurrent() || !onHistoryChange(request, revisions) || !isActiveRepository(request.path)) return
+        if (!isCurrent() || !isActiveRepository(request.path)) return
+        if (exactTarget && !revisions.some((item) => item.id === exactTarget)) {
+          notify(
+            t('historyTargetUnavailable'),
+            t('status.historyTargetMissing', { id: exactTarget.slice(0, 8) }),
+            'warning'
+          )
+          return
+        }
+        if (!onHistoryChange(request, revisions)) return
         setHistoryQuery(query)
-        if (!revisions.some((revision) => revision.id === selectedId)) {
+        if (exactTarget) onSelectedIdChange(exactTarget)
+        else if (!revisions.some((revision) => revision.id === selectedId)) {
           onSelectedIdChange(revisions[0]?.id ?? '')
         }
       } catch (error) {
@@ -144,6 +155,13 @@ export function HistoryPanelContainer({
       historyLoading={historyLoading}
       selectedId={selectedId}
       revealRequest={revealRequest}
+      onRevealConsumed={onRevealConsumed}
+      notify={notify}
+      onLoadTarget={
+        applicationMode === 'tauri'
+          ? (id) => applyHistoryQuery({ ...DEFAULT_HISTORY_QUERY, revision: id }, id)
+          : undefined
+      }
       onSelect={(revision) => onSelectedIdChange(revision.id)}
       onCheckout={onCheckout}
       onContextMenu={onContextMenu}

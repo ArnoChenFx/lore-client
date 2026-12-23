@@ -26,7 +26,7 @@ initialization over damaged Lore metadata. Back up the directory before recovery
 - Use `lore://host:port`.
 - The server browser address is temporary; repository actions use Configuration.
 - Check network, VPN, firewall, and account permissions.
-- Use **Reauthenticate** in the recovery dialog, or sign in under Repository Tools → Accounts.
+- Use **Reauthenticate** in the recovery dialog, or sign in under Client Settings → Accounts.
 
 An open remote repository retries read-only snapshots with capped exponential backoff and
 resubscribes after its notification stream ends. Returning the window to the foreground

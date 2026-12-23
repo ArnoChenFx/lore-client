@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'bun:test'
 
-import { DEFAULT_WORKSPACE_LAYOUT, workspaceLayoutReducer, type WorkspaceLayoutState } from './useWorkspaceLayout'
+import {
+  DEFAULT_WORKSPACE_LAYOUT,
+  resolveWorkspaceColumns,
+  workspaceLayoutReducer,
+  type WorkspaceLayoutState
+} from './useWorkspaceLayout'
 
 function initialState(): WorkspaceLayoutState {
   const layout = { ...DEFAULT_WORKSPACE_LAYOUT }
@@ -8,6 +13,14 @@ function initialState(): WorkspaceLayoutState {
 }
 
 describe('workspace layout commit boundaries', () => {
+  it('reserves space for the pinned tree and restores a wider primary pane when unpinned', () => {
+    const layout = { ...DEFAULT_WORKSPACE_LAYOUT, primaryWidth: 920 }
+    expect(resolveWorkspaceColumns(layout, 1278, 736, true)).toEqual({ sidebarWidth: 224, primaryWidth: 704 })
+    expect(resolveWorkspaceColumns(layout, 1278, 736, false)).toEqual({ sidebarWidth: 0, primaryWidth: 920 })
+    expect(resolveWorkspaceColumns(DEFAULT_WORKSPACE_LAYOUT, 1278, 440, true).primaryWidth).toBe(507)
+    expect(resolveWorkspaceColumns(DEFAULT_WORKSPACE_LAYOUT, 1918, 440, true).primaryWidth).toBe(736)
+  })
+
   it('updates the drag preview without broadcasting preferences until the final commit', () => {
     let state = initialState()
     const saved = state.committedLayout

@@ -340,17 +340,29 @@ pub struct LoreWorkspaceDirectoryEntry {
     pub size: u64,
 }
 
+/// 同时检查直接请求和符号链接的真实目标，防止通过别名进入内部元数据目录。
+fn workspace_entry_allowed(root: &std::path::Path, path: &std::path::Path) -> bool {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    let Some(first) = relative.iter().next().and_then(|part| part.to_str()) else {
+        return false;
+    };
+    !first.eq_ignore_ascii_case(".lore") && !first.eq_ignore_ascii_case(".urc")
+}
+
 /// 读取仓库内单个目录的直接子项，隐藏根目录下的 Lore 内部元数据目录。
 fn list_workspace_directory_entries(
     repository_path: &str,
     relative_path: &str,
 ) -> Result<Vec<LoreWorkspaceDirectoryEntry>, LoreCommandError> {
     let repository_root = validate_repository_path(repository_path)?;
-    let trimmed = relative_path.trim().replace('\\', "/");
-    let normalized_parent = if trimmed.is_empty() || trimmed == "." {
+    repository_metadata_directory(&repository_root)?;
+    // 空串和单点才是根目录。首尾空格是文件身份的一部分，不能把“ A”误读成“A”。
+    let normalized_parent = if relative_path.is_empty() || relative_path == "." {
         String::new()
     } else {
-        let validated = validate_repository_relative_path(&trimmed)?;
+        let validated = validate_repository_relative_path(relative_path)?;
         validated
             .to_string_lossy()
             .replace(std::path::MAIN_SEPARATOR, "/")
@@ -378,7 +390,9 @@ fn list_workspace_directory_entries(
                 ),
             )
         })?;
-        if !canonical.starts_with(&repository_root) {
+        if !workspace_entry_allowed(&repository_root, &canonical)
+            || !workspace_entry_allowed(&repository_root, &requested)
+        {
             return Err(LoreCommandError::new(
                 "workspace_directory_outside_repository",
                 format!(
@@ -407,10 +421,14 @@ fn list_workspace_directory_entries(
             continue;
         };
         let file_name = entry.file_name();
-        let name = file_name.to_string_lossy().into_owned();
-        if is_root
-            && (name.eq_ignore_ascii_case(".lore") || name.eq_ignore_ascii_case(".urc"))
-        {
+        // IPC 和 Lore 都使用 UTF-8 路径，不能用替换字符或路径分隔符指向另一个文件。
+        let Ok(name) = file_name.into_string() else {
+            continue;
+        };
+        if name.contains('\\') {
+            continue;
+        }
+        if is_root && (name.eq_ignore_ascii_case(".lore") || name.eq_ignore_ascii_case(".urc")) {
             continue;
         }
         let entry_path = entry.path();
@@ -421,7 +439,9 @@ fn list_workspace_directory_entries(
             let Ok(canonical) = std::fs::canonicalize(&entry_path) else {
                 continue;
             };
-            if !canonical.starts_with(&repository_root) {
+            if !workspace_entry_allowed(&repository_root, &canonical)
+                || target_dir.starts_with(&canonical)
+            {
                 continue;
             }
         }
@@ -453,7 +473,11 @@ fn list_workspace_directory_entries(
         let right_rank = matches!(right.kind, LoreWorkspaceEntryKind::File);
         left_rank
             .cmp(&right_rank)
-            .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
+            .then_with(|| {
+                left.name
+                    .to_ascii_lowercase()
+                    .cmp(&right.name.to_ascii_lowercase())
+            })
             .then_with(|| left.name.cmp(&right.name))
     });
 
@@ -1157,11 +1181,8 @@ mod workspace_directory_tests {
 
     #[test]
     fn list_workspace_directory_entries_hides_lore_metadata_and_sorts_directories_first() {
-        let root = std::env::temp_dir().join(format!(
-            "lore-client-workspace-dir-test-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
         std::fs::create_dir_all(root.join(".lore")).expect("create .lore");
         std::fs::create_dir_all(root.join(".urc")).expect("create .urc");
         std::fs::create_dir_all(root.join("Content/UI")).expect("create Content/UI");
@@ -1194,6 +1215,45 @@ mod workspace_directory_tests {
         let traversal = list_workspace_directory_entries(&root_str, "../outside");
         assert!(traversal.is_err());
 
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(list_workspace_directory_entries(&root_str, ".lore").is_err());
+        assert!(list_workspace_directory_entries(&root_str, ".urc").is_err());
+    }
+
+    #[test]
+    fn workspace_directories_keep_leading_whitespace_and_reject_unrelated_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_str().unwrap();
+        assert!(list_workspace_directory_entries(path, "").is_err());
+        std::fs::create_dir(root.path().join(".lore")).unwrap();
+        std::fs::create_dir(root.path().join(" A")).unwrap();
+        std::fs::create_dir(root.path().join("A")).unwrap();
+        std::fs::write(root.path().join(" A/item.txt"), b"ok").unwrap();
+        let entries = list_workspace_directory_entries(path, " A").unwrap();
+        assert_eq!(entries[0].path, " A/item.txt");
+        assert!(list_workspace_directory_entries(path, "A")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_tree_omits_links_to_ancestors_metadata_and_external_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let metadata = root.path().join(".lore");
+        std::fs::create_dir(&metadata).unwrap();
+        for (name, target) in [
+            ("cycle", root.path()),
+            ("alias", metadata.as_path()),
+            ("external", external.path()),
+        ] {
+            std::os::unix::fs::symlink(target, root.path().join(name)).unwrap();
+            assert!(list_workspace_directory_entries(root.path().to_str().unwrap(), name).is_err());
+        }
+        assert!(
+            list_workspace_directory_entries(root.path().to_str().unwrap(), "")
+                .unwrap()
+                .is_empty()
+        );
     }
 }

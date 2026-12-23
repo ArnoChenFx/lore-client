@@ -7,7 +7,7 @@ export interface RepositoryMutationOutcome {
 }
 
 /** 判断快照是否包含 Lore 已持久化的冲突状态。 */
-function hasConflict(snapshot: RepositorySnapshot): boolean {
+export function hasConflict(snapshot: RepositorySnapshot): boolean {
   return Boolean(
     snapshot.conflictSession ||
     snapshot.repository.conflictCount > 0 ||

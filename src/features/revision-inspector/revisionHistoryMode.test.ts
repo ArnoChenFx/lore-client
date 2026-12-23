@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 
 import type { Branch, Revision } from '../../types'
 import {
+  resolveHistoryTarget,
   branchPointersForLaneMode,
   revisionHistoryQueryForLaneMode,
   revisionIdsAheadOfHead,
@@ -39,6 +40,14 @@ function createRevision(id: string, parentIds: string[]): Revision {
 }
 
 describe('Revision History lane mode', () => {
+  it('distinguishes a hidden branch tip from an unloaded revision without selecting a substitute', () => {
+    const head = createRevision('main-tip', [])
+    const tip = createRevision('feature-tip', [])
+    expect(resolveHistoryTarget(tip.id, [head, tip], [head])).toEqual({ kind: 'hidden' })
+    expect(resolveHistoryTarget(tip.id, [head], [head])).toEqual({ kind: 'missing' })
+    expect(resolveHistoryTarget(tip.id, [head, tip], [head, tip])).toEqual({ kind: 'visible', revision: tip })
+  })
+
   it('forces the current Branch query and clears another Branch start in flat mode', () => {
     expect(
       revisionHistoryQueryForLaneMode(

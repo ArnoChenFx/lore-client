@@ -1,5 +1,5 @@
 import { AlignJustify, Columns3, Filter, GitGraph, GitMerge, ListFilter, LoaderCircle, Search } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useAdjustFromProps } from '../../../hooks/useAdjustFromProps'
@@ -20,7 +20,12 @@ import {
 } from '../../../shared/ui'
 import type { Branch, LoreTag, Repository, Revision, RevisionHistoryQuery, RevisionRevealRequest } from '../../../types'
 import { filterRevisions } from '../revisionFilter'
-import { branchPointersForLaneMode, revisionIdsAheadOfHead, revisionsForLaneMode } from '../revisionHistoryMode'
+import {
+  resolveHistoryTarget,
+  branchPointersForLaneMode,
+  revisionIdsAheadOfHead,
+  revisionsForLaneMode
+} from '../revisionHistoryMode'
 import { RevisionGraph } from './RevisionGraph'
 import { calculateFlatRevisionGraphLayout, calculateRevisionGraphLayout } from './revisionGraphLayout'
 
@@ -33,6 +38,9 @@ interface HistoryPanelProps {
   historyLoading: boolean
   selectedId: string
   revealRequest: RevisionRevealRequest | null
+  onRevealConsumed: (request: RevisionRevealRequest) => void
+  notify: (title: string, detail: string, tone: 'warning') => void
+  onLoadTarget?: (id: string) => Promise<void>
   onSelect: (revision: Revision) => void
   onCheckout: (revision: Revision) => void
   onContextMenu: (revision: Revision, point: ContextMenuPoint) => void
@@ -62,6 +70,9 @@ export function HistoryPanel({
   historyLoading,
   selectedId,
   revealRequest,
+  onRevealConsumed,
+  notify,
+  onLoadTarget,
   onSelect,
   onCheckout,
   onContextMenu,
@@ -81,6 +92,10 @@ export function HistoryPanel({
   const [columnsOpen, setColumnsOpen] = useState(false)
   const [mergesOnly, setMergesOnly] = useState(false)
   const selectedRowRef = useRef<HTMLDivElement>(null)
+  const [blockedTarget, setBlockedTarget] = useState<{ id: string; missing: boolean } | null>(null)
+  // 临时查看筛选之外的修订不覆盖持久化的平铺/拓扑偏好，也不清空已有搜索条件。
+  const [targetId, setTargetId] = useState<string | null>(null)
+  const [scrollRequest, setScrollRequest] = useState<RevisionRevealRequest | null>(null)
   const historyOptionsRef = useDismissiblePopover<HTMLDivElement>(filterOpen || columnsOpen, () => {
     setFilterOpen(false)
     setColumnsOpen(false)
@@ -120,10 +135,36 @@ export function HistoryPanel({
     () => revisionIdsAheadOfHead(laneModeRevisions, repository.revision),
     [laneModeRevisions, repository.revision]
   )
-  const filteredRevisions = useMemo(
+  const visibleRevisions = useMemo(
     () => filterRevisions(laneModeRevisions, query).filter((revision) => !mergesOnly || revision.parentCount > 1),
     [laneModeRevisions, mergesOnly, query]
   )
+  const target = targetId ? revisions.find((item) => item.id === targetId) : undefined
+  const filteredRevisions = useMemo(() => (target ? [target] : visibleRevisions), [target, visibleRevisions])
+  const processRequest = useEffectEvent((request: RevisionRevealRequest) => {
+    onRevealConsumed(request)
+    setTargetId(null)
+    const result = resolveHistoryTarget(request.revisionId, revisions, visibleRevisions)
+    if (result.kind === 'visible') {
+      setBlockedTarget(null)
+      onSelect(result.revision)
+      setScrollRequest(request)
+      return
+    }
+    const missing = result.kind === 'missing'
+    setBlockedTarget({ id: request.revisionId, missing })
+    notify(
+      t(missing ? 'historyTargetUnavailable' : 'hiddenHistoryTarget'),
+      t(missing ? 'status.historyTargetMissing' : 'status.historyTargetHidden', { id: request.revisionId.slice(0, 8) }),
+      'warning'
+    )
+  })
+  useEffect(() => {
+    if (!revealRequest) return
+    // 在表格提交后处理定位。切换仓库、离开历史或被更新的定位取代时取消旧一帧。
+    const frame = requestAnimationFrame(() => processRequest(revealRequest))
+    return () => cancelAnimationFrame(frame)
+  }, [revealRequest])
   /*
    * 底部统计与分页条移除后，过滤结果直接交给列表自身的滚动区完整呈现。
    * 图谱必须在最终结果上一次性计算。逐行把 `track` 传给 SVG 无法
@@ -138,31 +179,57 @@ export function HistoryPanel({
   )
 
   useEffect(() => {
-    if (!revealRequest || revealRequest.revisionId !== selectedId) return
-    /*
-     * ref 只挂到当前实际渲染的选中行。若搜索、合并筛选或 Lane 投影隐藏了目标，
-     * 这里保持安静，不修改用户筛选，也不会错误滚到其他 Revision。
-     */
+    if (!scrollRequest || scrollRequest.revisionId !== selectedId) return
     selectedRowRef.current?.scrollIntoView({
       block: 'center',
       inline: 'nearest',
       behavior: 'smooth'
     })
-  }, [revealRequest, selectedId])
+  }, [scrollRequest, selectedId])
 
   return (
     <section className="history-panel" aria-label={t('revisionHistory')}>
       <header className="panel-header">
-        <label className="inline-search composite-input">
-          <Search size={13} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t('filterRevisions')}
-            aria-label={t('filterRevisions')}
-          />
-        </label>
+        {target ? (
+          <TextButton
+            className="history-target-action"
+            onClick={() => {
+              setTargetId(null)
+              if (visibleRevisions.length && !visibleRevisions.some((row) => row.id === selectedId))
+                onSelect(visibleRevisions[0])
+            }}
+          >
+            {t('backToHistory')}
+          </TextButton>
+        ) : (
+          <label className="inline-search composite-input">
+            <Search size={13} />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={t('filterRevisions')}
+              aria-label={t('filterRevisions')}
+            />
+          </label>
+        )}
         <div className="history-options-control" ref={historyOptionsRef}>
+          {blockedTarget && (!blockedTarget.missing || onLoadTarget) && (
+            <TextButton
+              className="history-target-action"
+              disabled={historyLoading}
+              title={blockedTarget.id}
+              onClick={() => {
+                const id = blockedTarget.id
+                const row = revisions.find((item) => item.id === id)
+                if (row) onSelect(row)
+                else void onLoadTarget?.(id)
+                setTargetId(id)
+                setBlockedTarget(null)
+              }}
+            >
+              {t('showHistoryTarget')} · {blockedTarget.id.slice(0, 8)}
+            </TextButton>
+          )}
           <button
             type="button"
             className={
@@ -392,7 +459,10 @@ export function HistoryPanel({
                 role="button"
                 tabIndex={0}
                 className={`revision-row ${revisionsAheadOfHead.has(revision.id) ? 'is-ahead-of-head' : ''} ${selected ? 'is-selected' : ''} ${!showAuthor ? 'hide-author' : ''} ${!showTime ? 'hide-time' : ''}`}
-                onClick={() => onSelect(revision)}
+                onClick={() => {
+                  setBlockedTarget(null)
+                  onSelect(revision)
+                }}
                 onDoubleClick={() => onCheckout(revision)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' || event.key === ' ') {

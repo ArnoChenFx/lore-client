@@ -257,6 +257,10 @@ function localizeCommandError(error: Partial<LoreCommandError>, command: string)
   if (error.code === 'conflict_paths_required') {
     return t('selectConflictFilesToContinue')
   }
+  if (error.code === 'workspace_directory_missing') return t('workspaceDirectoryMissing')
+  if (error.code === 'workspace_directory_outside_repository') return t('workspaceDirectoryOutside')
+  if (error.code === 'workspace_directory_unavailable' || error.code === 'workspace_directory_read_failed')
+    return t('unableToReadDirectory')
   if (error.code === 'workspace_text_unavailable') {
     return t('workspaceTextUnavailable')
   }

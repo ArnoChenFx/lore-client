@@ -1,10 +1,10 @@
-# Repository Tools Reference
+# Repository Settings Reference
 
-Repository Tools uses vertical navigation and an independently scrolling content area.
+Open **Repository → Settings** for vertical navigation and an independently scrolling content area. Manage accounts in [Client Settings](09-client-settings-reference.md#2-accounts).
 Arrow keys, Home, and End move focus and selection. **Refresh** reloads repository state;
 relevant controls are disabled during writes.
 
-![Lore Client Repository Tools Dependencies page in English](../../img/lore-client-repository-tools-dependencies-en.png)
+![Lore Client Repository Settings Dependencies page in English](../../img/lore-client-repository-tools-dependencies-en.png)
 
 _The Dependencies section combines parameterized queries, exact edge management, and an interactive graph._
 
@@ -205,36 +205,7 @@ locates and inspects without Checkout.
 
 All are high-impact and confirm targets/effects.
 
-## 9. Accounts
-
-Accounts are device-level resources and remain available from the sidebar without an open
-repository. The left pane lists stored accounts; the right pane switches between Account
-details and repository assignments. Raw JWTs remain inside the Rust/Lore credential store.
-
-| Parameter | Exact effect |
-| --- | --- |
-| **Remote server** | Temporary server root for this sign-in; it does not edit repository configuration. |
-| **Token type** | Authentication-service type identifier; not a display label. |
-| **Auth service URL** | Optional override only when authentication lives at another endpoint; blank uses Lore default. |
-| **Access Token** | Required one-time secret in a password field, cleared immediately after submission. |
-
-**Sign in with browser** opens system authentication. Token is not returned, persisted,
-toasted, or stored in account data.
-
-- **Refresh** lists identities, auth URLs, resource/domains, and expiration.
-- The display name comes from the locally stored credential issued by the Auth service and falls back to the stable User ID when the credential has no usable name. Empty authorized domains do not mean full access.
-- **Sign out** targets an exact auth URL and user ID, not a fuzzy display name.
-- **Clear all** is a confirmed dangerous credential removal.
-
-Under the **Repositories** tab, each open local repository can select a specific account or
-return to **Automatic selection**. The preference file stores only repository path, Auth URL,
-and User ID; it never stores a token or rewrites `.lore/config.toml`.
-
-The fixed Lore 0.x API uses the same identity to select a JWT and to record the Revision
-creator for protected operations. An assigned account therefore affects that identity;
-removing the assignment leaves the repository's original commit identity configuration intact.
-
-## 10. Metadata
+## 9. Metadata
 
 | Parameter | Input/default | Exact effect |
 | --- | --- | --- |
@@ -248,7 +219,7 @@ removing the assignment leaves the repository's original commit identity configu
 Complete parameters auto-load; **Read metadata** retries. The table shows key, type, and
 value and has no editing action.
 
-## 11. Advanced Diagnostics
+## 10. Advanced Diagnostics
 
 ### Repository state verification
 
@@ -285,7 +256,7 @@ unknown. Verify Fragment is read-only and does not automatically Heal.
 | **Prune stale Instances** | Removes listed stale metadata records after confirmation. |
 | **Clone Instance** | Copies the current Instance into a new, independent working directory on the same Shared Store, keeping its revision, branch, and staged state. Choose an existing parent folder and a new single-level folder name; the destination must not exist yet. **Preview** asks Lore how the clone would be made without writing anything. **Clone…** previews again, shows the method in the confirmation, then runs. Where the volume can share data blocks (ReFS or Dev Drive on Windows; APFS, Btrfs, XFS, bcachefs) the clone takes almost no extra space. Elsewhere Lore refuses it unless **Allow copying** is on and the volume has room. Only Instances that use a Shared Store can be cloned. While the clone runs, other Lore commands on the same Shared Store wait. A failed clone removes what it copied. |
 
-## 12. Maintenance
+## 11. Maintenance
 
 | Action | Parameters/scope | Purpose | Risk |
 | --- | --- | --- | --- |

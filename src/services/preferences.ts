@@ -37,8 +37,9 @@ export const DEFAULT_CLIENT_PREFERENCES: ClientPreferences = {
   language: 'zh-CN',
   automaticallyCheckForUpdates: true,
   defaultIdentity: '',
+  branchSidebarVisible: false,
   workspaceLayout: {
-    sidebarWidth: 244,
+    sidebarWidth: 224,
     inspectorWidth: 520
   },
   inspectorTab: 'changes',
@@ -252,6 +253,7 @@ function normalizePreferences(value: Partial<ClientPreferences> | null | undefin
     // 旧版 overview 已并入 changes，仍保留明确选择的完整文件树。
     inspectorTab: value?.inspectorTab === 'tree' ? 'tree' : 'changes',
     version: DEFAULT_CLIENT_PREFERENCES.version,
+    branchSidebarVisible: value?.branchSidebarVisible === true,
     workspaceLayout: {
       sidebarWidth:
         typeof layout?.sidebarWidth === 'number' && Number.isFinite(layout.sidebarWidth)
@@ -526,12 +528,8 @@ export function updateClientPreferences(patch: Partial<ClientPreferences>): void
   const normalizedPreferences = normalizePreferences({
     ...cachedPreferences,
     ...patch,
-    workspaceLayout: patch.workspaceLayout
-      ? {
-          ...cachedPreferences.workspaceLayout,
-          ...patch.workspaceLayout
-        }
-      : cachedPreferences.workspaceLayout
+    // 布局始终以完整 DTO 提交。复位时必须允许省略 primaryWidth，避免旧列宽被合并回来。
+    workspaceLayout: patch.workspaceLayout ?? cachedPreferences.workspaceLayout
   })
   const nextPreferences: ClientPreferences = {
     ...normalizedPreferences,
