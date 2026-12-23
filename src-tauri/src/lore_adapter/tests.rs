@@ -793,35 +793,32 @@ fn structural_status_removes_only_missing_unstaged_additions() {
 
 #[test]
 fn storage_payload_capture_reassembles_fragments_without_json_values() {
-    let mut capture = StorageGetCapture::default();
-    prepare_storage_get_buffer(&mut capture, 7, 6)
-        .expect("The declared storage payload should fit in memory");
-
-    copy_storage_get_chunk(&mut capture, 7, 3, &[4, 5, 6])
-        .expect("A later storage fragment should fit the declared payload");
-    copy_storage_get_chunk(&mut capture, 7, 0, &[1, 2, 3])
-        .expect("An earlier storage fragment should fit the declared payload");
-
-    assert_eq!(
-        capture.contents.get(&7),
-        Some(&vec![1, 2, 3, 4, 5, 6]),
-        "Storage fragments must be copied directly into one contiguous byte buffer",
-    );
+    let mut item = StorageItemCapture::new(0, 0, 6);
+    item.prepare(6).expect("the declared payload should fit");
+    item.write_chunk(3, &[4, 5, 6]).unwrap();
+    item.write_chunk(0, &[1, 2, 3]).unwrap();
+    assert_eq!(item.finish().unwrap(), [1, 2, 3, 4, 5, 6]);
 }
 
 #[test]
 fn storage_payload_capture_rejects_out_of_bounds_fragments() {
-    let mut capture = StorageGetCapture::default();
-    prepare_storage_get_buffer(&mut capture, 9, 3)
-        .expect("The declared storage payload should fit in memory");
+    let mut item = StorageItemCapture::new(0, 0, 3);
+    assert!(item.write_chunk(0, &[1]).is_err());
+    assert!(item.prepare(u64::MAX).is_err());
+    item.prepare(3).unwrap();
+    assert!(item.prepare(3).is_err());
+    let error = item.write_chunk(2, &[3, 4]).unwrap_err();
+    assert!(error.contains("beyond its declared content size"));
+}
 
-    let error = copy_storage_get_chunk(&mut capture, 9, 2, &[3, 4])
-        .expect_err("A fragment beyond the declared payload must be rejected");
-
-    assert!(
-        error.contains("beyond its declared content size"),
-        "The invalid fragment should retain a diagnostic reason",
-    );
+#[test]
+fn storage_payload_does_not_treat_overlapping_chunks_as_complete() {
+    let mut item = StorageItemCapture::new(0, 0, 6);
+    item.prepare(6).unwrap();
+    // 重复收到第 3 个字节并丢失末字节，总接收量仍是 6，不能靠简单计数判定完整。
+    item.write_chunk(0, b"abc").unwrap();
+    item.write_chunk(2, b"cde").unwrap();
+    assert!(item.finish().is_err());
 }
 
 #[test]
@@ -1630,6 +1627,73 @@ fn workspace_status_classifies_content_without_extension_hints() {
 }
 
 #[test]
+fn status_sampling_reuses_the_buffer_without_reading_replacements_for_deletions() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("large"), vec![0; 70_000]).unwrap();
+    fs::write(dir.path().join("small"), b"abc").unwrap();
+    fs::write(dir.path().join("empty"), b"").unwrap();
+    let mut events = [
+        ("large", "modify"),
+        ("small", "modify"),
+        ("empty", "add"),
+        ("small", "delete"),
+    ]
+    .map(|(path, action)| {
+        serde_json::json!({
+            "tagName": "repositoryStatusFile",
+            "data": {"path": path, "action": action, "flagStaged": false, "type": "file"}
+        })
+    });
+    enrich_workspace_status_content_classification(dir.path().to_str().unwrap(), &mut events);
+    assert_eq!(events[0]["data"]["contentClassification"]["kind"], "binary");
+    assert_eq!(events[1]["data"]["contentClassification"]["kind"], "text");
+    assert_eq!(
+        events[2]["data"]["contentClassification"]["source"],
+        "empty"
+    );
+    assert_eq!(
+        events[3]["data"]["contentClassification"]["source"],
+        "unavailable"
+    );
+}
+
+#[test]
+fn workspace_text_reuses_the_prefix_and_checks_the_limit_before_classification() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("text");
+    let read = |limit| {
+        tauri::async_runtime::block_on(workspace::lore_read_workspace_text(
+            test_operation_context(),
+            dir.path().to_string_lossy().into_owned(),
+            "text".to_owned(),
+            Some(limit),
+        ))
+    };
+    let content = format!("{}界end", "a".repeat(65_535));
+    fs::write(&path, &content).unwrap();
+    assert_eq!(read(content.len() as u64).unwrap(), content);
+    fs::write(&path, b"\0\x01\0\x02").unwrap();
+    assert_eq!(read(3).unwrap_err().code, "workspace_text_too_large");
+    assert_eq!(read(4).unwrap_err().code, "workspace_text_unavailable");
+}
+
+#[test]
+fn workspace_reads_refuse_growth_and_shrinkage_after_sampling() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file");
+    for replacement in [b"short".as_slice(), b"longer than the original".as_slice()] {
+        fs::write(&path, b"original").unwrap();
+        let mut file = fs::File::open(&path).unwrap();
+        let mut sample = Vec::new();
+        classify_file_content(&mut file, 8, &mut sample).unwrap();
+        fs::write(&path, replacement).unwrap();
+        assert!(complete_workspace_read(file, 8, sample).is_err());
+        let reopened = fs::File::open(&path).unwrap();
+        assert!(complete_workspace_read(reopened, 8, Vec::new()).is_err());
+    }
+}
+
+#[test]
 fn revision_content_reading_preserves_storage_item_error_detail() {
     /*
      * Lore 0.10.1 把 storage 单项失败从 `data.errorCode` 字符串枚举改为
@@ -2098,8 +2162,14 @@ fn file_preview_envelope_preserves_metadata_and_payload() {
     })
     .expect("A valid preview should be encoded into an IPC envelope");
 
-    // 流式 IPC 直接切分该信封，因此这里固定头部长度、JSON 元数据和尾部原始载荷的
-    // 边界，防止后端传输方式变化时破坏前端稳定解码协议。
+    // 即使长度字段、JSON 或正文恰好被分到两条消息，拼合后的信封也必须完全一致。
+    let bytes = envelope.chunks(256 * 1024).next().unwrap();
+    assert_eq!(bytes.len(), envelope.len());
+    for size in [1, 3, 4, 5, 29, bytes.len() - 2, bytes.len()] {
+        assert_eq!(envelope.chunks(size).count(), bytes.len().div_ceil(size));
+        assert_eq!(envelope.chunks(size).flatten().collect::<Vec<_>>(), bytes);
+    }
+    let envelope = bytes;
     let metadata_length = u32::from_le_bytes(
         envelope[..4]
             .try_into()
@@ -2645,12 +2715,13 @@ fn ignore_rules_append_to_a_regular_loreignore_file() {
     let repository = tempfile::tempdir().expect("temporary repository should exist");
     fs::write(repository.path().join(".loreignore"), "*.log\n").unwrap();
 
-    let appended = lore_ignore_paths(
+    let appended = tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
         repository.path().to_string_lossy().into_owned(),
         vec!["Content/Hero.txt".to_owned()],
         false,
         None,
-    )
+    ))
     .expect("a regular ignore file inside the repository should be updated");
 
     assert_eq!(appended, vec!["Content/Hero.txt".to_owned()]);
@@ -2658,6 +2729,131 @@ fn ignore_rules_append_to_a_regular_loreignore_file() {
         fs::read_to_string(repository.path().join(".loreignore")).unwrap(),
         "*.log\nContent/Hero.txt\n"
     );
+}
+
+#[test]
+fn ignore_append_preserves_user_formatting_and_prefers_the_active_shared_file() {
+    let repository = tempfile::tempdir().unwrap();
+    let legacy = repository.path().join(".urcignore");
+    let primary = repository.path().join(".loreignore");
+    let append = || {
+        tauri::async_runtime::block_on(lore_ignore_paths(
+            test_operation_context(),
+            repository.path().to_string_lossy().into_owned(),
+            vec![
+                "Logs/a.log".to_owned(),
+                "tmp/bar.tmp".to_owned(),
+                "tmp/foo.tmp".to_owned(),
+            ],
+            true,
+            None,
+        ))
+        .unwrap()
+    };
+    let original = "\u{feff}  # keep this comment  \r\n\r\n  *.log  \r\n!important.log";
+    fs::write(&legacy, original).unwrap();
+    assert_eq!(append(), ["*.tmp"]);
+    assert!(!primary.exists());
+    assert!(append().is_empty());
+    let expected = format!("{original}\r\n*.tmp\r\n");
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), expected);
+
+    fs::write(&primary, "# shared\n").unwrap();
+    assert_eq!(append(), ["*.log", "*.tmp"]);
+    assert_eq!(
+        fs::read_to_string(&primary).unwrap(),
+        "# shared\n*.log\n*.tmp\n"
+    );
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), expected);
+}
+
+#[test]
+fn ignore_append_keeps_utf16_byte_order_and_rejects_invalid_input_without_rewriting() {
+    let repository = tempfile::tempdir().unwrap();
+    let ignore = repository.path().join(".loreignore");
+    let append = || {
+        tauri::async_runtime::block_on(lore_ignore_paths(
+            test_operation_context(),
+            repository.path().to_string_lossy().into_owned(),
+            vec!["Temp/a.tmp".to_owned()],
+            false,
+            None,
+        ))
+    };
+    for big_endian in [true, false] {
+        for bom in ["\u{feff}", ""] {
+            let encode = |text: &str| {
+                text.encode_utf16()
+                    .flat_map(|unit| {
+                        if big_endian {
+                            unit.to_be_bytes()
+                        } else {
+                            unit.to_le_bytes()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let original = format!("{bom}# generated files\r\n*.log\r\n");
+            fs::write(&ignore, encode(&original)).unwrap();
+            assert_eq!(append().unwrap(), ["Temp/a.tmp"]);
+            assert_eq!(
+                fs::read(&ignore).unwrap(),
+                encode(&format!("{original}Temp/a.tmp\r\n"))
+            );
+        }
+    }
+    fs::write(&ignore, [0xff, 0xfe, 0x41]).unwrap();
+    assert_eq!(append().unwrap_err().code, "ignore_read_failed");
+    assert_eq!(fs::read(&ignore).unwrap(), [0xff, 0xfe, 0x41]);
+}
+
+#[test]
+fn ignore_paths_match_literal_files_without_hiding_namesakes_or_interpreting_globs() {
+    for (path, unrelated) in [
+        ("trace.log", "folder/trace.log"),
+        ("#note.md", "note.md"),
+        ("!keep.txt", "keep.txt"),
+        ("Art/Hero[1].png", "Art/Hero1.png"),
+        ("Files/a{b,c}", "Files/ac"),
+        ("Folder/file ", "Folder/file"),
+        (" Temp/report", "Temp/report"),
+    ] {
+        let rule = build_ignore_rules(&[path.to_owned()], false)
+            .unwrap()
+            .remove(0);
+        let parsed = parse_repository_view(&rule);
+        assert!(
+            repository_view_excludes(&parsed, path),
+            "{path:?}: {rule:?}"
+        );
+        assert!(
+            !repository_view_excludes(&parsed, unrelated),
+            "{unrelated:?}: {rule:?}"
+        );
+    }
+    let rule = build_ignore_rules(&["source.x[1]".to_owned()], true)
+        .unwrap()
+        .remove(0);
+    let parsed = parse_repository_view(&rule);
+    assert!(repository_view_excludes(&parsed, "nested/other.x[1]"));
+    assert!(!repository_view_excludes(&parsed, "nested/other.x1"));
+}
+
+#[test]
+fn ignore_rules_reject_line_breaks_before_writing_any_part_of_a_selection() {
+    let repository = tempfile::tempdir().unwrap();
+    for by_extension in [false, true] {
+        let error = tauri::async_runtime::block_on(lore_ignore_paths(
+            test_operation_context(),
+            repository.path().to_string_lossy().into_owned(),
+            vec!["file.log".to_owned(), "notes.tmp\n*.bak".to_owned()],
+            by_extension,
+            None,
+        ))
+        .unwrap_err();
+        assert_eq!(error.code, "ignore_path_unrepresentable");
+        assert!(!repository.path().join(".loreignore").exists());
+    }
 }
 
 #[test]
@@ -2673,12 +2869,13 @@ fn instance_ignore_rules_go_to_the_lore_directory_and_never_touch_loreignore() {
     .unwrap();
     let path = repository.path().to_string_lossy().into_owned();
 
-    let appended = lore_ignore_paths(
+    let appended = tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
         path.clone(),
         vec!["Saved/Local.txt".to_owned(), "Saved/Other.txt".to_owned()],
         false,
         Some(true),
-    )
+    ))
     .expect("the instance ignore file should be written inside the Lore directory");
     assert_eq!(appended, vec!["Saved/Local.txt", "Saved/Other.txt"]);
     assert_eq!(
@@ -2695,17 +2892,25 @@ Saved/Other.txt
     );
 
     // Appending is idempotent and keeps what is already there.
-    let appended = lore_ignore_paths(
+    let appended = tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
         path.clone(),
         vec!["Saved/Local.txt".to_owned()],
         false,
         Some(true),
-    )
+    ))
     .unwrap();
     assert!(appended.is_empty());
 
     // An extension rule is generated the same way as for the repository file.
-    lore_ignore_paths(path, vec!["Saved/a.tmp".to_owned()], true, Some(true)).unwrap();
+    tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
+        path,
+        vec!["Saved/a.tmp".to_owned()],
+        true,
+        Some(true),
+    ))
+    .unwrap();
     assert_eq!(
         fs::read_to_string(repository.path().join(".lore").join("ignore")).unwrap(),
         "Saved/Local.txt
@@ -2720,18 +2925,18 @@ fn instance_ignore_rules_use_the_legacy_urc_directory_of_an_old_repository() {
     let repository = tempfile::tempdir().expect("temporary repository should exist");
     fs::create_dir(repository.path().join(".urc")).unwrap();
 
-    lore_ignore_paths(
+    tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
         repository.path().to_string_lossy().into_owned(),
         vec!["Local.txt".to_owned()],
         false,
         Some(true),
-    )
+    ))
     .expect("an old repository keeps its instance rules beside its own metadata");
 
     assert_eq!(
         fs::read_to_string(repository.path().join(".urc").join("ignore")).unwrap(),
-        "Local.txt
-"
+        "/Local.txt\n"
     );
     assert!(
         !repository.path().join(".lore").exists(),
@@ -2743,12 +2948,13 @@ fn instance_ignore_rules_use_the_legacy_urc_directory_of_an_old_repository() {
 fn instance_ignore_rules_need_an_existing_lore_directory() {
     // Without Lore metadata there is no instance to hold rules; the repository file is not a fallback.
     let repository = tempfile::tempdir().expect("temporary repository should exist");
-    let error = lore_ignore_paths(
+    let error = tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
         repository.path().to_string_lossy().into_owned(),
         vec!["Local.txt".to_owned()],
         false,
         Some(true),
-    )
+    ))
     .expect_err("a directory without Lore metadata has no instance ignore file");
     assert_eq!(error.code, "repository_metadata_missing");
     assert!(!repository.path().join(".loreignore").exists());
@@ -2763,12 +2969,13 @@ fn ignore_rules_refuse_a_loreignore_link_that_leaves_the_repository() {
     fs::write(&outside_rules, "keep\n").unwrap();
     std::os::unix::fs::symlink(&outside_rules, repository.path().join(".loreignore")).unwrap();
 
-    let error = lore_ignore_paths(
+    let error = tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
         repository.path().to_string_lossy().into_owned(),
         vec!["Content/Hero.txt".to_owned()],
         false,
         None,
-    )
+    ))
     .expect_err("an ignore file that leaves the repository must not be updated");
 
     assert_eq!(error.code, "repository_file_outside_repository");
@@ -3030,7 +3237,11 @@ fn revision_diff_accepts_empty_path_for_complete_revision() {
 
 #[test]
 fn targeted_revision_tree_walk_prunes_unrelated_directories_and_files() {
-    let paths = BTreeSet::from(["Content/Characters/Hero.glb".to_owned()]);
+    let paths = BTreeSet::from([
+        "Content.md",
+        "Content/Characters/Hero.glb",
+        "Scripts2/Main.rs",
+    ]);
 
     assert!(should_visit_revision_tree_node(0, "Content", Some(&paths)));
     assert!(should_visit_revision_tree_node(
@@ -3050,6 +3261,80 @@ fn targeted_revision_tree_walk_prunes_unrelated_directories_and_files() {
         Some(&paths)
     ));
     assert!(should_visit_revision_tree_node(0, "Scripts", None));
+    let one = BTreeSet::from(["Art/UI/Main.png"]);
+    assert!(should_visit_revision_tree_node(0, "Art", Some(&one)));
+    assert!(!should_visit_revision_tree_node(0, "Ar", Some(&one)));
+}
+
+#[test]
+fn real_revision_diff_recovers_only_requested_empty_files() {
+    let _operation_scope = test_operation_scope();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let path = root.to_string_lossy().into_owned();
+    initialize_repository(
+        &path,
+        "diff-scope",
+        "Scoped diff",
+        "lore-client-test",
+        None,
+        false,
+        None,
+    )
+    .unwrap();
+    let commit = |files: &[&str], message: &str| {
+        tauri::async_runtime::block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            files.iter().map(|file| file.to_string()).collect(),
+        ))
+        .unwrap();
+        committed_revision(
+            &tauri::async_runtime::block_on(lore_commit(
+                test_operation_context(),
+                path.clone(),
+                message.to_owned(),
+                None,
+            ))
+            .unwrap(),
+        )
+    };
+    fs::write(root.join("file.txt"), "before\n").unwrap();
+    let source = commit(&["file.txt"], "Baseline");
+    fs::create_dir(root.join("nested")).unwrap();
+    fs::write(root.join("file.txt"), "after\n").unwrap();
+    fs::write(root.join("nested/empty.txt"), "").unwrap();
+    fs::write(root.join("other.txt"), "").unwrap();
+    let target = commit(
+        &["file.txt", "nested/empty.txt", "other.txt"],
+        "Change file and add empty files",
+    );
+    let diff = |paths: &[&str]| {
+        let result = tauri::async_runtime::block_on(workspace::lore_revision_diff(
+            test_operation_context(),
+            path.clone(),
+            Some(source.clone()),
+            target.clone(),
+            paths.iter().map(|path| path.to_string()).collect(),
+            None,
+            None,
+            None,
+        ))
+        .unwrap();
+        result
+            .events
+            .iter()
+            .filter(|event| event["tagName"] == "fileDiff")
+            .map(|event| event["data"]["path"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(diff(&["file.txt"]), ["file.txt"]);
+    let mixed = diff(&["file.txt", "nested/empty.txt"]);
+    assert_eq!(mixed.len(), 2);
+    assert!(mixed.iter().any(|name| name == "file.txt"));
+    assert!(mixed.iter().any(|name| name == "nested/empty.txt"));
+    assert_eq!(diff(&[]).len(), 3);
+    release_repository_cache(root).unwrap();
 }
 
 #[test]
@@ -3071,7 +3356,7 @@ fn revision_diff_adds_empty_new_files_without_text_hunks() {
     ];
     let mut events = Vec::new();
 
-    supplement_structural_diff_events(&mut events, &source, &target, &[]);
+    supplement_structural_diff_events(&mut events, &source, &target, None);
 
     assert_eq!(
         events,
@@ -3094,9 +3379,89 @@ fn revision_diff_adds_empty_new_files_without_text_hunks() {
         &mut targeted_events,
         &source,
         &target,
-        &["empty.txt".to_owned()],
+        Some(&BTreeSet::from(["empty.txt"])),
     );
     assert_eq!(targeted_events, events);
+}
+
+#[test]
+fn revision_diff_invokes_tree_loaders_only_when_paths_are_missing() {
+    // 短读不会开启全局进度流，直接检查加载器才能准确区分零次调用与两次快速读取。
+    let mut events = vec![serde_json::json!({"tagName":"fileDiff","data":{"path":"file.txt"}})];
+    let mut paths = vec!["file.txt".to_owned()];
+    complete_revision_diff(&mut events, &paths, "before", "after", |_, _| {
+        panic!("a complete file patch must not load either tree")
+    })
+    .unwrap();
+    paths.push("empty.txt".to_owned());
+    for (selection, expected) in [
+        (paths.as_slice(), Some(BTreeSet::from(["empty.txt"]))),
+        (&[][..], None),
+    ] {
+        let mut visits = Vec::new();
+        complete_revision_diff(
+            &mut events,
+            selection,
+            "before",
+            "after",
+            |revision, missing| {
+                assert_eq!(missing, expected.as_ref());
+                visits.push(revision.to_owned());
+                Ok(Vec::new())
+            },
+        )
+        .unwrap();
+        assert_eq!(visits, ["before", "after"]);
+    }
+}
+
+#[test]
+fn revision_diff_only_visits_missing_paths_and_stops_scanning_at_the_patch_body() {
+    let events = vec![
+        serde_json::json!({"tagName":"fileDiff", "data":{
+            "path":"new.txt", "patch":"move from old.txt\nmove to new.txt\ndiff --git a/old.txt b/new.txt\n"
+        }}),
+        serde_json::json!({"tagName":"fileDiff", "data":{
+            "path":"shown.txt", "patch":"@@ -1 +1 @@\nmove from absent.txt\n"
+        }}),
+        serde_json::json!({"tagName":"fileDiff", "data":{
+            "path":"other.txt", "patch":"diff --git a/other.txt b/other.txt\nmove from empty.txt\n"
+        }}),
+    ];
+    let mut paths = vec![
+        "old.txt".to_owned(),
+        "new.txt".to_owned(),
+        "shown.txt".to_owned(),
+    ];
+    assert_eq!(missing_revision_diff_paths(&events, &[]), None);
+    assert_eq!(
+        missing_revision_diff_paths(&events, &paths),
+        Some(BTreeSet::new())
+    );
+    paths.extend([
+        "empty.txt".to_owned(),
+        "absent.txt".to_owned(),
+        "empty.txt".to_owned(),
+    ]);
+    let missing = missing_revision_diff_paths(&events, &paths).unwrap();
+    assert_eq!(missing, BTreeSet::from(["absent.txt", "empty.txt"]));
+    let file = |path: &str| RevisionTreeFile {
+        path: path.to_owned(),
+        size: 0,
+        address: String::new(),
+        repository: String::new(),
+    };
+    let mut completed = events;
+    supplement_structural_diff_events(
+        &mut completed,
+        &[file("absent.txt")],
+        &[file("empty.txt"), file("not-selected.txt")],
+        Some(&missing),
+    );
+    assert_eq!(completed.len(), 5);
+    assert_eq!(completed[3]["data"]["action"], "delete");
+    assert_eq!(completed[4]["data"]["action"], "add");
+    assert_eq!(completed[4]["data"]["path"], "empty.txt");
 }
 
 #[test]
@@ -3122,7 +3487,7 @@ fn revision_diff_supplement_reads_move_source_from_patch_header() {
         }
     })];
 
-    supplement_structural_diff_events(&mut events, &source, &target, &[]);
+    supplement_structural_diff_events(&mut events, &source, &target, None);
 
     // 来源路径由补丁头覆盖，集合差不得再伪造一个 Delete。
     assert_eq!(events.len(), 1);
@@ -3149,7 +3514,7 @@ fn revision_diff_supplement_keeps_binary_moves_without_hunks() {
         }
     })];
 
-    supplement_structural_diff_events(&mut events, &source, &target, &[]);
+    supplement_structural_diff_events(&mut events, &source, &target, None);
 
     assert_eq!(events.len(), 1);
     assert!(events
@@ -3181,7 +3546,7 @@ fn revision_diff_supplement_reports_move_source_without_a_from_path_field() {
         }
     })];
 
-    supplement_structural_diff_events(&mut events, &source, &target, &[]);
+    supplement_structural_diff_events(&mut events, &source, &target, None);
 
     // 空的 fromPath 不得取代补丁头成为来源路径。
     assert_eq!(events.len(), 1);
@@ -3206,7 +3571,7 @@ fn revision_diff_supplement_adds_delete_when_no_move_source_is_reported() {
         }
     })];
 
-    supplement_structural_diff_events(&mut events, &source, &target, &[]);
+    supplement_structural_diff_events(&mut events, &source, &target, None);
 
     // 没有来源证据时，集合差仍要补出 old.txt 的 Delete，不得静默吞掉删除。
     assert_eq!(events.len(), 2);
@@ -3217,72 +3582,79 @@ fn revision_diff_supplement_adds_delete_when_no_move_source_is_reported() {
 
 #[test]
 fn range_get_buffer_allocates_only_the_requested_range() {
-    let mut capture = RangeGetCapture::default();
-    prepare_range_get_buffer(&mut capture, 100, 4096, 24 * 1024 * 1024).expect("range is valid");
-    assert_eq!(capture.offset, 100);
-    assert_eq!(capture.size_content, 24 * 1024 * 1024);
-    assert_eq!(capture.bytes.len(), 4096);
-
-    // 请求越过内容末尾时收敛到内容边界，不读取或分配多余字节。
-    let mut tail = RangeGetCapture::default();
-    prepare_range_get_buffer(&mut tail, 24 * 1024 * 1024 - 100, 4096, 24 * 1024 * 1024)
-        .expect("range is valid");
-    assert_eq!(tail.bytes.len(), 100);
-
-    // length 为 0 表示读到内容结尾。
-    let mut to_end = RangeGetCapture::default();
-    prepare_range_get_buffer(&mut to_end, 500, 0, 1000).expect("range is valid");
-    assert_eq!(to_end.bytes.len(), 500);
-
-    // 起始偏移越过内容结尾必须被拒绝，不能静默返回空。
-    let mut past_end = RangeGetCapture::default();
-    assert!(prepare_range_get_buffer(&mut past_end, 1001, 0, 1000).is_err());
+    let size = 24 * 1024 * 1024;
+    for (offset, length, expected) in [
+        (100, 4096, 4096),
+        (size - 100, 4096, 100),
+        (size - 500, 0, 500),
+        (size, 1024, 0),
+    ] {
+        let mut item = StorageItemCapture::new(offset, length, size);
+        item.prepare(size).unwrap();
+        item.write_chunk(offset, &vec![7; expected]).unwrap();
+        assert_eq!(item.finish().unwrap(), vec![7; expected]);
+    }
+    assert!(StorageItemCapture::new(size + 1, 0, size)
+        .prepare(size)
+        .is_err());
 }
 
 #[test]
 fn range_get_chunk_writes_at_content_offset_within_the_range() {
-    let mut capture = RangeGetCapture::default();
-    prepare_range_get_buffer(&mut capture, 100, 10, 200).expect("range is valid");
-    copy_range_get_chunk(&mut capture, 102, b"abc").expect("chunk is in range");
-    assert_eq!(&capture.bytes[2..5], b"abc");
-    assert_eq!(capture.bytes[0], 0);
-
-    // 区间外的叶片拒绝写入，避免把相邻内容拼进错误的请求结果。
-    let mut before = RangeGetCapture::default();
-    prepare_range_get_buffer(&mut before, 100, 10, 200).expect("range is valid");
-    assert!(copy_range_get_chunk(&mut before, 90, b"abc").is_err());
-    let mut beyond = RangeGetCapture::default();
-    prepare_range_get_buffer(&mut beyond, 100, 10, 200).expect("range is valid");
-    assert!(copy_range_get_chunk(&mut beyond, 109, b"abc").is_err());
+    let mut item = StorageItemCapture::new(100, 10, 200);
+    item.prepare(200).unwrap();
+    assert!(item.write_chunk(90, b"abc").is_err());
+    assert!(item.write_chunk(109, b"abc").is_err());
+    item.write_chunk(102, b"abc").unwrap();
+    item.write_chunk(100, b"01").unwrap();
+    item.write_chunk(105, b"56789").unwrap();
+    assert_eq!(item.finish().unwrap(), b"01abc56789");
 }
 
 #[test]
-fn batch_range_items_are_buffered_and_checked_independently() {
-    let mut capture = BatchRangeGetCapture::default();
-    capture.items.insert(1, BatchRangeItemCapture::default());
-    capture.items.insert(2, BatchRangeItemCapture::default());
-    capture.items.get_mut(&1).expect("item exists").offset = 0;
-    capture.items.get_mut(&2).expect("item exists").offset = 4096;
-
-    prepare_batch_range_item_buffer(capture.items.get_mut(&1).expect("item exists"), 4096, 8192)
-        .expect("range is valid");
-    prepare_batch_range_item_buffer(capture.items.get_mut(&2).expect("item exists"), 4096, 8192)
-        .expect("range is valid");
-    assert_eq!(capture.items[&1].bytes.len(), 4096);
-    assert_eq!(capture.items[&2].bytes.len(), 4096);
-
-    copy_batch_range_item_chunk(capture.items.get_mut(&1).expect("item exists"), 64, b"a")
-        .expect("chunk is in range");
-    copy_batch_range_item_chunk(capture.items.get_mut(&2).expect("item exists"), 4100, b"b")
-        .expect("chunk is in range");
-    assert_eq!(capture.items[&1].bytes[64], b'a');
-    assert_eq!(capture.items[&2].bytes[4], b'b');
-    assert_eq!(capture.items[&1].bytes[0], 0);
-
-    // 一个 item 的越界叶片只拒绝该 item，不影响其余状态。
-    let bad = capture.items.get_mut(&2).expect("item exists");
-    assert!(copy_batch_range_item_chunk(bad, 8192, b"c").is_err());
-    assert_eq!(capture.items[&1].bytes[64], b'a');
+fn revision_changes_pair_repeated_moves_before_copies_and_keep_partitions_distinct() {
+    let file = |path: &str, address: &str, repository: &str| RevisionTreeFile {
+        path: path.to_owned(),
+        size: 1,
+        address: address.to_owned(),
+        repository: repository.to_owned(),
+    };
+    let source = [
+        file("a", "shared", "main"),
+        file("b", "shared", "main"),
+        file("c", "", "main"),
+        file("z", "old", "main"),
+    ];
+    let target = [
+        file("d", "shared", "main"),
+        file("e", "shared", "main"),
+        file("f", "shared", "main"),
+        file("g", "shared", "other"),
+        file("h", "", "main"),
+        file("i", "old", "main"),
+        file("z", "new", "main"),
+    ];
+    let changes = compare_revision_tree_files(&source, &target);
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| (
+                change.path.as_str(),
+                change.action,
+                change.source_path.as_deref()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("c", "delete", None),
+            ("d", "move", Some("a")),
+            ("e", "move", Some("b")),
+            ("f", "copy", None),
+            ("g", "add", None),
+            ("h", "add", None),
+            ("i", "copy", None),
+            ("z", "modify", None),
+        ]
+    );
 }
 
 #[test]

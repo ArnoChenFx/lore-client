@@ -474,7 +474,7 @@ fn parse_pak(bytes: &[u8]) -> Result<StructuredAssetPreview, AssetPreviewError> 
         let version = cursor.i32_le()?;
         let index_offset = cursor.u64_le()?;
         let index_size = cursor.u64_le()?;
-        let index_end = index_offset.checked_add(index_size).unwrap_or(u64::MAX);
+        let index_end = index_offset.saturating_add(index_size);
         let range_valid = index_end <= bytes.len() as u64;
         return Ok(archive(
             "Unreal Pak",
@@ -524,7 +524,7 @@ fn parse_quake_pak(bytes: &[u8]) -> Result<StructuredAssetPreview, AssetPreviewE
     let mut cursor = ByteCursor::with_position(bytes, 4)?;
     let directory_offset = cursor.u32_le()? as usize;
     let directory_size = cursor.u32_le()? as usize;
-    if directory_size % 64 != 0 {
+    if !directory_size.is_multiple_of(64) {
         return Err(AssetPreviewError::invalid(
             "Quake PAK",
             "directory size is not aligned to 64-byte entries",
@@ -553,7 +553,7 @@ fn parse_quake_pak(bytes: &[u8]) -> Result<StructuredAssetPreview, AssetPreviewE
         let name_length = raw_name.iter().position(|value| *value == 0).unwrap_or(56);
         let file_offset = directory.u32_le()? as u64;
         let file_size = directory.u32_le()? as u64;
-        let end = file_offset.checked_add(file_size).unwrap_or(u64::MAX);
+        let end = file_offset.saturating_add(file_size);
         if end > bytes.len() as u64 {
             return Err(AssetPreviewError::invalid(
                 "Quake PAK",
@@ -846,8 +846,8 @@ fn parse_godot_pck(bytes: &[u8]) -> Result<StructuredAssetPreview, AssetPreviewE
         } else {
             0
         };
-        let absolute_offset = file_base.checked_add(offset).unwrap_or(u64::MAX);
-        if absolute_offset.checked_add(size).unwrap_or(u64::MAX) > bytes.len() as u64 {
+        let absolute_offset = file_base.saturating_add(offset);
+        if absolute_offset.saturating_add(size) > bytes.len() as u64 {
             return Err(AssetPreviewError::invalid(
                 "Godot PCK",
                 "file entry exceeds container size",
@@ -969,8 +969,10 @@ fn read_unreal_fstring(
     })?;
     let bytes = cursor.take(byte_count)?;
     let mut units = bytes
-        .chunks_exact(2)
-        .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_le_bytes(*chunk))
         .collect::<Vec<_>>();
     if units.last() == Some(&0) {
         units.pop();

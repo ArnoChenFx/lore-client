@@ -566,7 +566,9 @@ export function useLocalChangeActions({
       if (applicationMode === 'browser-demo') {
         notify(
           t('browserDemoMode'),
-          t('status.demoWouldAppendIgnoreRule', { kind: byExtension ? t('extension') : t('path') }),
+          t(instanceOnly ? 'status.demoWouldAppendInstanceIgnoreRule' : 'status.demoWouldAppendIgnoreRule', {
+            kind: (byExtension ? t('extension') : t('path')).toLowerCase()
+          }),
           'warning'
         )
         return
@@ -583,9 +585,7 @@ export function useLocalChangeActions({
         label,
         (repository, operationContext) =>
           ignoreWorkspacePaths(repository.path, paths, byExtension, operationContext, instanceOnly),
-        operationMessage(
-          instanceOnly ? 'instanceIgnoreUpdatedUntrackedOnly' : 'loreignoreUpdatedTrackedFilesStill_c80a'
-        ),
+        operationMessage(instanceOnly ? 'instanceIgnoreUpdatedUntrackedOnly' : 'sharedIgnoreUpdatedUntrackedOnly'),
         'changes'
       )
     },

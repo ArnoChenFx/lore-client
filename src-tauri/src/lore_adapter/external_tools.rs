@@ -84,19 +84,15 @@ pub(super) fn validate_stage_paths(paths: Vec<String>) -> Result<Vec<String>, Lo
 /// 校验单个 Lore 仓库相对路径，禁止绝对路径、父目录跳转和平台路径前缀。
 pub(super) fn validate_repository_relative_path(path: &str) -> Result<PathBuf, LoreCommandError> {
     // 文件名中的外围空白属于身份；固定 Lore 只统一路径分隔符，不会 trim。
-    let mut normalized = path.replace('\\', "/");
+    let normalized = path.replace('\\', "/");
     // “./文件”仍是合法的仓库相对路径。前端会优先消除该前缀，这里再做一次
     // 防御性归一化，同时绝不放宽 “../” 跳转限制。
-    while let Some(stripped) = normalized.strip_prefix("./") {
-        normalized = stripped.to_owned();
-    }
-    let parsed = Path::new(&normalized);
-    let components = parsed.components().collect::<Vec<_>>();
+    let normalized = normalized.trim_start_matches("./");
+    let parsed = Path::new(normalized);
     let is_safe = !normalized.is_empty()
         && !parsed.is_absolute()
-        && !components.is_empty()
-        && components
-            .iter()
+        && parsed
+            .components()
             .all(|component| matches!(component, std::path::Component::Normal(_)));
 
     if !is_safe {
@@ -177,6 +173,15 @@ pub(super) fn validate_existing_workspace_file(
     relative_path: &str,
 ) -> Result<PathBuf, LoreCommandError> {
     let repository_path = validate_repository_path(repository_path)?;
+    validate_workspace_file_in_root(&repository_path, relative_path)
+}
+
+/// 批量扫描只解析一次仓库根目录。每个目标仍须单独校验相对路径、文件类型和
+/// 符号链接最终落点。调用方必须传入 validate_repository_path 返回的规范根路径。
+pub(super) fn validate_workspace_file_in_root(
+    repository_path: &Path,
+    relative_path: &str,
+) -> Result<PathBuf, LoreCommandError> {
     let relative_path = validate_repository_relative_path(relative_path)?;
     let requested_path = repository_path.join(relative_path);
     if !requested_path.is_file() {
@@ -197,7 +202,7 @@ pub(super) fn validate_existing_workspace_file(
             ),
         )
     })?;
-    if !target_path.starts_with(&repository_path) {
+    if !target_path.starts_with(repository_path) {
         return Err(LoreCommandError::new(
             "workspace_file_outside_repository",
             "The target file resolves outside the Lore repository",
@@ -866,8 +871,17 @@ pub(super) fn build_ignore_rules(
     by_extension: bool,
 ) -> Result<Vec<String>, LoreCommandError> {
     let mut rules = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for path in paths {
-        let rule = if by_extension {
+        // 路径合法不代表可以直接作为过滤文件的一行。Unix 文件名允许换行；
+        // 规则格式无法表示这种路径，必须在整批写入前拒绝，不能生成第二条规则。
+        if path.contains(['\r', '\n', '\0']) {
+            return Err(LoreCommandError::new(
+                "ignore_path_unrepresentable",
+                "An ignore rule cannot represent a path containing a line break or NUL",
+            ));
+        }
+        let (prefix, literal) = if by_extension {
             let extension = Path::new(path)
                 .extension()
                 .and_then(|value| value.to_str())
@@ -878,13 +892,32 @@ pub(super) fn build_ignore_rules(
                         format!("The file has no extension that can be ignored: {path}"),
                     )
                 })?;
-            format!("*.{extension}")
+            ("*.", extension)
         } else {
-            path.clone()
+            // 单个名字会匹配任意目录。按路径操作时锚定根文件，同时避免 # 和 !
+            // 开头的文件名被解释为注释或重新包含规则。
+            let anchored = !path.contains('/')
+                || path.starts_with(['#', '!'])
+                || path.starts_with(char::is_whitespace);
+            (if anchored { "/" } else { "" }, path.as_str())
         };
-        if !rules.iter().any(|current| current == &rule) {
-            rules.push(rule);
+        if !seen.insert(literal) {
+            continue;
         }
+        let mut rule = String::with_capacity(prefix.len() + literal.len());
+        rule.push_str(prefix);
+        for (index, ch) in literal.char_indices() {
+            // Lore 会 trim 整行。用字符类保护最后的空白，其余 glob 特殊字符按字面量匹配。
+            if ch.is_whitespace() && index + ch.len_utf8() == literal.len() {
+                rule.extend(['[', ch, ']']);
+            } else {
+                if matches!(ch, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
+                    rule.push('\\');
+                }
+                rule.push(ch);
+            }
+        }
+        rules.push(rule);
     }
     Ok(rules)
 }

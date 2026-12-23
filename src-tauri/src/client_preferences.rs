@@ -492,7 +492,7 @@ fn validate_preferences(preferences: &ClientPreferences) -> Result<(), LoreComma
         && preferences
             .workspace_layout
             .primary_width
-            .map_or(true, f64::is_finite)
+            .is_none_or(f64::is_finite)
         && preferences.local_changes_stage_split.is_finite()
         && preferences.local_changes_commit_message_height.is_finite()
         && preferences.revision_changes_browser_width.is_finite();
@@ -501,7 +501,7 @@ fn validate_preferences(preferences: &ClientPreferences) -> Result<(), LoreComma
         && preferences
             .workspace_layout
             .primary_width
-            .map_or(true, |width| width >= 240.0)
+            .is_none_or(|width| width >= 240.0)
         && (0.15..=0.85).contains(&preferences.local_changes_stage_split)
         && preferences.local_changes_commit_message_height > 0.0
         && preferences.revision_changes_browser_width >= 100.0;

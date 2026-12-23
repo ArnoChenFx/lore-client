@@ -279,7 +279,9 @@ const enUSDynamic = {
     demoWouldOpenPatchExternally:
       'The desktop app would hand a {{count}}-character real patch to the associated system app',
     demoWouldSavePatchDialog: 'The desktop app would open a native dialog to save a {{count}}-character patch',
-    demoWouldAppendIgnoreRule: 'The desktop app would append a {{kind}} rule to .loreignore',
+    demoWouldAppendIgnoreRule: 'The desktop app would add a shared ignore rule by {{kind}}.',
+    demoWouldAppendInstanceIgnoreRule:
+      'The desktop app would add an ignore rule by {{kind}} for this working copy only.',
     alreadyInstanceAnchor: '{{id}} is already the current instance anchor',
     demoWouldCheckoutRevision: 'The desktop app would check out {{branch}} to revision {{revision}}',
     branchSyncedToRevision: '{{branch}} was synced to {{revision}}',

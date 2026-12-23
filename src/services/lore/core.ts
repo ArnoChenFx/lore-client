@@ -230,6 +230,13 @@ function localizeCommandError(error: Partial<LoreCommandError>, command: string)
   if (error.code === 'invalid_lore_node_name') {
     return t('loreErrorInvalidNodeName')
   }
+  if (error.code === 'ignore_read_failed') return t('ignoreReadFailed')
+  if (error.code === 'ignore_write_failed') return t('ignoreWriteFailed')
+  if (error.code === 'ignore_path_unrepresentable') return t('ignorePathUnrepresentable')
+  if (error.code === 'ignore_extension_missing') return t('ignoreExtensionMissing')
+  if (error.code === 'workspace_text_read_failed') return t('workspaceTextReadFailed')
+  if (error.code === 'workspace_preview_read_failed') return t('workspacePreviewReadFailed')
+  if (error.code === 'storage_payload_invalid') return t('storagePayloadInvalid')
   if (error.code === 'invalid_repository_relative_path') {
     return t('invalidRepositoryRelativePath')
   }

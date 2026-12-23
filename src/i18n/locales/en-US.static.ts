@@ -531,9 +531,16 @@ const enUSStatic = {
   loreCoreFinishedCollectingUnreferencedContent: 'Lore Core finished collecting unreferenced content',
   loreCoreFinishedReadConsistency_86d2: 'Lore Core finished the read-only consistency check',
   loreCoreInitializationFailed: 'Lore Core initialization failed',
-  loreignoreUpdatedTrackedFilesStill_c80a: '.loreignore updated; tracked files will still appear in Lore status',
+  sharedIgnoreUpdatedUntrackedOnly: 'Shared ignore rules updated. They apply only to untracked files.',
   instanceIgnoreUpdatedUntrackedOnly:
-    'Instance ignore rules updated; they apply only to this working copy and only to files Lore does not track yet, and are never committed',
+    'These rules apply only to untracked files in this working copy and stay out of revisions.',
+  ignoreReadFailed: 'Could not read the existing ignore rules. Check the file encoding and read permissions.',
+  ignoreWriteFailed: 'Could not save the ignore rules. Check the write permissions for the directory.',
+  ignorePathUnrepresentable: 'An ignore rule cannot contain a line break or a null character.',
+  ignoreExtensionMissing: 'One or more selected files have no extension. Ignore them by path instead.',
+  workspaceTextReadFailed: 'Could not read the entire workspace file. Refresh and try again.',
+  workspacePreviewReadFailed: 'Could not read the preview file. Refresh and try again.',
+  storagePayloadInvalid: 'File data is incomplete or does not match the revision. Refresh and try again.',
   loreRemovesLocallyVisiblePointer_bb62:
     'Lore removes the locally visible pointer; when online it also archives the matching remote pointer.',
   loreRepository: 'Lore Repository',

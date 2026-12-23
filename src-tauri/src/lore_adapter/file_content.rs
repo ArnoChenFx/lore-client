@@ -7,7 +7,6 @@
 use std::{
     fs::File,
     io::{self, Read},
-    path::Path,
 };
 
 use serde::Serialize;
@@ -76,7 +75,7 @@ impl FileContentClassification {
         }
     }
 
-    /// Revision Tree 与 Stage 列表没有安全的范围读取能力，必须显式表示“尚未探测”。
+    /// 未读取正文的文件树、暂存项和缺少可靠样本的变更都显式表示“尚未探测”。
     pub(super) const fn deferred() -> Self {
         Self::unknown(FileContentClassificationSource::Deferred)
     }
@@ -87,38 +86,54 @@ impl FileContentClassification {
 /// 调用方必须在进入这里前完成仓库相对路径、普通文件和符号链接越界校验。函数使用已经
 /// 打开的句柄复核读取前后长度；若文件在采样期间缩放，则宁可返回 `unknown`，也不把来自
 /// 两个时刻的状态拼成一个确定结论。
-pub(super) fn classify_file_content(path: &Path) -> io::Result<FileContentClassification> {
-    let mut file = File::open(path)?;
-    let initial_size = file.metadata()?.len();
-    if initial_size == 0 {
-        return Ok(FileContentClassification::text(
-            FileContentClassificationSource::Empty,
-        ));
-    }
-
-    let requested = usize::try_from(initial_size.min(FILE_CONTENT_SAMPLE_LIMIT as u64))
-        .expect("64 KiB sampling limit always fits usize");
-    let mut sample = vec![0_u8; requested];
-    let mut read = 0;
-    while read < requested {
-        match file.read(&mut sample[read..])? {
-            0 => break,
-            count => read += count,
-        }
-    }
-    sample.truncate(read);
-
-    let final_size = file.metadata()?.len();
-    if final_size != initial_size || read != requested {
+pub(super) fn classify_file_content(
+    file: &mut File,
+    initial_size: u64,
+    sample: &mut Vec<u8>,
+) -> io::Result<FileContentClassification> {
+    let requested = initial_size.min(FILE_CONTENT_SAMPLE_LIMIT as u64);
+    // 同一轮 Status 复用调用方的缓冲。清空有效长度后再读，较短的下一个文件
+    // 不会混入上一个文件的尾部，行内文本读取也可以直接复用这段前缀。
+    sample.clear();
+    file.take(requested).read_to_end(sample)?;
+    if sample.len() as u64 != requested || file.metadata()?.len() != initial_size {
         return Ok(FileContentClassification::unknown(
             FileContentClassificationSource::ChangedDuringRead,
         ));
     }
+    Ok(classify_content_sample(sample, initial_size == requested))
+}
 
-    Ok(classify_content_sample(
-        &sample,
-        initial_size <= FILE_CONTENT_SAMPLE_LIMIT as u64,
-    ))
+/// 只补齐已经通过大小检查的正文。文本入口使用同一文件句柄保留分类前缀，
+/// 资产入口从空前缀开始。按已知长度限读，写入中的文件不能无限放大读取量，
+/// 缩短或增长都明确失败，避免把截断文本当作可写回的完整冲突内容。
+pub(super) fn complete_workspace_read(
+    mut file: File,
+    expected_size: u64,
+    mut bytes: Vec<u8>,
+) -> io::Result<Vec<u8>> {
+    let remaining = expected_size
+        .checked_sub(bytes.len() as u64)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Workspace prefix exceeds file size",
+            )
+        })?;
+    if remaining > 0 {
+        let additional = usize::try_from(remaining).map_err(io::Error::other)?;
+        bytes
+            .try_reserve_exact(additional)
+            .map_err(io::Error::other)?;
+        (&mut file).take(remaining).read_to_end(&mut bytes)?;
+    }
+    if bytes.len() as u64 != expected_size || file.metadata()?.len() != expected_size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Workspace file size changed while reading",
+        ));
+    }
+    Ok(bytes)
 }
 
 /// 仅根据一份有界样本分类；`sample_complete` 表示样本是否覆盖完整文件。
@@ -220,7 +235,7 @@ fn looks_like_utf16_without_bom(sample: &[u8]) -> bool {
     let mut odd_zero = 0usize;
     let mut even_text = 0usize;
     let mut odd_text = 0usize;
-    for pair in sample.chunks_exact(2) {
+    for pair in sample.as_chunks::<2>().0 {
         even_zero += usize::from(pair[0] == 0);
         odd_zero += usize::from(pair[1] == 0);
         even_text += usize::from(is_ascii_text_byte(pair[0]));

@@ -275,7 +275,8 @@ describe('instance ignore rules at the IPC boundary', () => {
       repositoryPath: '/tmp/project',
       paths: ['asset.psd'],
       byExtension: false,
-      instanceOnly: false
+      instanceOnly: false,
+      operationContext: expect.objectContaining({ requestId: expect.any(String), workspaceKey: '/tmp/project' })
     })
   })
 

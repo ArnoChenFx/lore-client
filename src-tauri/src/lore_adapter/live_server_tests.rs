@@ -960,8 +960,14 @@ fn live_loreignore_rule_hides_matching_files_from_status() {
         "trace.log should be pending before the rule: {before:?}"
     );
 
-    let rules = lore_ignore_paths(text(&repository), vec!["trace.log".to_owned()], false, None)
-        .expect("the ignore rule should be appended");
+    let rules = tauri::async_runtime::block_on(lore_ignore_paths(
+        test_operation_context(),
+        text(&repository),
+        vec!["trace.log".to_owned()],
+        false,
+        None,
+    ))
+    .expect("the ignore rule should be appended");
     evidence("rules appended", &rules);
     evidence(
         ".loreignore after rule",

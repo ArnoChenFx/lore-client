@@ -73,6 +73,13 @@ The repository picker stores order and appearance by workspace path. The View me
 
 `src/features/workspace-files/` requests one directory at a time through `lore_workspace_directory_entries`. Directory listings, previews and locks follow the active snapshot or selected file. Check for conflicts in both the UI and the action controller when adding a file mutation. Run `bun run test:ui` and `bun run test:visual` after navigation changes and verify both compact and pinned layouts.
 
+### Revision diffs and preview reads
+
+- `collect_revision_tree_files` sorts files by path before `compare_revision_tree_files` merges the lists. Moves and copies match on the repository partition and a nonempty content address. Each source can account for one move.
+- `lore_revision_diff` uses the patches Lore returns. A targeted diff checks the trees only for paths still missing, including empty files with no text hunks. An unfiltered request checks both full trees. The patch header supplies the source of a move.
+- The revision change list samples up to 256 files per batch and 4 KiB per object. Files with the same partition, address and size share one sample within a batch. Missing samples stay deferred. The selected file's diff loads on demand.
+- Store callbacks verify object sizes against the immutable tree before receiving bytes in the requested range. Full reads and thumbnail ranges require complete coverage before reporting success. The preview channel sends the length prefix, JSON metadata and payload in chunks of up to 256 KiB. The receiver reassembles them using the announced total length.
+
 ## Common development tasks
 
 ### Change the interface

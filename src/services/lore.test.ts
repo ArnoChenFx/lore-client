@@ -149,6 +149,28 @@ describe('Lore event adapter', () => {
     }
   })
 
+  it('localizes workspace, storage and ignore errors without exposing native diagnostics', async () => {
+    const cases = [
+      ['ignore_read_failed', 'ignoreReadFailed'],
+      ['ignore_write_failed', 'ignoreWriteFailed'],
+      ['ignore_path_unrepresentable', 'ignorePathUnrepresentable'],
+      ['ignore_extension_missing', 'ignoreExtensionMissing'],
+      ['workspace_text_read_failed', 'workspaceTextReadFailed'],
+      ['workspace_preview_read_failed', 'workspacePreviewReadFailed'],
+      ['storage_payload_invalid', 'storagePayloadInvalid']
+    ] as const
+    for (const language of ['en-US', 'zh-CN']) {
+      await i18n.changeLanguage(language)
+      for (const [code, key] of cases) {
+        const error = new LoreCommandClientError({ code, message: 'native diagnostic' }, 'lore_ignore_paths')
+        expect(error.code).toBe(code)
+        expect(error.message).toBe(i18n.t(key))
+        expect(error.message).not.toBe(key)
+        expect(error.message).not.toContain('native diagnostic')
+      }
+    }
+  })
+
   it('resolves the local default server and explicit environment overrides', () => {
     expect(resolveDefaultServerUrl(undefined)).toBe('lore://127.0.0.1:41337')
     expect(resolveDefaultServerUrl('   ')).toBe('lore://127.0.0.1:41337')

@@ -126,10 +126,10 @@ fn operation_scope_restores_nested_error_and_panic_context_on_a_reused_thread() 
         }
         assert_eq!(current_operation_context().unwrap(), outer);
 
-        let error: Result<(), LoreCommandError> = (|| {
+        let error: Result<(), LoreCommandError> = {
             let _scope = OperationContextScope::enter(test_operation_context());
             Err(LoreCommandError::new("expected_error", "Test failure"))
-        })();
+        };
         assert_eq!(error.unwrap_err().code, "expected_error");
         assert_eq!(current_operation_context().unwrap(), outer);
 

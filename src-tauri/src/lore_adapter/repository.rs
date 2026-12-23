@@ -818,12 +818,16 @@ pub(super) fn normalize_unstaged_structural_status(
         .map(str::to_owned)
         .collect::<Vec<_>>();
     if deleted_paths.is_empty() {
-        rewrite_unstaged_structural_status_events(
-            &mut result.events,
-            &[],
-            &BTreeMap::new(),
-            &missing_unstaged_adds,
-        );
+        // 常见的纯新增和修改无需建立移动索引或重写整份事件；只在确实遇到
+        // 扫描后消失的未暂存新增项时，才需要再遍历一次移除它们。
+        if !missing_unstaged_adds.is_empty() {
+            rewrite_unstaged_structural_status_events(
+                &mut result.events,
+                &[],
+                &BTreeMap::new(),
+                &missing_unstaged_adds,
+            );
+        }
         return result;
     }
 
@@ -877,7 +881,7 @@ pub(super) fn normalize_unstaged_structural_status(
                 .then(|| (path.to_owned(), size))
         })
         .collect::<Vec<_>>();
-    let workspace_hashes = hash_workspace_status_candidates(repository_path, &added_candidates);
+    let workspace_hashes = hash_workspace_status_candidates(repository_path, added_candidates);
     rewrite_unstaged_structural_status_events(
         &mut result.events,
         &baseline_files,
@@ -896,50 +900,58 @@ pub(super) fn enrich_workspace_status_content_classification(
     repository_path: &str,
     events: &mut [Value],
 ) {
+    let root = std::cell::LazyCell::new(|| validate_repository_path(repository_path).ok());
+    let mut sample = Vec::new();
+    let unavailable =
+        FileContentClassification::unknown(FileContentClassificationSource::Unavailable);
     for event in events {
-        if event.get("tagName").and_then(Value::as_str) != Some("repositoryStatusFile")
-            || event.pointer("/data/type").and_then(Value::as_str) == Some("directory")
-        {
+        if event.get("tagName").and_then(Value::as_str) != Some("repositoryStatusFile") {
             continue;
         }
-
-        let classification = if event.pointer("/data/flagStaged").and_then(Value::as_bool)
-            == Some(true)
-        {
-            FileContentClassification::deferred()
-        } else if let Some(path) = event.pointer("/data/path").and_then(Value::as_str) {
-            match validate_existing_workspace_file(repository_path, path).and_then(
-                |absolute_path| {
-                    classify_file_content(&absolute_path).map_err(|error| {
-                        LoreCommandError::new(
-                            "workspace_content_classification_unavailable",
-                            format!("Failed to sample workspace file {path}: {error}"),
-                        )
-                    })
-                },
-            ) {
-                Ok(classification) => classification,
-                Err(error) => {
-                    // 删除、权限变化或并发文件替换不应让完整 Status 失败。结构化 unknown
-                    // 会让前端继续尝试真实 Diff，而 debug 日志保留诊断上下文。
-                    log::debug!(
-                        "Workspace content classification unavailable for {path}: {}",
-                        error.message
-                    );
-                    FileContentClassification::unknown(FileContentClassificationSource::Unavailable)
-                }
-            }
-        } else {
-            FileContentClassification::unknown(FileContentClassificationSource::Unavailable)
+        let Some(data) = event.get_mut("data").and_then(Value::as_object_mut) else {
+            continue;
         };
-
-        if let Some(data) = event.get_mut("data").and_then(Value::as_object_mut) {
-            data.insert(
-                "contentClassification".to_owned(),
-                serde_json::to_value(classification)
-                    .expect("File content classification is always serializable"),
-            );
+        if data.get("type").and_then(Value::as_str) == Some("directory") {
+            continue;
         }
+        let classification = if data.get("flagStaged").and_then(Value::as_bool) == Some(true) {
+            FileContentClassification::deferred()
+        } else if data.get("action").and_then(Value::as_str) == Some("delete") {
+            // 删除事件对应的是基准内容。就算同名文件已重新出现，也不能拿它的
+            // 内容分类替代历史文件，或为了一个预期不存在的路径发起文件系统查询。
+            unavailable
+        } else if let (Some(path), Some(root)) =
+            (data.get("path").and_then(Value::as_str), root.as_ref())
+        {
+            let classification =
+                validate_workspace_file_in_root(root, path).and_then(|absolute_path| {
+                    fs::File::open(&absolute_path)
+                        .and_then(|mut file| {
+                            let size = file.metadata()?.len();
+                            classify_file_content(&mut file, size, &mut sample)
+                        })
+                        .map_err(|error| {
+                            LoreCommandError::new(
+                                "workspace_content_classification_unavailable",
+                                format!("Failed to sample workspace file {path}: {error}"),
+                            )
+                        })
+                });
+            classification.unwrap_or_else(|error| {
+                log::debug!(
+                    "Workspace content classification unavailable for {path}: {}",
+                    error.message
+                );
+                unavailable
+            })
+        } else {
+            unavailable
+        };
+        data.insert(
+            "contentClassification".to_owned(),
+            serde_json::to_value(classification)
+                .expect("File content classification is always serializable"),
+        );
     }
 }
 
@@ -1022,18 +1034,22 @@ pub(super) fn merge_staged_directory_deletes(
             entries.push(event);
         }
     }
-    result.events = result
-        .events
-        .into_iter()
-        .flat_map(|event| {
-            let entries = is_staged_status_event(&event, "directory", "delete")
-                .then(|| event["data"]["path"].as_str())
-                .flatten()
+    // 普通文件直接移入结果。只有展开的目录需要拼接子列表，避免为每一行分配单元素 Vec。
+    let mut merged = Vec::with_capacity(result.events.len());
+    for event in result.events {
+        if is_staged_status_event(&event, "directory", "delete") {
+            if let Some(entries) = event["data"]["path"]
+                .as_str()
                 .and_then(|path| children.remove(path))
-                .filter(|entries| !entries.is_empty());
-            entries.unwrap_or_else(|| vec![event])
-        })
-        .collect();
+                .filter(|entries| !entries.is_empty())
+            {
+                merged.extend(entries);
+                continue;
+            }
+        }
+        merged.push(event);
+    }
+    result.events = merged;
     result
 }
 
@@ -1079,12 +1095,7 @@ fn status_event_has_conflict(event: &Value) -> bool {
             "flagConflictTheirs",
         ]
         .iter()
-        .any(|flag| {
-            event
-                .pointer(&format!("/data/{flag}"))
-                .and_then(Value::as_bool)
-                == Some(true)
-        })
+        .any(|flag| event["data"][*flag].as_bool() == Some(true))
 }
 
 /// 通过 Lore 自身的流式文件哈希读取候选目标，避免为了识别大型资产移动而把正文整体
@@ -1092,13 +1103,19 @@ fn status_event_has_conflict(event: &Value) -> bool {
 /// 漂移时只放弃该候选的 Move 提升，仍可继续剔除已有 Tree 证据支持的幽灵 Delete。
 fn hash_workspace_status_candidates(
     repository_path: &str,
-    candidates: &[(String, u64)],
+    candidates: Vec<(String, u64)>,
 ) -> BTreeMap<String, String> {
+    if candidates.is_empty() {
+        return BTreeMap::new();
+    }
+    let Ok(root) = validate_repository_path(repository_path) else {
+        return BTreeMap::new();
+    };
     let validated = candidates
-        .iter()
+        .into_iter()
         .filter_map(|(relative_path, size)| {
-            match validate_existing_workspace_file(repository_path, relative_path) {
-                Ok(absolute_path) => Some((relative_path.clone(), *size, absolute_path)),
+            match validate_workspace_file_in_root(&root, &relative_path) {
+                Ok(absolute_path) => Some((relative_path, size, absolute_path)),
                 Err(error) => {
                     log::debug!(
                         "Skipping workspace move hash for {relative_path}: {}",
@@ -1164,13 +1181,17 @@ fn hash_workspace_status_candidates(
      * 避免 Windows 扩展路径在跨 FFI 序列化时出现额外前缀。大小仍需一致，防止哈希
      * 期间文件被外部编辑后把旧 Status 的目标误配成 Move。
      */
+    // 若返回条数不一致，仅凭顺序已无法证明各条记录的身份。保留原始增删事件。
+    if validated.len() != hashes.len() {
+        return BTreeMap::new();
+    }
     validated
-        .iter()
+        .into_iter()
         .zip(hashes)
         .filter_map(|((relative_path, expected_size, _), event)| {
             let size = event.pointer("/data/size").and_then(Value::as_u64)?;
             let hash = event.pointer("/data/hash").and_then(Value::as_str)?;
-            (*expected_size == size).then(|| (relative_path.clone(), hash.to_owned()))
+            (expected_size == size).then(|| (relative_path, hash.to_owned()))
         })
         .collect()
 }
@@ -1212,15 +1233,34 @@ pub(super) fn rewrite_unstaged_structural_status_events(
         .map(|(index, _)| index)
         .collect::<BTreeSet<_>>();
 
-    let address_hash = |address: &str| {
-        address
-            .split_once('-')
-            .map(|(hash, _)| hash)
-            .filter(|hash| hash.len() == 64 && hash.chars().any(|character| character != '0'))
-            .map(str::to_owned)
-    };
-    let mut deleted_by_content = BTreeMap::<(String, u64, bool), Vec<(usize, String)>>::new();
-    let mut added_by_content = BTreeMap::<(String, u64, bool), Vec<(usize, String)>>::new();
+    if !workspace_hashes.is_empty() {
+        promote_unique_status_moves(
+            events,
+            &baseline_by_path,
+            workspace_hashes,
+            &mut removed_indices,
+        );
+    }
+    if !removed_indices.is_empty() {
+        let mut index = 0;
+        events.retain(|_| {
+            let keep = !removed_indices.contains(&index);
+            index += 1;
+            keep
+        });
+    }
+}
+
+/// Status 与修订树对比的语义不同，工作区只接受唯一配对。键存在但值为 None
+/// 表示有多个候选，后续条目不能恢复其唯一性。只记录下标，无需复制每一条路径和哈希。
+fn promote_unique_status_moves(
+    events: &mut [Value],
+    baseline_by_path: &BTreeMap<&str, &RevisionTreeFile>,
+    workspace_hashes: &BTreeMap<String, String>,
+    removed_indices: &mut BTreeSet<usize>,
+) {
+    let mut deleted_by_content = HashMap::<(&str, u64, bool), Option<usize>>::new();
+    let mut added_by_content = HashMap::<(&str, u64, bool), Option<usize>>::new();
     for (index, event) in events.iter().enumerate() {
         if removed_indices.contains(&index)
             || event.get("tagName").and_then(Value::as_str) != Some("repositoryStatusFile")
@@ -1237,13 +1277,16 @@ pub(super) fn rewrite_unstaged_structural_status_events(
                 let Some(file) = baseline_by_path.get(path) else {
                     continue;
                 };
-                let Some(hash) = address_hash(&file.address) else {
+                let Some((hash, _)) = file.address.split_once('-') else {
                     continue;
                 };
+                if hash.len() != 64 || hash.bytes().all(|byte| byte == b'0') {
+                    continue;
+                }
                 deleted_by_content
                     .entry((hash, file.size, staged))
-                    .or_default()
-                    .push((index, path.to_owned()));
+                    .and_modify(|index| *index = None)
+                    .or_insert(Some(index));
             }
             Some("add") => {
                 let Some(hash) = workspace_hashes.get(path) else {
@@ -1253,40 +1296,30 @@ pub(super) fn rewrite_unstaged_structural_status_events(
                     continue;
                 };
                 added_by_content
-                    .entry((hash.clone(), size, staged))
-                    .or_default()
-                    .push((index, path.to_owned()));
+                    .entry((hash, size, staged))
+                    .and_modify(|index| *index = None)
+                    .or_insert(Some(index));
             }
             _ => {}
         }
     }
-
     for (content, deleted) in deleted_by_content {
-        let Some(added) = added_by_content.get(&content) else {
+        let (Some(deleted_index), Some(&Some(added_index))) =
+            (deleted, added_by_content.get(&content))
+        else {
             continue;
         };
-        if deleted.len() != 1 || added.len() != 1 {
-            continue;
-        }
-        let (deleted_index, source_path) = &deleted[0];
-        let (added_index, _) = &added[0];
-        let Some(data) = events[*added_index]
+        let source_path = events[deleted_index]["data"]["path"].clone();
+        let Some(data) = events[added_index]
             .get_mut("data")
             .and_then(Value::as_object_mut)
         else {
             continue;
         };
         data.insert("action".to_owned(), Value::String("move".to_owned()));
-        data.insert("fromPath".to_owned(), Value::String(source_path.clone()));
-        removed_indices.insert(*deleted_index);
+        data.insert("fromPath".to_owned(), source_path);
+        removed_indices.insert(deleted_index);
     }
-
-    let mut index = 0_usize;
-    events.retain(|_| {
-        let keep = !removed_indices.contains(&index);
-        index += 1;
-        keep
-    });
 }
 
 /// 在 Lore 的只读 RepositoryContext 中执行完整 Status 扫描。

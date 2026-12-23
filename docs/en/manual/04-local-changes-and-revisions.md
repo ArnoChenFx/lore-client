@@ -53,12 +53,13 @@ Depending on state and selection, the menu includes Open, External Diff/Merge, S
 Patch, Show in File Manager, Timeline, History, collaborative locks, Stage/Unstage,
 Discard, Stage all, Ignore paths/extensions, **Mergeability**, and Copy paths.
 
-**Ignore selected paths/extensions** writes the rule to the shared `.loreignore`.
-**Ignore selected paths/extensions on this instance only** writes it to this Instance's own
-`ignore` file in its Lore directory (`.lore/ignore`, or `.urc/ignore` in an old repository)
-instead. Those rules apply only to this working copy, are
-never committed, use the `.loreignore` syntax, and, like `.loreignore`, apply only to paths
-Lore does not track yet. They can only exclude: Lore skips a `!` line with a warning.
+**Ignore selected paths** applies to the selected locations. Ignoring `trace.log` at the repository root leaves files with that name in subdirectories visible. Use **Ignore selected extensions** to match files by extension in any directory.
+
+Shared rules go into `.loreignore` at the repository root. If the repository has only a legacy `.urcignore`, the client appends rules to that file. Existing comments, blank lines, encoding and line endings are preserved.
+
+**Ignore selected paths/extensions on this instance only** writes to `.lore/ignore` in this working copy, or `.urc/ignore` in a legacy repository. These rules stay out of revisions. Lore skips re-inclusion rules starting with `!` in this file and issues a warning.
+
+Both scopes apply only to files Lore does not yet track.
 
 **Mergeability** sets or clears Lore’s per-file mergeability override for the selected files
 and stages the change for the next Revision: **Mark as unmergeable** forces Lore to treat

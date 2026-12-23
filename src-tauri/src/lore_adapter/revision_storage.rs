@@ -143,7 +143,7 @@ pub(super) fn collect_revision_tree_files_at_paths(
     revision: &str,
     paths: &[String],
 ) -> Result<Vec<RevisionTreeFile>, LoreCommandError> {
-    let requested_paths = paths.iter().cloned().collect::<BTreeSet<_>>();
+    let requested_paths = paths.iter().map(String::as_str).collect::<BTreeSet<_>>();
     collect_revision_tree_files_filtered(repository_path, revision, Some(&requested_paths))
 }
 
@@ -151,18 +151,27 @@ pub(super) fn collect_revision_tree_files_at_paths(
 pub(super) fn should_visit_revision_tree_node(
     kind: u64,
     path: &str,
-    requested_paths: Option<&BTreeSet<String>>,
+    requested_paths: Option<&BTreeSet<&str>>,
 ) -> bool {
     let Some(requested_paths) = requested_paths else {
         return true;
     };
     match kind {
         // LoreNodeType::Directory
-        0 => requested_paths.iter().any(|target| {
-            target
-                .strip_prefix(path)
-                .is_some_and(|suffix| suffix.starts_with('/'))
-        }),
+        // 单文件预览最常见，直接比较前缀，避免为每个兄弟目录构造一次查找字符串。
+        0 if requested_paths.len() == 1 => requested_paths
+            .first()
+            .and_then(|target| target.strip_prefix(path))
+            .is_some_and(|suffix| suffix.starts_with('/')),
+        0 => {
+            // 同一目录的后代在有序集合中连续。下界必须带分隔符，否则名字相近的
+            // "Art.png" 可能排在 "Art/UI" 之前，遮住真正需要下钻的子树。
+            let prefix = format!("{path}/");
+            requested_paths
+                .range(prefix.as_str()..)
+                .next()
+                .is_some_and(|target| target.starts_with(&prefix))
+        }
         // LoreNodeType::File
         1 => requested_paths.contains(path),
         _ => false,
@@ -172,7 +181,7 @@ pub(super) fn should_visit_revision_tree_node(
 pub(super) fn collect_revision_tree_files_filtered(
     repository_path: &str,
     revision: &str,
-    requested_paths: Option<&BTreeSet<String>>,
+    requested_paths: Option<&BTreeSet<&str>>,
 ) -> Result<Vec<RevisionTreeFile>, LoreCommandError> {
     let repository_id = read_revision_repository_id(repository_path)?;
     let store = open_revision_storage(repository_path)?;
@@ -312,56 +321,194 @@ pub(super) fn collect_revision_tree_files_filtered(
     read_result
 }
 
-#[derive(Default)]
-pub(super) struct StorageGetCapture {
-    pub(super) contents: BTreeMap<u64, Vec<u8>>,
-    pub(super) error: Option<String>,
+/// Store 的三种读取共享一份字节收集逻辑。整读必须保留单项错误明细，区间读取
+/// 必须严格交付目标区间，列表采样则允许个别对象缺失，交由真实 Diff 再判断。
+#[derive(Clone, Copy, PartialEq)]
+enum StorageReadKind {
+    Content,
+    Range,
+    Sample,
 }
 
-/** 按 Header 的精确长度预分配单个 Store 内容缓冲，避免分块到达时反复扩容。 */
-pub(super) fn prepare_storage_get_buffer(
-    capture: &mut StorageGetCapture,
-    id: u64,
-    size_content: u64,
-) -> Result<(), String> {
-    let size = usize::try_from(size_content)
-        .map_err(|_| format!("Storage item {id} is too large for this platform"))?;
-    capture.contents.insert(id, vec![0; size]);
-    Ok(())
+/// 大小来自读取前已校验的不可变树。区间的 Header 同样报告完整对象大小，不能
+/// 拿它代替请求长度分配缓冲，也不能允许整读因意外 Header 突破文件预览预算。
+#[derive(Clone, Copy)]
+struct StorageRequest {
+    item: LoreStorageGetItem,
+    size: u64,
 }
 
-/**
- * 在 Lore callback 有效期内把借用字节直接复制到最终缓冲。
- *
- * 不能先调用 `serialize_lore_event`：Serde JSON 会把每个字节扩展成一个独立
- * `Value::Number`，几百 KiB 的资产就会制造几十 MiB 临时堆并持续抬高 Windows
- * Private Bytes。这个专用路径只保留一份连续 `Vec<u8>`。
- */
-pub(super) fn copy_storage_get_chunk(
-    capture: &mut StorageGetCapture,
-    id: u64,
-    offset: u64,
-    bytes: &[u8],
-) -> Result<(), String> {
-    let start = usize::try_from(offset)
-        .map_err(|_| format!("Storage item {id} has an invalid chunk offset"))?;
-    let end = start
-        .checked_add(bytes.len())
-        .ok_or_else(|| format!("Storage item {id} chunk range overflowed"))?;
-    let target = capture
-        .contents
-        .get_mut(&id)
-        .ok_or_else(|| format!("Storage item {id} returned data before its header"))?;
-    if end > target.len() {
-        return Err(format!(
-            "Storage item {id} returned a chunk beyond its declared content size"
-        ));
+impl StorageRequest {
+    fn new(file: &RevisionTreeFile, id: u64, length: u64) -> Result<Self, LoreCommandError> {
+        let partition = file.repository.parse().map_err(|_| {
+            LoreCommandError::new(
+                "invalid_repository_id",
+                format!("Revision file {} has an invalid repository ID", file.path),
+            )
+        })?;
+        let address = file.address.parse().map_err(|_| {
+            LoreCommandError::new(
+                "invalid_file_address",
+                format!("Revision file {} has an invalid content address", file.path),
+            )
+        })?;
+        Ok(Self {
+            size: file.size,
+            item: LoreStorageGetItem {
+                id,
+                partition,
+                address,
+                offset: 0,
+                length,
+                // 空 data_out 配合 streaming 直接消费回调内的叶片，避免 Lore 再组装一份正文。
+                streaming: 1,
+                local_cache: 0,
+                data_out: lore_revision::event::LoreBytesMut::default(),
+            },
+        })
     }
-    target[start..end].copy_from_slice(bytes);
-    Ok(())
 }
 
-/// The three raw-byte reads share one truthful, unwind-safe stream lifetime.
+/// 每个请求独立校验 Header、区间边界和实际覆盖范围。空文件的有效 Header 与
+/// 从未收到 Header 必须能区分，预分配时填入的零字节也不能算作已收到的数据。
+pub(super) struct StorageItemCapture {
+    offset: u64,
+    length: u64,
+    size: u64,
+    bytes: Option<Vec<u8>>,
+    contiguous: usize,
+    fragments: Vec<std::ops::Range<usize>>,
+}
+
+impl StorageItemCapture {
+    pub(super) fn new(offset: u64, length: u64, size: u64) -> Self {
+        Self {
+            offset,
+            length,
+            size,
+            bytes: None,
+            contiguous: 0,
+            fragments: Vec::new(),
+        }
+    }
+
+    pub(super) fn prepare(&mut self, size_content: u64) -> Result<(), String> {
+        if self.bytes.is_some() {
+            return Err("Lore store returned a duplicate item header".to_owned());
+        }
+        if size_content != self.size {
+            return Err(format!(
+                "Store content size {size_content} differs from the revision tree size {}",
+                self.size
+            ));
+        }
+        let available = self
+            .size
+            .checked_sub(self.offset)
+            .ok_or("Lore store range read starts past the content end")?;
+        // Lore 用长度零表示从 offset 一直读到结尾。
+        let requested = if self.length == 0 {
+            available
+        } else {
+            self.length.min(available)
+        };
+        let size = usize::try_from(requested)
+            .map_err(|_| "Lore store read exceeds this platform's size limits")?;
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(size)
+            .map_err(|_| "Failed to allocate a Lore store buffer")?;
+        // Header 后保存裁到对象末尾的实际长度。正常顺序交付直接追加到保留的
+        // 空间，不必先把整份资产清零一遍。仅在乱序到达时填充尚未收到的区间。
+        self.length = requested;
+        self.bytes = Some(bytes);
+        Ok(())
+    }
+
+    pub(super) fn write_chunk(&mut self, offset: u64, bytes: &[u8]) -> Result<(), String> {
+        let target = self
+            .bytes
+            .as_mut()
+            .ok_or("Lore store returned data before its header")?;
+        let start = offset
+            .checked_sub(self.offset)
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or("Lore store chunk starts outside the requested range")?;
+        let end = start
+            .checked_add(bytes.len())
+            .ok_or("Lore store chunk offset overflowed")?;
+        if end as u64 > self.length {
+            return Err("Lore store returned a chunk beyond its declared content size".to_owned());
+        }
+        if start == target.len() {
+            target.extend_from_slice(bytes);
+        } else {
+            if end > target.len() {
+                target.resize(end, 0);
+            }
+            target[start..end].copy_from_slice(bytes);
+        }
+        // 固定版本按偏移顺序交付，无需给每个叶片另建记录。仅在乱序时记下额外
+        // 区间，结束后再检查缺口和重叠，避免按字节求和时重复分块掩盖数据丢失。
+        if start == self.contiguous {
+            self.contiguous = end;
+        } else if !bytes.is_empty() {
+            self.fragments.push(start..end);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self) -> Result<Vec<u8>, String> {
+        let bytes = self.bytes.ok_or("Lore store did not return a header")?;
+        self.fragments.sort_unstable_by_key(|range| range.start);
+        for range in self.fragments {
+            if range.start != self.contiguous {
+                return Err("Lore store returned overlapping or incomplete chunks".to_owned());
+            }
+            self.contiguous = range.end;
+        }
+        if self.contiguous as u64 != self.length {
+            return Err(format!(
+                "Lore store returned {} bytes, expected {}",
+                self.contiguous, self.length
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Default)]
+struct StorageGetCapture {
+    items: BTreeMap<u64, StorageItemCapture>,
+    events: Vec<Value>,
+    error: Option<String>,
+}
+
+impl StorageGetCapture {
+    fn item(&mut self, id: u64) -> Result<&mut StorageItemCapture, String> {
+        self.items
+            .get_mut(&id)
+            .ok_or_else(|| format!("Lore store returned an unrequested item {id}"))
+    }
+
+    fn receive(&mut self, event: &LoreEvent, kind: StorageReadKind) -> Result<(), String> {
+        match event {
+            LoreEvent::StorageGetHeader(data) => self.item(data.id)?.prepare(data.size_content)?,
+            LoreEvent::StorageGetData(data) => {
+                // SAFETY: Lore 保证借用仅在当前回调期间有效。字节直接拷贝到最终缓冲，
+                // 不穿过 JSON 序列化，也不在回调结束后保存该视图。
+                let bytes = unsafe { data.bytes.as_slice() };
+                self.item(data.id)?.write_chunk(data.offset, bytes)?;
+            }
+            LoreEvent::StorageGetItemComplete(data) if data.error.error_code == 0 => {}
+            _ if kind == StorageReadKind::Content => self.events.push(serialize_lore_event(event)),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// 三种原始字节读取共享一次操作生命周期，捕获或校验失败时也必须关闭操作流。
 struct StorageOperationStream {
     context: OperationContext,
     operation_id: String,
@@ -401,8 +548,7 @@ impl StorageOperationStream {
         });
     }
 
-    // Payload validation is part of the operation: a successful Lore status alone
-    // cannot close the stream successfully before capture/header/size checks finish.
+    // 回调状态与数据完整性都通过后才能发送成功终态。
     fn finish<T>(
         mut self,
         status: i32,
@@ -440,59 +586,32 @@ impl Drop for StorageOperationStream {
     }
 }
 
-/**
- * 执行低层 Store Get，同时让二进制载荷绕过通用 JSON 事件收集器。
- *
- * Header、完成状态与错误仍保留为普通事件，因而既不改变结构化错误语义，也不丢失
- * 操作流诊断；只有体积最大的 `StorageGetData` 被直接聚合为连续字节。
- */
-pub(super) fn run_storage_get_operation(
+/// 整读、缩略图区间和批量前缀读取都走同一个 Store 回调，避免三套状态机对
+/// 短读、越界和失败终态的处理发生分歧。回调只持有独立缓冲，永不借用调用栈。
+fn run_storage_get_operation(
     handle: LoreStore,
-    items: Vec<LoreStorageGetItem>,
-) -> Result<(LoreOperationResult, BTreeMap<u64, Vec<u8>>), LoreCommandError> {
-    let context = current_operation_context()?;
-    let stream = StorageOperationStream::new(context.clone());
-    let started_at = stream.started_at;
-
-    let events = Arc::new(Mutex::new(Vec::<Value>::new()));
-    let capture = Arc::new(Mutex::new(StorageGetCapture::default()));
-    let event_target = Arc::clone(&events);
+    requests: Vec<StorageRequest>,
+    kind: StorageReadKind,
+) -> Result<BTreeMap<u64, Vec<u8>>, LoreCommandError> {
+    let stream = StorageOperationStream::new(current_operation_context()?);
+    let mut capture = StorageGetCapture::default();
+    let mut items = Vec::with_capacity(requests.len());
+    for StorageRequest { item, size } in requests {
+        capture.items.insert(
+            item.id,
+            StorageItemCapture::new(item.offset, item.length, size),
+        );
+        items.push(item);
+    }
+    let capture = Arc::new(Mutex::new(capture));
     let capture_target = Arc::clone(&capture);
     let callback: LoreEventCallback = Some(Box::new(move |event: &LoreEvent| {
-        let payload_handled = match event {
-            LoreEvent::StorageGetHeader(data) => {
-                if let Ok(mut target) = capture_target.lock() {
-                    if target.error.is_none() {
-                        target.error =
-                            prepare_storage_get_buffer(&mut target, data.id, data.size_content)
-                                .err();
-                    }
-                }
-                false
+        if let Ok(mut target) = capture_target.lock() {
+            if target.error.is_none() {
+                target.error = target.receive(event, kind).err();
             }
-            LoreEvent::StorageGetData(data) => {
-                if let Ok(mut target) = capture_target.lock() {
-                    if target.error.is_none() {
-                        // SAFETY: Lore 明确保证该借用视图在当前 callback 调用期间有效。
-                        let bytes = unsafe { data.bytes.as_slice() };
-                        target.error =
-                            copy_storage_get_chunk(&mut target, data.id, data.offset, bytes).err();
-                    }
-                }
-                true
-            }
-            _ => false,
-        };
-        if payload_handled {
-            return;
-        }
-
-        let serialized = serialize_lore_event(event);
-        if let Ok(mut target) = event_target.lock() {
-            target.push(serialized);
         }
     }));
-
     let status = lore::runtime().block_on(lore::storage::get::get(
         LoreGlobalArgs::default(),
         LoreStorageGetArgs {
@@ -501,120 +620,17 @@ pub(super) fn run_storage_get_operation(
         },
         callback,
     ));
-    stream.finish(status, || {
-        let events = {
-            let mut target = events.lock().map_err(|_| {
-                LoreCommandError::new(
-                    "event_collector_poisoned",
-                    "The Lore event collector state is poisoned",
-                )
-            })?;
-            std::mem::take(&mut *target)
-        };
-        let capture = {
-            let mut target = capture.lock().map_err(|_| {
-                LoreCommandError::new(
-                    "storage_capture_poisoned",
-                    "The Lore storage payload collector state is poisoned",
-                )
-            })?;
-            std::mem::take(&mut *target)
-        };
-        if let Some(error) = capture.error {
-            return Err(LoreCommandError::new("storage_payload_invalid", error));
-        }
-
-        Ok((
-            LoreOperationResult {
-                request_id: context.request_id,
-                workspace_key: context.workspace_key,
-                operation: "storage.get",
-                status,
-                duration_ms: started_at.elapsed().as_millis(),
-                events,
-            },
-            capture.contents,
-        ))
-    })
+    finish_storage_get(stream, status, &capture, kind)
 }
 
-/// 单次区间请求的捕获状态。
-///
-/// 与整读的 `StorageGetCapture` 不同，这里只预分配请求区间大小的缓冲：Header 始终
-/// 报告完整内容大小，但区间请求只交付触及的叶片，按内容偏移换算到区间内写入。
-#[derive(Default)]
-pub(super) struct RangeGetCapture {
-    /// 请求区间的起始内容偏移。
-    pub(super) offset: u64,
-    /// 请求区间内已收到的连续字节。
-    pub(super) bytes: Vec<u8>,
-    /// Header 报告的完整内容大小；用于把请求区间收敛到真实内容边界。
-    pub(super) size_content: u64,
-    /// Header 是否到达；未到达时返回空缓冲区必须报错而不是伪装成 EOF。
-    pub(super) header_seen: bool,
-    pub(super) error: Option<String>,
-}
-
-/// 执行单次 Store 区间读取，只分配请求范围大小的缓冲。
-///
-/// Header 与完成状态仍通过与整读相同的 operation stream 上报，保持诊断一致性；
-/// 只有体积最大的 `StorageGetData` 被直接聚合为区间字节，不进入通用 JSON 收集器。
-pub(super) fn run_storage_range_get_operation(
-    handle: LoreStore,
-    item: LoreStorageGetItem,
-) -> Result<Vec<u8>, LoreCommandError> {
-    let stream = StorageOperationStream::new(current_operation_context()?);
-
-    let requested_offset = item.offset;
-    let requested_length = item.length;
-    let capture = Arc::new(Mutex::new(RangeGetCapture::default()));
-    let capture_target = Arc::clone(&capture);
-    let callback: LoreEventCallback = Some(Box::new(move |event: &LoreEvent| {
-        match event {
-            LoreEvent::StorageGetHeader(data) => {
-                if let Ok(mut target) = capture_target.lock() {
-                    if target.error.is_none() {
-                        target.error = prepare_range_get_buffer(
-                            &mut target,
-                            requested_offset,
-                            requested_length,
-                            data.size_content,
-                        )
-                        .err();
-                    }
-                }
-            }
-            LoreEvent::StorageGetData(data) => {
-                if let Ok(mut target) = capture_target.lock() {
-                    if target.error.is_none() {
-                        // SAFETY: Lore 明确保证该借用视图在当前 callback 调用期间有效。
-                        let bytes = unsafe { data.bytes.as_slice() };
-                        target.error = copy_range_get_chunk(&mut target, data.offset, bytes).err();
-                    }
-                }
-            }
-            _ => {}
-        }
-    }));
-
-    let status = lore::runtime().block_on(lore::storage::get::get(
-        LoreGlobalArgs::default(),
-        LoreStorageGetArgs {
-            handle,
-            items: LoreArray::from_vec(vec![item]),
-        },
-        callback,
-    ));
-    finish_storage_range_get(stream, status, &capture, requested_offset, requested_length)
-}
-
-fn finish_storage_range_get(
+fn finish_storage_get(
     stream: StorageOperationStream,
     status: i32,
-    capture: &Mutex<RangeGetCapture>,
-    requested_offset: u64,
-    requested_length: u64,
-) -> Result<Vec<u8>, LoreCommandError> {
+    capture: &Mutex<StorageGetCapture>,
+    kind: StorageReadKind,
+) -> Result<BTreeMap<u64, Vec<u8>>, LoreCommandError> {
+    let context = stream.context.clone();
+    let started_at = stream.started_at;
     stream.finish(status, || {
         let capture = {
             let mut target = capture.lock().map_err(|_| {
@@ -628,242 +644,47 @@ fn finish_storage_range_get(
         if let Some(error) = capture.error {
             return Err(LoreCommandError::new("storage_payload_invalid", error));
         }
-
         if status != 0 {
+            // 先报告上游的具体失败原因。失败请求可以没有 Header 或只返回部分
+            // 叶片，不能让后面的完整性检查把 PayloadNotFound 等真实错误盖掉。
+            if kind == StorageReadKind::Content {
+                ensure_operation_success(
+                    &LoreOperationResult {
+                        request_id: context.request_id,
+                        workspace_key: context.workspace_key,
+                        operation: "storage.get",
+                        status,
+                        duration_ms: started_at.elapsed().as_millis(),
+                        events: capture.events,
+                    },
+                    "Read revision file content",
+                )?;
+            }
             return Err(LoreCommandError::new(
                 "storage_get_failed",
                 format!("Lore store range read failed with status {status}"),
             ));
         }
-
-        // 起始偏移越界由 Lore 以 INVALID_ARGUMENTS 拒绝；这里只收敛“读到结尾”的请求。
-        if !capture.header_seen {
-            return Err(LoreCommandError::new(
-                "storage_payload_invalid",
-                "Lore store range read returned data without a header",
-            ));
-        }
-        let available = capture.size_content.saturating_sub(requested_offset);
-        let expected = if requested_length == 0 {
-            available
-        } else {
-            available.min(requested_length)
-        };
-        if capture.bytes.len() != expected as usize {
-            return Err(LoreCommandError::new(
-                "storage_payload_invalid",
-                format!(
-                    "Lore store range read returned {} bytes, expected {expected}",
-                    capture.bytes.len()
-                ),
-            ));
-        }
-        Ok(capture.bytes)
-    })
-}
-
-/** 按请求区间（而非完整内容）预分配区间读取缓冲。 */
-pub(super) fn prepare_range_get_buffer(
-    capture: &mut RangeGetCapture,
-    offset: u64,
-    length: u64,
-    size_content: u64,
-) -> Result<(), String> {
-    capture.offset = offset;
-    capture.size_content = size_content;
-    capture.header_seen = true;
-    if offset > size_content {
-        return Err("Lore store range read starts past the content end".to_owned());
-    }
-    let available = size_content - offset;
-    let requested = if length == 0 {
-        available
-    } else {
-        available.min(length)
-    };
-    let size = usize::try_from(requested)
-        .map_err(|_| "Lore store range read exceeds this platform's size limits")?;
-    capture.bytes = vec![0; size];
-    Ok(())
-}
-
-/** 把内容内偏移换算到请求区间内写入，校验越界。 */
-pub(super) fn copy_range_get_chunk(
-    capture: &mut RangeGetCapture,
-    offset: u64,
-    bytes: &[u8],
-) -> Result<(), String> {
-    if bytes.is_empty() {
-        return Ok(());
-    }
-    let local = offset
-        .checked_sub(capture.offset)
-        .ok_or_else(|| "Lore store range chunk starts before the requested offset")?;
-    let end = local
-        .checked_add(bytes.len() as u64)
-        .ok_or_else(|| "Lore store range chunk offset overflowed")?;
-    if end > capture.bytes.len() as u64 {
-        return Err("Lore store range chunk exceeds the requested range".to_owned());
-    }
-    capture.bytes[local as usize..end as usize].copy_from_slice(bytes);
-    Ok(())
-}
-
-/// 批量区间请求中单个 item 的捕获状态；与单 item 的 `RangeGetCapture` 语义一致。
-#[derive(Default)]
-pub(super) struct BatchRangeItemCapture {
-    /// 请求区间的起始内容偏移。
-    pub(super) offset: u64,
-    /// 请求区间内已收到的连续字节。
-    pub(super) bytes: Vec<u8>,
-    /// Header 报告的完整内容大小；用于把请求区间收敛到真实内容边界。
-    pub(super) size_content: u64,
-}
-
-/// 批量区间请求的捕获状态，按调用方 id 键控。
-#[derive(Default)]
-pub(super) struct BatchRangeGetCapture {
-    pub(super) items: BTreeMap<u64, BatchRangeItemCapture>,
-    pub(super) error: Option<String>,
-}
-
-/**
- * 一次 Store 调用批量读取多个内容区间。
- *
- * 与单 item 版本共享相同的 Header/Data 语义：Header 始终报告完整内容大小，区间
- * 请求只交付触及的叶片。每个 item 独立预分配请求区间大小的缓冲，供列表阶段批量
- * 采样分类使用，避免为整份内容复制内存。
- */
-pub(super) fn run_storage_range_get_batch_operation(
-    handle: LoreStore,
-    items: Vec<LoreStorageGetItem>,
-) -> Result<BTreeMap<u64, Vec<u8>>, LoreCommandError> {
-    let stream = StorageOperationStream::new(current_operation_context()?);
-
-    let requested = items
-        .iter()
-        .map(|item| (item.id, (item.offset, item.length)))
-        .collect::<BTreeMap<_, _>>();
-    let capture = Arc::new(Mutex::new(BatchRangeGetCapture::default()));
-    let capture_target = Arc::clone(&capture);
-    let callback: LoreEventCallback = Some(Box::new(move |event: &LoreEvent| {
-        match event {
-            LoreEvent::StorageGetHeader(data) => {
-                if let Ok(mut target) = capture_target.lock() {
-                    if target.error.is_none() {
-                        target.error = (|| {
-                            let (offset, length) = *requested.get(&data.id).ok_or_else(|| {
-                                format!(
-                                    "Storage item {} returned a header it did not request",
-                                    data.id
-                                )
-                            })?;
-                            let item = target.items.entry(data.id).or_default();
-                            item.offset = offset;
-                            prepare_batch_range_item_buffer(item, length, data.size_content)
-                        })()
-                        .err();
-                    }
+        let mut contents = BTreeMap::new();
+        for (id, item) in capture.items {
+            match item.finish() {
+                Ok(bytes) => {
+                    contents.insert(id, bytes);
+                }
+                // 列表仅使用完整的样本；丢失的前缀保持 deferred，不能把填充零当作二进制证据。
+                Err(error) if kind == StorageReadKind::Sample => {
+                    log::debug!("Skipping incomplete storage sample {id}: {error}");
+                }
+                Err(error) => {
+                    return Err(LoreCommandError::new(
+                        "storage_payload_invalid",
+                        format!("Storage item {id}: {error}"),
+                    ))
                 }
             }
-            LoreEvent::StorageGetData(data) => {
-                if let Ok(mut target) = capture_target.lock() {
-                    if target.error.is_none() {
-                        // SAFETY: Lore 明确保证该借用视图在当前 callback 调用期间有效。
-                        let bytes = unsafe { data.bytes.as_slice() };
-                        target.error = (|| {
-                            let item = target.items.get_mut(&data.id).ok_or_else(|| {
-                                format!("Storage item {} returned data before its header", data.id)
-                            })?;
-                            copy_batch_range_item_chunk(item, data.offset, bytes)
-                        })()
-                        .err();
-                    }
-                }
-            }
-            _ => {}
         }
-    }));
-
-    let status = lore::runtime().block_on(lore::storage::get::get(
-        LoreGlobalArgs::default(),
-        LoreStorageGetArgs {
-            handle,
-            items: LoreArray::from_vec(items),
-        },
-        callback,
-    ));
-    stream.finish(status, || {
-        let capture = {
-            let mut target = capture.lock().map_err(|_| {
-                LoreCommandError::new(
-                    "storage_capture_poisoned",
-                    "The Lore storage payload collector state is poisoned",
-                )
-            })?;
-            std::mem::take(&mut *target)
-        };
-        if let Some(error) = capture.error {
-            return Err(LoreCommandError::new("storage_payload_invalid", error));
-        }
-
-        if status != 0 {
-            return Err(LoreCommandError::new(
-                "storage_get_failed",
-                format!("Lore store batch range read failed with status {status}"),
-            ));
-        }
-
-        Ok(capture
-            .items
-            .into_iter()
-            .map(|(id, item)| (id, item.bytes))
-            .collect())
+        Ok(contents)
     })
-}
-
-/** 按请求区间（而非完整内容）预分配批量区间读取缓冲。 */
-pub(super) fn prepare_batch_range_item_buffer(
-    item: &mut BatchRangeItemCapture,
-    length: u64,
-    size_content: u64,
-) -> Result<(), String> {
-    item.size_content = size_content;
-    if item.offset > size_content {
-        return Err("Lore store range read starts past the content end".to_owned());
-    }
-    let available = size_content - item.offset;
-    let requested = if length == 0 {
-        available
-    } else {
-        available.min(length)
-    };
-    let size = usize::try_from(requested)
-        .map_err(|_| "Lore store range read exceeds this platform's size limits")?;
-    item.bytes = vec![0; size];
-    Ok(())
-}
-
-/** 把内容内偏移换算到批量区间内写入，校验越界。 */
-pub(super) fn copy_batch_range_item_chunk(
-    item: &mut BatchRangeItemCapture,
-    offset: u64,
-    bytes: &[u8],
-) -> Result<(), String> {
-    if bytes.is_empty() {
-        return Ok(());
-    }
-    let local = offset
-        .checked_sub(item.offset)
-        .ok_or_else(|| "Lore store range chunk starts before the requested offset")?;
-    let end = local
-        .checked_add(bytes.len() as u64)
-        .ok_or_else(|| "Lore store range chunk offset overflowed")?;
-    if end > item.bytes.len() as u64 {
-        return Err("Lore store range chunk exceeds the requested range".to_owned());
-    }
-    item.bytes[local as usize..end as usize].copy_from_slice(bytes);
-    Ok(())
 }
 
 /// 从内容寻址 Store 批量读取根修订中文本文件的真实字节。
@@ -872,72 +693,27 @@ pub(super) fn read_revision_file_contents_matching(
     files: &[RevisionTreeFile],
     should_read: impl Fn(&RevisionTreeFile) -> bool,
 ) -> Result<BTreeMap<String, Vec<u8>>, LoreCommandError> {
-    let requested = files
+    let selected = files
         .iter()
         .filter(|file| should_read(file))
-        .enumerate()
-        .map(|(index, file)| {
-            let partition = file.repository.parse().map_err(|_| {
-                LoreCommandError::new(
-                    "invalid_repository_id",
-                    format!("Revision file {} has an invalid repository ID", file.path),
-                )
-            })?;
-            let address = file.address.parse().map_err(|_| {
-                LoreCommandError::new(
-                    "invalid_file_address",
-                    format!("Revision file {} has an invalid content address", file.path),
-                )
-            })?;
-            Ok((
-                (index + 1) as u64,
-                file.path.clone(),
-                LoreStorageGetItem {
-                    id: (index + 1) as u64,
-                    partition,
-                    address,
-                    // 零值区间对表示读取完整对象，保持既有整读语义。
-                    offset: 0,
-                    length: 0,
-                    // 直接接收 Store 叶片并写入预分配的最终 Vec。非流式模式会先在
-                    // Lore 内部重组一份完整 Bytes，再由 callback 复制一次；频繁预览
-                    // 二进制文件时，这套双缓冲会持续抬高原生分配器高水位。
-                    streaming: 1,
-                    local_cache: 0,
-                    data_out: lore_revision::event::LoreBytesMut::default(),
-                },
-            ))
-        })
-        .collect::<Result<Vec<_>, LoreCommandError>>()?;
-
-    if requested.is_empty() {
+        .collect::<Vec<_>>();
+    if selected.is_empty() {
         return Ok(BTreeMap::new());
     }
-
-    let store = open_revision_storage(repository_path)?;
-    let path_by_id = requested
+    let requests = selected
         .iter()
-        .map(|(id, path, _)| (*id, path.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let items = requested
-        .into_iter()
-        .map(|(_, _, item)| item)
-        .collect::<Vec<_>>();
-    let result = run_storage_get_operation(store, items);
-
-    let read_result = result.and_then(|(result, mut content_by_id)| {
-        ensure_operation_success(&result, "Read revision file content")?;
-        let mut contents = BTreeMap::new();
-        for (id, path) in path_by_id {
-            if let Some(bytes) = content_by_id.remove(&id) {
-                contents.insert(path, bytes);
-            }
-        }
-        Ok(contents)
-    });
-
+        .enumerate()
+        .map(|(index, file)| StorageRequest::new(file, (index + 1) as u64, 0))
+        .collect::<Result<Vec<_>, _>>()?;
+    let store = open_revision_storage(repository_path)?;
+    let result = run_storage_get_operation(store, requests, StorageReadKind::Content);
     close_revision_storage(store);
-    read_result
+    // 请求 ID 是文件在 selected 中的一基位置。回调只允许预登记的 ID，
+    // 因此无需再复制一份所有路径来建立反向映射。
+    Ok(result?
+        .into_iter()
+        .map(|(id, bytes)| (selected[id as usize - 1].path.clone(), bytes))
+        .collect())
 }
 
 /// 根 Revision 文本 Diff 使用的批量读取入口，继续维持既有二进制跳过策略。
@@ -978,88 +754,117 @@ pub(super) fn read_revision_file_content(
 /// Diff 后收敛为权威结论。
 const REVISION_LIST_SAMPLE_BYTES: u64 = 4 * 1024;
 
-/// 通过一次批量 Store 区间读取为 Revision 树文件采样内容前缀并分类。
-///
-/// 只有真实返回内容的文件得到结构化分类；单个 item 缺失或整体读取失败时，缺失
-/// 文件保持 `deferred`，不阻断轻量清单（列表正确性不依赖图标级分类）。空文件
-/// 直接归类为文本，不发起采样请求。
-pub(super) fn classify_revision_tree_files(
-    repository_path: &str,
-    files: &[&RevisionTreeFile],
-) -> Result<BTreeMap<String, FileContentClassification>, LoreCommandError> {
-    if files.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let store = open_revision_storage(repository_path)?;
-    let mut requested = Vec::new();
-    let mut classifications = BTreeMap::new();
-    for (index, file) in files.iter().enumerate() {
-        let file = *file;
-        if file.size == 0 {
-            classifications.insert(
-                file.path.clone(),
-                FileContentClassification::text(FileContentClassificationSource::Empty),
-            );
-            continue;
-        }
-        let Ok(partition) = file.repository.parse() else {
-            log::warn!(
-                "Skip revision file {} with an invalid repository ID during classification",
-                file.path
-            );
-            continue;
-        };
-        let Ok(address) = file.address.parse() else {
-            log::warn!(
-                "Skip revision file {} with an invalid content address during classification",
-                file.path
-            );
-            continue;
-        };
-        requested.push((
-            (index + 1) as u64,
-            file,
-            LoreStorageGetItem {
-                id: (index + 1) as u64,
-                partition,
-                address,
-                offset: 0,
-                length: REVISION_LIST_SAMPLE_BYTES,
-                streaming: 1,
-                local_cache: 0,
-                data_out: lore_revision::event::LoreBytesMut::default(),
-            },
-        ));
-    }
-    let items = requested
-        .iter()
-        .map(|(_, _, item)| *item)
-        .collect::<Vec<_>>();
-    let result = run_storage_range_get_batch_operation(store, items);
-    close_revision_storage(store);
+/// 每批最多保留 256 份 4 KiB 的前缀，避免一次导入上万文件时把所有样本同时留在内存。
+const REVISION_SAMPLE_BATCH_SIZE: usize = 256;
 
-    let contents = result?;
-    for (id, file, _) in requested {
-        let Some(bytes) = contents.get(&id) else {
-            continue;
+/// 文件树和变更列表都按路径排序。删除项取来源树，其他项取目标树；使用二分查找
+/// 定位真正变化的文件，避免复制整份路径集合或为两棵树各建立一次索引。
+pub(super) fn classify_revision_changes(
+    repository_path: &str,
+    source_files: &[RevisionTreeFile],
+    target_files: &[RevisionTreeFile],
+    changes: &mut [LoreRevisionChange],
+) -> Result<(), LoreCommandError> {
+    let mut store = None;
+    let result = sample_revision_changes(source_files, target_files, changes, |requests| {
+        // 只在第一批非空请求到来时打开 Store，后续批次复用同一只读句柄。
+        let handle = match store {
+            Some(handle) => handle,
+            None => *store.insert(open_revision_storage(repository_path)?),
         };
-        let classification =
-            classify_content_sample(bytes, file.size <= REVISION_LIST_SAMPLE_BYTES);
-        classifications.insert(file.path.clone(), classification);
+        run_storage_get_operation(handle, requests, StorageReadKind::Sample)
+    });
+    if let Some(store) = store {
+        close_revision_storage(store);
     }
-    Ok(classifications)
+    result
 }
 
-/**
- * 把轻量 JSON 元数据与原始载荷组成稳定 IPC 信封。
- *
- * 前四字节是小端元数据长度，随后依次是 UTF-8 JSON 和受控二进制载荷。信封既可供
- * 诊断入口作为单个 Raw 响应返回，也可由正式预览入口分块送入 WebView；两条路径都
- * 避免 Rust Base64、JSON 字符串与前端 `atob` 在同一时刻保留多份大对象。
- */
+fn sample_revision_changes(
+    source_files: &[RevisionTreeFile],
+    target_files: &[RevisionTreeFile],
+    changes: &mut [LoreRevisionChange],
+    mut read: impl FnMut(Vec<StorageRequest>) -> Result<BTreeMap<u64, Vec<u8>>, LoreCommandError>,
+) -> Result<(), LoreCommandError> {
+    for batch in changes.chunks_mut(REVISION_SAMPLE_BATCH_SIZE) {
+        let mut requests = Vec::new();
+        let mut scheduled = HashMap::new();
+        let mut duplicates = Vec::new();
+        for (index, change) in batch.iter_mut().enumerate() {
+            if change.size == 0 {
+                change.content_classification =
+                    FileContentClassification::text(FileContentClassificationSource::Empty);
+                continue;
+            }
+            let files = if change.action == "delete" {
+                source_files
+            } else {
+                target_files
+            };
+            let Ok(position) = files.binary_search_by(|file| file.path.cmp(&change.path)) else {
+                continue;
+            };
+            let file = &files[position];
+            let key = (file.repository.as_str(), file.address.as_str(), file.size);
+            if let Some(&first) = scheduled.get(&key) {
+                duplicates.push((index, first));
+                continue;
+            }
+            match StorageRequest::new(file, (index + 1) as u64, REVISION_LIST_SAMPLE_BYTES) {
+                Ok(request) => {
+                    scheduled.insert(key, index);
+                    requests.push(request);
+                }
+                Err(error) => log::warn!("Skipping revision classification: {}", error.message),
+            }
+        }
+        if requests.is_empty() {
+            continue;
+        }
+        for (id, bytes) in read(requests)? {
+            let change = &mut batch[id as usize - 1];
+            change.content_classification =
+                classify_content_sample(&bytes, change.size <= REVISION_LIST_SAMPLE_BYTES);
+        }
+        // 同分区、同内容、同长度的文件共用一次读取和分类，缺失样本也保持一致。
+        for (index, first) in duplicates {
+            batch[index].content_classification = batch[first].content_classification;
+        }
+    }
+    Ok(())
+}
+
+/// 元数据和正文分开持有，实际发送时才拼出一个 Channel 块。这样渲染大资产时
+/// 不需要先为整个 IPC 信封分配第二份等大的缓冲，前端仍按原来的字节布局解码。
+pub(super) struct FilePreviewEnvelope {
+    prefix: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl FilePreviewEnvelope {
+    pub(super) fn len(&self) -> usize {
+        self.prefix.len() + self.data.len()
+    }
+
+    pub(super) fn chunks(&self, size: usize) -> impl Iterator<Item = Vec<u8>> + '_ {
+        let boundary = self.prefix.len();
+        (0..self.len()).step_by(size).map(move |start| {
+            let end = start.saturating_add(size).min(self.len());
+            let mut chunk = Vec::with_capacity(end - start);
+            // 首部可能跨块，正文也可能为空。两段分别裁到当前块对应的半开区间，
+            // 保持每个非末尾块恰好为 size 字节，小文件仍只发送一条 Raw 消息。
+            chunk.extend_from_slice(&self.prefix[start.min(boundary)..end.min(boundary)]);
+            chunk.extend_from_slice(
+                &self.data[start.saturating_sub(boundary)..end.saturating_sub(boundary)],
+            );
+            chunk
+        })
+    }
+}
+
 pub(super) fn encode_file_preview_envelope(
     preview: LoreFilePreview,
-) -> Result<Vec<u8>, LoreCommandError> {
+) -> Result<FilePreviewEnvelope, LoreCommandError> {
     let LoreFilePreview {
         path,
         kind,
@@ -1069,31 +874,33 @@ pub(super) fn encode_file_preview_envelope(
         content_state,
         structured_preview,
     } = preview;
-    let metadata = serde_json::to_vec(&LoreFilePreviewMetadata {
-        path,
-        kind,
-        mime_type,
-        size,
-        content_state,
-        structured_preview,
-    })
+    // 先为小端 JSON 长度留出四字节，再原地写入元数据，避免二次编码或复制。
+    let mut prefix = vec![0; 4];
+    serde_json::to_writer(
+        &mut prefix,
+        &LoreFilePreviewMetadata {
+            path,
+            kind,
+            mime_type,
+            size,
+            content_state,
+            structured_preview,
+        },
+    )
     .map_err(|error| {
         LoreCommandError::new(
             "binary_preview_encode_failed",
             format!("Failed to encode binary preview metadata: {error}"),
         )
     })?;
-    let metadata_length = u32::try_from(metadata.len()).map_err(|_| {
+    let metadata_length = u32::try_from(prefix.len() - 4).map_err(|_| {
         LoreCommandError::new(
             "binary_preview_encode_failed",
             "Binary preview metadata exceeded the IPC envelope limit",
         )
     })?;
-    let mut envelope = Vec::with_capacity(4 + metadata.len() + data.len());
-    envelope.extend_from_slice(&metadata_length.to_le_bytes());
-    envelope.extend_from_slice(&metadata);
-    envelope.extend_from_slice(&data);
-    Ok(envelope)
+    prefix[..4].copy_from_slice(&metadata_length.to_le_bytes());
+    Ok(FilePreviewEnvelope { prefix, data })
 }
 
 /// 统一把工作区文件或 Revision 临时文件交给大型资产随机读取器。
@@ -1128,8 +935,7 @@ const REVISION_RANGE_READ_BLOCK_BYTES: u64 = 64 * 1024;
 /// 使用树元数据作为权威边界，越过末尾的读请求直接按 EOF 处理。
 pub(super) struct RevisionStoreReader {
     store: LoreStore,
-    partition: String,
-    address: String,
+    request: StorageRequest,
     size: u64,
     position: u64,
     /// 最近一次区间读取的完整结果与其起始偏移；命中时避免重复请求。
@@ -1143,11 +949,11 @@ impl RevisionStoreReader {
         repository_path: &str,
         file: &RevisionTreeFile,
     ) -> Result<Self, LoreCommandError> {
+        let request = StorageRequest::new(file, 1, 0)?;
         let store = open_revision_storage(repository_path)?;
         Ok(Self {
             store,
-            partition: file.repository.clone(),
-            address: file.address.clone(),
+            request,
             size: file.size,
             position: 0,
             cached: None,
@@ -1155,35 +961,16 @@ impl RevisionStoreReader {
         })
     }
 
-    /// 通过 Store 读取 `[offset, offset+length)`，返回实际到达的字节。
+    /// 同一读取器始终对应同一不可变对象，只在创建时解析一次分区和地址。
     fn read_range(&mut self, offset: u64, length: u64) -> Result<Vec<u8>, LoreCommandError> {
-        let partition = self.partition.parse().map_err(|_| {
-            LoreCommandError::new(
-                "invalid_repository_id",
-                "Revision file has an invalid repository ID",
-            )
-        })?;
-        let address = self.address.parse().map_err(|_| {
-            LoreCommandError::new(
-                "invalid_file_address",
-                "Revision file has an invalid content address",
-            )
-        })?;
-        run_storage_range_get_operation(
-            self.store,
-            LoreStorageGetItem {
-                id: 1,
-                partition,
-                address,
-                offset,
-                length,
-                streaming: 1,
-                local_cache: 0,
-                // 空 `data_out` 表示继续使用 GET_DATA 流式投递；客户端靠 Lore 内部
-                // 大块缓存拼装完整正文，交给调用方自备缓冲反而要求提前知道精确长度。
-                data_out: lore_revision::event::LoreBytesMut::default(),
-            },
-        )
+        let mut request = self.request;
+        request.item.offset = offset;
+        request.item.length = length;
+        run_storage_get_operation(self.store, vec![request], StorageReadKind::Range)?
+            .remove(&request.item.id)
+            .ok_or_else(|| {
+                LoreCommandError::new("storage_payload_invalid", "Missing range payload")
+            })
     }
 }
 
@@ -1524,15 +1311,17 @@ pub(super) fn build_file_preview(
                 LoreFilePreviewContentState::TooLarge,
             ));
         }
-        std::fs::read(&workspace_path).map_err(|error| {
-            LoreCommandError::new(
-                "workspace_preview_read_failed",
-                format!(
-                    "Failed to read preview file {}: {error}",
-                    workspace_path.display()
-                ),
-            )
-        })?
+        fs::File::open(&workspace_path)
+            .and_then(|file| complete_workspace_read(file, size, Vec::new()))
+            .map_err(|error| {
+                LoreCommandError::new(
+                    "workspace_preview_read_failed",
+                    format!(
+                        "Failed to read preview file {}: {error}",
+                        workspace_path.display()
+                    ),
+                )
+            })?
     };
     ensure_binary_preview_size(bytes.len() as u64, preview_limit_bytes)?;
     // size 报告原始资产字节；纹理转码后的 PNG 只进入 Raw IPC data。
@@ -1623,62 +1412,92 @@ pub(super) fn build_initial_revision_diff(
     })
 }
 
+/// Lore 的 fileDiff 没有 fromPath 字段，移动来源只出现在补丁头。
+/// 与前端一致，一旦进入 diff 正文就停止查找，不扫描可能很长的文件内容。
+fn covered_revision_diff_paths(events: &[Value]) -> impl Iterator<Item = &str> {
+    events
+        .iter()
+        .filter(|event| event["tagName"] == "fileDiff")
+        .flat_map(|event| {
+            let data = &event["data"];
+            let source = data["patch"].as_str().and_then(|patch| {
+                patch
+                    .lines()
+                    .take_while(|line| !line.starts_with("diff --git ") && !line.starts_with("@@"))
+                    .find_map(|line| line.strip_prefix("move from "))
+                    .filter(|path| !path.is_empty())
+            });
+            data["path"].as_str().into_iter().chain(source)
+        })
+}
+
+/// None 表示完整 Diff，仍须比较两棵树。Some(空集) 表示显式选择的路径已
+/// 全部得到结果，不能把它再传给把空列表解释为整个仓库的接口。
+pub(super) fn missing_revision_diff_paths<'a>(
+    events: &[Value],
+    paths: &'a [String],
+) -> Option<BTreeSet<&'a str>> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut missing = paths.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    for path in covered_revision_diff_paths(events) {
+        missing.remove(path);
+        if missing.is_empty() {
+            break;
+        }
+    }
+    Some(missing)
+}
+
+/// 补查范围由一次原生 Diff 的结果决定，两个端点必须使用完全相同的筛选集合。
+/// 加载器只在确实需要结构证据时调用，普通单文件补丁不再打开额外的 Store。
+pub(super) fn complete_revision_diff(
+    events: &mut Vec<Value>,
+    paths: &[String],
+    source: &str,
+    target: &str,
+    mut read_tree: impl FnMut(
+        &str,
+        Option<&BTreeSet<&str>>,
+    ) -> Result<Vec<RevisionTreeFile>, LoreCommandError>,
+) -> Result<(), LoreCommandError> {
+    let missing = missing_revision_diff_paths(events, paths);
+    if missing.as_ref().is_some_and(BTreeSet::is_empty) {
+        return Ok(());
+    }
+    let source_files = read_tree(source, missing.as_ref())?;
+    let target_files = read_tree(target, missing.as_ref())?;
+    supplement_structural_diff_events(events, &source_files, &target_files, missing.as_ref());
+    Ok(())
+}
+
 /// 用不可变树集合差补全 Lore 因“没有文本 hunk”而省略的结构变化事件。
 pub(super) fn supplement_structural_diff_events(
     events: &mut Vec<Value>,
     source_files: &[RevisionTreeFile],
     target_files: &[RevisionTreeFile],
-    paths: &[String],
+    missing: Option<&BTreeSet<&str>>,
 ) {
-    let existing = events
+    // 同一棵树内的路径唯一。先登记来源，再把两棵树重合的路径抵消，
+    // 剩余项即结构差集；一张有序表即可稳定输出，无需同时保留三份路径集合。
+    let mut candidates = source_files
         .iter()
-        .filter(|event| event["tagName"] == "fileDiff")
-        .flat_map(|event| {
-            let mut paths = Vec::new();
-            if let Some(path) = event["data"]["path"].as_str() {
-                paths.push(path.to_owned());
-            }
-            /*
-             * Move 事件的主 path 是目标路径，来源路径只能从 Lore 的补丁头
-             * `move from <path>` 读取。
-             *
-             * `fileDiff` 事件结构（`LoreFileDiffEventData`）只有 `path` / `patch` /
-             * `action`，从来没有 `fromPath` 字段——上游只为 Revision 差异事件
-             * （`LoreRevisionDiffFileEventData`）和状态事件提供了该字段，而本模块
-             * 处理的是 `file::diff` 的 `fileDiff`。读一个不存在的键会恒得空值，
-             * 来源路径因而不在 `existing` 里，集合差就会给每个移动额外伪造一个
-             * Delete。把两端都标记为已覆盖，避免这个幽灵事件。
-             */
-            if let Some(patch) = event["data"]["patch"].as_str() {
-                paths.extend(
-                    patch
-                        .lines()
-                        .filter_map(|line| line.strip_prefix("move from ").map(str::to_owned)),
-                );
-            }
-            paths
-        })
-        .collect::<BTreeSet<_>>();
-    let source_paths = source_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect::<BTreeSet<_>>();
-    let target_paths = target_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect::<BTreeSet<_>>();
-
-    for path in source_paths.symmetric_difference(&target_paths) {
-        if existing.contains(*path)
-            || (!paths.is_empty() && !paths.iter().any(|item| item == *path))
-        {
-            continue;
+        .map(|file| (file.path.as_str(), "delete"))
+        .collect::<BTreeMap<_, _>>();
+    for file in target_files {
+        if candidates.remove(file.path.as_str()).is_none() {
+            candidates.insert(file.path.as_str(), "add");
         }
-        let action = if target_paths.contains(path) {
-            "add"
-        } else {
-            "delete"
-        };
+    }
+    if let Some(missing) = missing {
+        candidates.retain(|path, _| missing.contains(path));
+    } else if !candidates.is_empty() {
+        for path in covered_revision_diff_paths(events) {
+            candidates.remove(path);
+        }
+    }
+    for (path, action) in candidates {
         events.push(serde_json::json!({
             "tagName": "fileDiff",
             "data": {
@@ -1699,90 +1518,70 @@ pub(super) fn compare_revision_tree_files(
     source_files: &[RevisionTreeFile],
     target_files: &[RevisionTreeFile],
 ) -> Vec<LoreRevisionChange> {
-    let source_by_path = source_files
-        .iter()
-        .map(|file| (file.path.as_str(), file))
-        .collect::<BTreeMap<_, _>>();
-    let target_by_path = target_files
-        .iter()
-        .map(|file| (file.path.as_str(), file))
-        .collect::<BTreeMap<_, _>>();
-    let mut changes = Vec::new();
+    // collect_revision_tree_files 在返回前已按路径排序。按序合并可让未改变的文件
+    // 直接通过，不必为两棵完整的树分别维护一份路径索引。
+    debug_assert!(source_files.is_sorted_by(|a, b| a.path <= b.path));
+    debug_assert!(target_files.is_sorted_by(|a, b| a.path <= b.path));
+    let mut sources = source_files.iter().peekable();
     let mut deleted = Vec::new();
-    let mut added = Vec::new();
+    let mut changes = Vec::new();
+    let mut pending = HashMap::<(&str, &str), VecDeque<usize>>::new();
+    let change = |file: &RevisionTreeFile, action| LoreRevisionChange {
+        path: file.path.clone(),
+        source_path: None,
+        action,
+        size: file.size,
+        content_classification: FileContentClassification::deferred(),
+    };
 
-    for source in source_files {
-        match target_by_path.get(source.path.as_str()) {
-            Some(target)
-                if source.address != target.address || source.repository != target.repository =>
-            {
-                changes.push(LoreRevisionChange {
-                    path: target.path.clone(),
-                    source_path: None,
-                    action: "modify",
-                    size: target.size,
-                    content_classification: FileContentClassification::deferred(),
-                });
-            }
-            Some(_) => {}
-            None => deleted.push(source),
-        }
-    }
     for target in target_files {
-        if !source_by_path.contains_key(target.path.as_str()) {
-            added.push(target);
+        while let Some(source) = sources.next_if(|source| source.path < target.path) {
+            deleted.push(source);
         }
-    }
-
-    let mut unmatched_deleted = deleted
-        .iter()
-        .map(|source| source.path.as_str())
-        .collect::<BTreeSet<_>>();
-    for target in added {
-        let moved_source = deleted.iter().copied().find(|source| {
-            unmatched_deleted.contains(source.path.as_str())
-                && !source.address.is_empty()
-                && source.address == target.address
-                && source.repository == target.repository
-        });
-        if let Some(source) = moved_source {
-            unmatched_deleted.remove(source.path.as_str());
-            changes.push(LoreRevisionChange {
-                path: target.path.clone(),
-                source_path: Some(source.path.clone()),
-                action: "move",
-                size: target.size,
-                content_classification: FileContentClassification::deferred(),
-            });
+        if let Some(source) = sources.next_if(|source| source.path == target.path) {
+            if source.address != target.address || source.repository != target.repository {
+                changes.push(change(target, "modify"));
+            }
             continue;
         }
 
-        let copied = source_files.iter().any(|source| {
-            !source.address.is_empty()
-                && source.address == target.address
-                && source.repository == target.repository
-        });
-        changes.push(LoreRevisionChange {
-            path: target.path.clone(),
-            source_path: None,
-            action: if copied { "copy" } else { "add" },
-            size: target.size,
-            content_classification: FileContentClassification::deferred(),
-        });
+        // 只索引新增且有真实内容地址的目标。仓库也是内容键的一部分，避免跨分区误配。
+        if !source_files.is_empty() && !target.address.is_empty() {
+            pending
+                .entry((&target.repository, &target.address))
+                .or_default()
+                .push_back(changes.len());
+        }
+        changes.push(change(target, "add"));
     }
-    changes.extend(
-        unmatched_deleted
-            .into_iter()
-            .filter_map(|path| source_by_path.get(path))
-            .map(|source| LoreRevisionChange {
-                path: source.path.clone(),
-                source_path: None,
-                action: "delete",
-                size: source.size,
-                content_classification: FileContentClassification::deferred(),
-            }),
-    );
-    changes.sort_by(|left, right| left.path.cmp(&right.path));
+
+    // 同一份内容可能先后移动到多处。来源和目标都按原路径顺序各消费一次，
+    // 其余目标才按复制判断。删除项单独追加，仅在打乱路径顺序时需要重排结果。
+    let mut needs_sort = false;
+    for source in deleted.into_iter().chain(sources) {
+        let key = (source.repository.as_str(), source.address.as_str());
+        if let Some(index) = pending.get_mut(&key).and_then(VecDeque::pop_front) {
+            changes[index].action = "move";
+            changes[index].source_path = Some(source.path.clone());
+        } else {
+            changes.push(change(source, "delete"));
+            needs_sort = true;
+        }
+    }
+    for source in source_files {
+        if pending.is_empty() {
+            break;
+        }
+        let key = (source.repository.as_str(), source.address.as_str());
+        if let Some(indices) = pending.remove(&key) {
+            for index in indices {
+                changes[index].action = "copy";
+            }
+        }
+    }
+    if needs_sort {
+        changes.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    }
     changes
 }
 
@@ -1810,28 +1609,34 @@ mod storage_stream_tests {
         assert_eq!(events[2]["status"], serde_json::to_value(status).unwrap());
     }
 
+    fn range_capture(bytes: Option<&[u8]>) -> StorageGetCapture {
+        let mut item = StorageItemCapture::new(0, 2, 2);
+        if let Some(bytes) = bytes {
+            item.prepare(2).unwrap();
+            item.write_chunk(0, bytes).unwrap();
+        }
+        StorageGetCapture {
+            items: BTreeMap::from([(1, item)]),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn range_payload_errors_emit_failed_only_after_validation() {
         for capture in [
-            RangeGetCapture::default(),
-            RangeGetCapture {
-                header_seen: true,
-                size_content: 2,
-                bytes: vec![1],
-                ..Default::default()
-            },
-            RangeGetCapture {
+            range_capture(None),
+            range_capture(Some(&[1])),
+            StorageGetCapture {
                 error: Some("chunk outside the requested range".into()),
                 ..Default::default()
             },
         ] {
             let context = test_operation_context();
-            let result = finish_storage_range_get(
+            let result = finish_storage_get(
                 StorageOperationStream::new(context.clone()),
                 0,
                 &Mutex::new(capture),
-                0,
-                2,
+                StorageReadKind::Range,
             );
             assert_eq!(result.unwrap_err().code, "storage_payload_invalid");
             assert_terminal(&context, "failed", None);
@@ -1840,18 +1645,17 @@ mod storage_stream_tests {
 
     #[test]
     fn poisoned_storage_collector_closes_with_failure() {
-        let capture = Mutex::new(RangeGetCapture::default());
+        let capture = Mutex::new(StorageGetCapture::default());
         let _ = std::panic::catch_unwind(|| {
             let _guard = capture.lock().unwrap();
             panic!("poison the payload collector");
         });
         let context = test_operation_context();
-        let result = finish_storage_range_get(
+        let result = finish_storage_get(
             StorageOperationStream::new(context.clone()),
             0,
             &capture,
-            0,
-            2,
+            StorageReadKind::Range,
         );
         assert_eq!(result.unwrap_err().code, "storage_capture_poisoned");
         assert_terminal(&context, "failed", None);
@@ -1861,26 +1665,95 @@ mod storage_stream_tests {
     fn valid_range_succeeds_and_lore_failure_preserves_its_status() {
         for status in [0, -7] {
             let context = test_operation_context();
-            let result = finish_storage_range_get(
+            let result = finish_storage_get(
                 StorageOperationStream::new(context.clone()),
                 status,
-                &Mutex::new(RangeGetCapture {
-                    header_seen: true,
-                    size_content: 2,
-                    bytes: vec![1, 2],
-                    ..Default::default()
-                }),
-                0,
-                2,
+                &Mutex::new(range_capture(Some(&[1, 2]))),
+                StorageReadKind::Range,
             );
             if status == 0 {
-                assert_eq!(result.unwrap(), vec![1, 2]);
+                assert_eq!(result.unwrap()[&1], [1, 2]);
                 assert_terminal(&context, "succeeded", Some(0));
             } else {
                 assert_eq!(result.unwrap_err().code, "storage_get_failed");
                 assert_terminal(&context, "failed", Some(status));
             }
         }
+    }
+
+    #[test]
+    fn batch_range_items_are_buffered_and_checked_independently() {
+        let context = test_operation_context();
+        let mut capture = range_capture(Some(&[1, 2]));
+        let mut partial = StorageItemCapture::new(4096, 4096, 8192);
+        partial.prepare(8192).unwrap();
+        partial.write_chunk(4100, b"b").unwrap();
+        capture.items.insert(2, partial);
+        assert!(capture.item(2).unwrap().write_chunk(8192, b"c").is_err());
+        assert!(capture.item(3).is_err());
+        let contents = finish_storage_get(
+            StorageOperationStream::new(context.clone()),
+            0,
+            &Mutex::new(capture),
+            StorageReadKind::Sample,
+        )
+        .unwrap();
+        assert_eq!(contents, BTreeMap::from([(1, vec![1, 2])]));
+        assert_terminal(&context, "succeeded", Some(0));
+    }
+
+    #[test]
+    fn revision_samples_are_bounded_and_share_reads_only_for_identical_content() {
+        let mut files = (0..REVISION_SAMPLE_BATCH_SIZE + 2)
+            .map(|index| RevisionTreeFile {
+                path: format!("{index:04}"),
+                size: 3,
+                address: format!("{:064x}", index + 1),
+                repository: "a".repeat(32),
+            })
+            .collect::<Vec<_>>();
+        files[1].address = files[0].address.clone();
+        files[2].address = files[0].address.clone();
+        files[2].repository = "b".repeat(32);
+        files[3].size = 0;
+        let mut changes = compare_revision_tree_files(&[], &files);
+        let mut batches = Vec::new();
+        sample_revision_changes(&[], &files, &mut changes, |requests| {
+            batches.push(requests.len());
+            assert!(requests
+                .iter()
+                .all(|request| request.item.length == REVISION_LIST_SAMPLE_BYTES));
+            Ok(requests
+                .into_iter()
+                .filter_map(|request| match request.item.id {
+                    1 => Some((1, b"abc".to_vec())),
+                    3 => Some((3, vec![0, 1, 2])),
+                    _ => None,
+                })
+                .collect())
+        })
+        .unwrap();
+        assert_eq!(batches, [REVISION_SAMPLE_BATCH_SIZE - 2, 2]);
+        assert_eq!(
+            changes[0].content_classification.kind,
+            FileContentKind::Text
+        );
+        assert_eq!(
+            changes[1].content_classification,
+            changes[0].content_classification
+        );
+        assert_eq!(
+            changes[2].content_classification.kind,
+            FileContentKind::Binary
+        );
+        assert_eq!(
+            changes[3].content_classification.source,
+            FileContentClassificationSource::Empty
+        );
+        assert_eq!(
+            changes[4].content_classification,
+            FileContentClassification::deferred()
+        );
     }
 
     #[test]
