@@ -349,7 +349,7 @@ export function useLocalChangeActions({
   }, [activeRepository.name, activeSnapshot?.conflictSession, applicationMode, notify, runRepositoryMutation])
 
   const openChangeFile = useCallback(
-    async (file: ChangeFile) => {
+    async (file: RepositoryFileReference) => {
       if (applicationMode === 'browser-demo') {
         notify(t('browserDemoMode'), t('status.demoWouldOpenWithSystem', { path: changeFilePath(file) }), 'warning')
         return
@@ -532,7 +532,7 @@ export function useLocalChangeActions({
   )
 
   const ignoreChangeFiles = useCallback(
-    async (files: ChangeFile[], byExtension: boolean, instanceOnly = false) => {
+    async (files: RepositoryFileReference[], byExtension: boolean, instanceOnly = false) => {
       if (!activeSnapshot || files.length === 0) return
       const paths = files.map(changeFilePath)
       if (applicationMode === 'browser-demo') {

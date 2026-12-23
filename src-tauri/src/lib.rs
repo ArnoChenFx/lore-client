@@ -170,6 +170,7 @@ pub fn run() {
             lore_adapter::workspace::lore_revision_changes,
             lore_adapter::workspace::lore_revision_diff,
             lore_adapter::workspace::lore_revision_files,
+            lore_adapter::workspace::lore_workspace_directory_entries,
             lore_adapter::workspace::lore_file_preview_stream,
             lore_adapter::workspace::lore_read_workspace_text,
             lore_adapter::workspace::lore_read_revision_text,

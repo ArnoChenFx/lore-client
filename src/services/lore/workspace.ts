@@ -8,7 +8,8 @@ import type {
   LoreFileUnmergeableEntry,
   LoreFileUnmergeableSource,
   LoreOperationResult,
-  WorkingTreeDiff
+  WorkingTreeDiff,
+  WorkspaceDirectoryEntry
 } from '../../types'
 import { invokeLogged } from '../logging'
 import { invokeCommand, runOperation } from './core'
@@ -191,6 +192,22 @@ export async function pushBranch(
     {
       repositoryPath,
       branch: branch || null
+    },
+    operationContext
+  )
+}
+
+/** 按需读取仓库内单个目录的直接子项，避免大型工作区一次性扫描全盘。 */
+export async function loadWorkspaceDirectoryEntries(
+  repositoryPath: string,
+  relativePath = '',
+  operationContext?: OperationContext
+): Promise<WorkspaceDirectoryEntry[]> {
+  return invokeCommand<WorkspaceDirectoryEntry[]>(
+    'lore_workspace_directory_entries',
+    {
+      repositoryPath,
+      relativePath
     },
     operationContext
   )

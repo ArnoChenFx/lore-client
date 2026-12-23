@@ -3,6 +3,7 @@ import {
   ArrowUpFromLine,
   Command,
   FolderOpen,
+  FolderTree,
   GitBranch,
   GitCompareArrows,
   History,
@@ -17,6 +18,7 @@ import {
   Settings2,
   ShieldCheck,
   Clock3,
+  Tags,
   UserRound
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
@@ -39,7 +41,10 @@ export function CommandPalette({ onClose, onRun }: CommandPaletteProps) {
       { id: 'push', label: t('pushCurrentBranch'), group: t('repository'), icon: ArrowUpFromLine },
       { id: 'open-workspace', label: t('openProjectDirectory'), group: t('repository'), icon: FolderOpen },
       { id: 'revision', label: t('createNewRevision'), group: t('workspace'), icon: Plus },
-      { id: 'branch', label: t('switchBranch'), group: t('navigation'), icon: GitBranch },
+      { id: 'files', label: t('browseLocalFiles'), group: t('navigation'), icon: FolderTree },
+      { id: 'new-branch', label: t('newBranch_2'), group: t('branch'), icon: GitBranch },
+      { id: 'new-tag', label: t('newTag_2'), group: t('branch'), icon: Tags },
+      { id: 'configuration', label: t('openRepositoryConfigurationCommand'), group: 'Lore', icon: Settings2 },
       {
         id: 'view',
         label: t('editSelectiveSyncRules'),

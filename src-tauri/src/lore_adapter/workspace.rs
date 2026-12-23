@@ -322,6 +322,157 @@ pub async fn lore_workspace_diff(
     .await
 }
 
+/// 工作区本地目录项类型；前端据此决定是否显示可展开目录节点。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LoreWorkspaceEntryKind {
+    Directory,
+    File,
+}
+
+/// 工作区单层目录列表项，用于按需展开本地文件树，避免大型仓库启动时全量扫描磁盘。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoreWorkspaceDirectoryEntry {
+    pub path: String,
+    pub name: String,
+    pub kind: LoreWorkspaceEntryKind,
+    pub size: u64,
+}
+
+/// 读取仓库内单个目录的直接子项，隐藏根目录下的 Lore 内部元数据目录。
+fn list_workspace_directory_entries(
+    repository_path: &str,
+    relative_path: &str,
+) -> Result<Vec<LoreWorkspaceDirectoryEntry>, LoreCommandError> {
+    let repository_root = validate_repository_path(repository_path)?;
+    let trimmed = relative_path.trim().replace('\\', "/");
+    let normalized_parent = if trimmed.is_empty() || trimmed == "." {
+        String::new()
+    } else {
+        let validated = validate_repository_relative_path(&trimmed)?;
+        validated
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/")
+    };
+
+    let target_dir = if normalized_parent.is_empty() {
+        repository_root.clone()
+    } else {
+        let requested = repository_root.join(&normalized_parent);
+        if !requested.is_dir() {
+            return Err(LoreCommandError::new(
+                "workspace_directory_missing",
+                format!(
+                    "The workspace directory does not exist: {}",
+                    requested.display()
+                ),
+            ));
+        }
+        let canonical = std::fs::canonicalize(&requested).map_err(|error| {
+            LoreCommandError::new(
+                "workspace_directory_unavailable",
+                format!(
+                    "Failed to resolve workspace directory {}: {error}",
+                    requested.display()
+                ),
+            )
+        })?;
+        if !canonical.starts_with(&repository_root) {
+            return Err(LoreCommandError::new(
+                "workspace_directory_outside_repository",
+                format!(
+                    "The workspace directory resolves outside the repository: {}",
+                    requested.display()
+                ),
+            ));
+        }
+        canonical
+    };
+
+    let read_dir = std::fs::read_dir(&target_dir).map_err(|error| {
+        LoreCommandError::new(
+            "workspace_directory_read_failed",
+            format!(
+                "Failed to read workspace directory {}: {error}",
+                target_dir.display()
+            ),
+        )
+    })?;
+
+    let is_root = normalized_parent.is_empty();
+    let mut entries = Vec::new();
+    for entry_result in read_dir {
+        let Ok(entry) = entry_result else {
+            continue;
+        };
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy().into_owned();
+        if is_root
+            && (name.eq_ignore_ascii_case(".lore") || name.eq_ignore_ascii_case(".urc"))
+        {
+            continue;
+        }
+        let entry_path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            let Ok(canonical) = std::fs::canonicalize(&entry_path) else {
+                continue;
+            };
+            if !canonical.starts_with(&repository_root) {
+                continue;
+            }
+        }
+        let Ok(metadata) = std::fs::metadata(&entry_path) else {
+            continue;
+        };
+        let (kind, size) = if metadata.is_dir() {
+            (LoreWorkspaceEntryKind::Directory, 0)
+        } else if metadata.is_file() {
+            (LoreWorkspaceEntryKind::File, metadata.len())
+        } else {
+            continue;
+        };
+        let path = if is_root {
+            name.clone()
+        } else {
+            format!("{normalized_parent}/{name}")
+        };
+        entries.push(LoreWorkspaceDirectoryEntry {
+            path,
+            name,
+            kind,
+            size,
+        });
+    }
+
+    entries.sort_by(|left, right| {
+        let left_rank = matches!(left.kind, LoreWorkspaceEntryKind::File);
+        let right_rank = matches!(right.kind, LoreWorkspaceEntryKind::File);
+        left_rank
+            .cmp(&right_rank)
+            .then_with(|| left.name.to_ascii_lowercase().cmp(&right.name.to_ascii_lowercase()))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+
+    Ok(entries)
+}
+
+/// 按需列出工作区单个目录的直接子项，不加 Lore 全局锁以保证展开即时响应。
+#[tauri::command]
+pub async fn lore_workspace_directory_entries(
+    operation_context: OperationContext,
+    repository_path: String,
+    relative_path: String,
+) -> Result<Vec<LoreWorkspaceDirectoryEntry>, LoreCommandError> {
+    run_lore_task(operation_context, move || {
+        list_workspace_directory_entries(&repository_path, &relative_path)
+    })
+    .await
+}
+
 /// 读取指定 Revision 的完整已提交文件集合。
 ///
 /// 数据只来自不可变 Revision Tree，不扫描工作区，因此新增但未提交的文件不会
@@ -998,4 +1149,51 @@ pub fn lore_ignore_paths(
         )
     })?;
     Ok(appended)
+}
+
+#[cfg(test)]
+mod workspace_directory_tests {
+    use super::*;
+
+    #[test]
+    fn list_workspace_directory_entries_hides_lore_metadata_and_sorts_directories_first() {
+        let root = std::env::temp_dir().join(format!(
+            "lore-client-workspace-dir-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".lore")).expect("create .lore");
+        std::fs::create_dir_all(root.join(".urc")).expect("create .urc");
+        std::fs::create_dir_all(root.join("Content/UI")).expect("create Content/UI");
+        std::fs::create_dir_all(root.join("assets")).expect("create assets");
+        std::fs::write(root.join(".loreignore"), "*.tmp\n").expect("write .loreignore");
+        std::fs::write(root.join("README.md"), "hello").expect("write README.md");
+        std::fs::write(root.join("Content/UI/Main.txt"), "ui").expect("write nested file");
+
+        let root_str = root.to_string_lossy().to_string();
+        let top = list_workspace_directory_entries(&root_str, "").expect("list root");
+        assert_eq!(
+            top.iter()
+                .map(|entry| (entry.name.as_str(), entry.kind))
+                .collect::<Vec<_>>(),
+            vec![
+                ("assets", LoreWorkspaceEntryKind::Directory),
+                ("Content", LoreWorkspaceEntryKind::Directory),
+                (".loreignore", LoreWorkspaceEntryKind::File),
+                ("README.md", LoreWorkspaceEntryKind::File),
+            ]
+        );
+        assert_eq!(top[3].size, 5);
+
+        let nested =
+            list_workspace_directory_entries(&root_str, "Content/UI").expect("list nested");
+        assert_eq!(nested.len(), 1);
+        assert_eq!(nested[0].path, "Content/UI/Main.txt");
+        assert_eq!(nested[0].size, 2);
+
+        let traversal = list_workspace_directory_entries(&root_str, "../outside");
+        assert!(traversal.is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

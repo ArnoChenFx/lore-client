@@ -5,17 +5,42 @@ import { useClientPreferences } from './useClientPreferences'
 
 export const DEFAULT_WORKSPACE_LAYOUT: WorkspaceLayout = {
   sidebarWidth: 244,
-  inspectorWidth: 520
+  inspectorWidth: 620
 }
 const SIDEBAR_MIN = 190
 const SIDEBAR_MAX = 390
 const INSPECTOR_MIN = 340
-const CONTENT_MIN = 340
-const RESIZER_TOTAL = 10
+const CONTENT_MIN = 320
+const RESIZER_TOTAL = 5
+// 分隔条宽 5px 且 1px 基准线居中于第 3 像素；与工具栏右边框（width - 1）对齐需减去 3px。
+const RESIZER_LINE_OFFSET = 3
+const DEFAULT_PRIMARY_WIDTH = 736
 const WORKSPACE_FRAME = 2
 
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.min(Math.max(value, minimum), Math.max(minimum, maximum))
+}
+
+function clampPrimaryWidth(width: number, containerWidth: number): number {
+  return clamp(width, CONTENT_MIN, containerWidth - INSPECTOR_MIN - RESIZER_TOTAL)
+}
+
+/**
+ * 读取顶部主工具栏最后一个按钮（Push）的右边缘位置，供默认布局把分隔线对齐到 Push 右边框。
+ * 不能测量整个 `.toolbar__segments`，因为它在网格 `1fr` 列中会拉伸至右侧按钮组。
+ */
+function measureToolbarAlignedPrimaryWidth(): number {
+  if (typeof document === 'undefined') {
+    return DEFAULT_PRIMARY_WIDTH
+  }
+  const syncSegment = document.querySelector<HTMLElement>('.toolbar__sync-segment')
+  if (!syncSegment) {
+    return DEFAULT_PRIMARY_WIDTH
+  }
+  const toolbar = syncSegment.closest<HTMLElement>('.toolbar')
+  const leftEdge = toolbar ? toolbar.getBoundingClientRect().left : 0
+  const rightEdge = syncSegment.getBoundingClientRect().right - leftEdge
+  return rightEdge > 0 ? Math.round(rightEdge) - RESIZER_LINE_OFFSET : DEFAULT_PRIMARY_WIDTH
 }
 
 /**
@@ -24,25 +49,27 @@ function clamp(value: number, minimum: number, maximum: number): number {
  */
 function readInitialContainerWidth(): number {
   if (typeof document === 'undefined') {
-    return DEFAULT_WORKSPACE_LAYOUT.sidebarWidth + DEFAULT_WORKSPACE_LAYOUT.inspectorWidth + CONTENT_MIN + RESIZER_TOTAL
+    return DEFAULT_WORKSPACE_LAYOUT.inspectorWidth + CONTENT_MIN + RESIZER_TOTAL
   }
   return Math.max(0, document.documentElement.clientWidth - WORKSPACE_FRAME)
 }
 
 /**
- * 将已保存布局重新放进当前窗口。
+ * 将已保存布局重新放进当前双栏窗口。
  *
- * Inspector 不再使用固定像素最大值；它可以占用除侧栏、中栏最低宽度和
- * 分割线之外的全部空间。窗口缩小时先保证两侧面板的最小宽度，再收缩保存值。
+ * 左侧主栏按 GitHub Desktop 模式固定宽度并保留 `CONTENT_MIN`，右侧 Inspector/Diff
+ * 至少保留 `INSPECTOR_MIN` 并吸收窗口缩放。保留旧字段以维持偏好文件向后兼容。
  */
 function fitLayoutToContainer(layout: WorkspaceLayout, containerWidth: number): WorkspaceLayout {
-  const sidebarMaximum = Math.min(SIDEBAR_MAX, containerWidth - INSPECTOR_MIN - CONTENT_MIN - RESIZER_TOTAL)
-  const sidebarWidth = clamp(layout.sidebarWidth, SIDEBAR_MIN, sidebarMaximum)
-  const inspectorMaximum = containerWidth - sidebarWidth - CONTENT_MIN - RESIZER_TOTAL
+  const sidebarWidth = clamp(layout.sidebarWidth, SIDEBAR_MIN, SIDEBAR_MAX)
+  const inspectorMaximum = containerWidth - CONTENT_MIN - RESIZER_TOTAL
 
   return {
     sidebarWidth,
-    inspectorWidth: clamp(layout.inspectorWidth, INSPECTOR_MIN, inspectorMaximum)
+    inspectorWidth: clamp(layout.inspectorWidth, INSPECTOR_MIN, inspectorMaximum),
+    ...(layout.primaryWidth !== undefined
+      ? { primaryWidth: clampPrimaryWidth(layout.primaryWidth, containerWidth) }
+      : undefined)
   }
 }
 
@@ -54,7 +81,7 @@ export interface WorkspaceLayoutState {
 type WorkspaceLayoutAction =
   | { type: 'hydrate'; layout: WorkspaceLayout; containerWidth: number }
   | { type: 'fit' | 'reset'; containerWidth: number }
-  | { type: 'sidebar' | 'inspector'; width: number; containerWidth: number; commit: boolean }
+  | { type: 'sidebar' | 'inspector' | 'primary'; width: number; containerWidth: number; commit: boolean }
 
 /** 拖动只更新预览；提交边界才更新偏好订阅者可见的布局。 */
 export function workspaceLayoutReducer(
@@ -86,28 +113,37 @@ export function workspaceLayoutReducer(
     case 'inspector':
       layout = {
         ...current,
-        inspectorWidth: clamp(
-          action.width,
-          INSPECTOR_MIN,
-          action.containerWidth - current.sidebarWidth - CONTENT_MIN - RESIZER_TOTAL
-        )
+        inspectorWidth: clamp(action.width, INSPECTOR_MIN, action.containerWidth - CONTENT_MIN - RESIZER_TOTAL)
+      }
+      break
+    case 'primary':
+      layout = {
+        ...current,
+        primaryWidth: clampPrimaryWidth(action.width, action.containerWidth)
       }
       break
   }
-  if (layout.sidebarWidth === current.sidebarWidth && layout.inspectorWidth === current.inspectorWidth) {
+  if (
+    layout.sidebarWidth === current.sidebarWidth &&
+    layout.inspectorWidth === current.inspectorWidth &&
+    layout.primaryWidth === current.primaryWidth
+  ) {
     layout = current
   }
   const commit = !('commit' in action) || action.commit
   const saved = state.committedLayout
   const committedLayout =
-    commit && (layout.sidebarWidth !== saved.sidebarWidth || layout.inspectorWidth !== saved.inspectorWidth)
+    commit &&
+    (layout.sidebarWidth !== saved.sidebarWidth ||
+      layout.inspectorWidth !== saved.inspectorWidth ||
+      layout.primaryWidth !== saved.primaryWidth)
       ? layout
       : saved
   return layout === current && committedLayout === saved ? state : { layout, committedLayout }
 }
 
 /**
- * 管理三栏工作区尺寸，并在窗口变窄时始终给中间内容保留最低空间。
+ * 管理双栏工作区尺寸：左侧主栏默认对齐主工具栏末段右边缘，缩放窗口时由右侧 Inspector/Diff 吸收变化。
  */
 export function useWorkspaceLayout() {
   const { preferences, ready, update } = useClientPreferences()
@@ -120,6 +156,8 @@ export function useWorkspaceLayout() {
    * 渲染时机不同，分割条到达最小/最大宽度时便可能在相邻边界值间反复覆盖。
    */
   const [hydrated, setHydrated] = useState(ready)
+  const [alignedPrimaryWidth, setAlignedPrimaryWidth] = useState(measureToolbarAlignedPrimaryWidth)
+  const [containerWidth, setContainerWidth] = useState(readInitialContainerWidth)
   const [{ layout, committedLayout }, dispatch] = useReducer(
     workspaceLayoutReducer,
     preferences.workspaceLayout,
@@ -153,37 +191,60 @@ export function useWorkspaceLayout() {
 
   useEffect(() => {
     /**
-     * 大窗口中保存的 Inspector 宽度在窗口缩小时必须重新适配。
-     * 这里优先读取真实 workspace 宽度，节点尚未出现时再回退到视口估算。
+     * 监听工作区与主工具栏分段区的真实尺寸变化。
+     * 窗口缩小时重新夹紧已保存列宽，未自定义列宽时则持续对齐 Push 按钮右边缘。
      */
-    const fitToWindow = () => {
-      const containerWidth =
+    const syncViewportBounds = () => {
+      const nextContainerWidth =
         document.querySelector<HTMLElement>('.workspace')?.clientWidth ?? readInitialContainerWidth()
-      dispatch({ type: 'fit', containerWidth })
+      setContainerWidth(nextContainerWidth)
+      setAlignedPrimaryWidth(measureToolbarAlignedPrimaryWidth())
+      dispatch({ type: 'fit', containerWidth: nextContainerWidth })
     }
 
-    fitToWindow()
-    window.addEventListener('resize', fitToWindow)
-    return () => window.removeEventListener('resize', fitToWindow)
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncViewportBounds) : null
+    const segments = document.querySelector<HTMLElement>('.toolbar__segments')
+    const syncSegment = document.querySelector<HTMLElement>('.toolbar__sync-segment')
+    const workspace = document.querySelector<HTMLElement>('.workspace')
+    if (observer && segments) observer.observe(segments)
+    if (observer && syncSegment) observer.observe(syncSegment)
+    if (observer && workspace) observer.observe(workspace)
+
+    window.addEventListener('resize', syncViewportBounds)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', syncViewportBounds)
+    }
   }, [])
 
-  const resizeSidebar = useCallback((nextWidth: number, containerWidth: number, commit = true) => {
-    dispatch({ type: 'sidebar', width: nextWidth, containerWidth, commit })
+  const resizeSidebar = useCallback((nextWidth: number, nextContainerWidth: number, commit = true) => {
+    dispatch({ type: 'sidebar', width: nextWidth, containerWidth: nextContainerWidth, commit })
   }, [])
 
-  const resizeInspector = useCallback((nextWidth: number, containerWidth: number, commit = true) => {
-    dispatch({ type: 'inspector', width: nextWidth, containerWidth, commit })
+  const resizeInspector = useCallback((nextWidth: number, nextContainerWidth: number, commit = true) => {
+    dispatch({ type: 'inspector', width: nextWidth, containerWidth: nextContainerWidth, commit })
+  }, [])
+
+  const resizePrimary = useCallback((nextWidth: number, nextContainerWidth: number, commit = true) => {
+    dispatch({ type: 'primary', width: nextWidth, containerWidth: nextContainerWidth, commit })
   }, [])
 
   const resetLayout = useCallback(() => {
-    const containerWidth = document.querySelector<HTMLElement>('.workspace')?.clientWidth ?? readInitialContainerWidth()
-    dispatch({ type: 'reset', containerWidth })
+    const nextContainerWidth =
+      document.querySelector<HTMLElement>('.workspace')?.clientWidth ?? readInitialContainerWidth()
+    setContainerWidth(nextContainerWidth)
+    setAlignedPrimaryWidth(measureToolbarAlignedPrimaryWidth())
+    dispatch({ type: 'reset', containerWidth: nextContainerWidth })
   }, [])
+
+  const primaryWidth = layout.primaryWidth ?? clampPrimaryWidth(alignedPrimaryWidth, containerWidth)
 
   return {
     layout,
+    primaryWidth,
     resizeSidebar,
     resizeInspector,
+    resizePrimary,
     resetLayout
   }
 }

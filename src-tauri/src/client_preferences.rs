@@ -20,6 +20,8 @@ const PREFERENCES_FILE_NAME: &str = "client-preferences.json";
 pub struct WorkspaceLayoutPreference {
     pub sidebar_width: f64,
     pub inspector_width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_width: Option<f64>,
 }
 
 /// 工作区与 Revision Diff 共用的持久化显示参数。
@@ -52,6 +54,7 @@ impl Default for WorkspaceLayoutPreference {
         Self {
             sidebar_width: 244.0,
             inspector_width: 520.0,
+            primary_width: None,
         }
     }
 }
@@ -217,6 +220,10 @@ pub struct ClientPreferences {
     pub binary_preview_limit_mib: f64,
     /// Revision History 左侧轨道使用完整多道拓扑或当前 Branch 单道投影。
     pub revision_history_lane_mode: String,
+    /// Revision History 列表是否显示作者列。
+    pub revision_history_show_author: bool,
+    /// Revision History 列表是否显示时间列。
+    pub revision_history_show_time: bool,
     pub diff: DiffPreference,
     #[serde(default = "default_external_diff_tools")]
     pub external_diff_tools: Vec<ExternalDiffPreference>,
@@ -250,6 +257,8 @@ impl Default for ClientPreferences {
             binary_diff_visible: true,
             binary_preview_limit_mib: DEFAULT_BINARY_PREVIEW_LIMIT_MIB,
             revision_history_lane_mode: "flat".to_owned(),
+            revision_history_show_author: true,
+            revision_history_show_time: true,
             diff: DiffPreference::default(),
             external_diff_tools: default_external_diff_tools(),
             external_merge_tools: default_external_merge_tools(),
@@ -477,11 +486,19 @@ fn validate_preferences(preferences: &ClientPreferences) -> Result<(), LoreComma
     );
     let finite_layout = preferences.workspace_layout.sidebar_width.is_finite()
         && preferences.workspace_layout.inspector_width.is_finite()
+        && preferences
+            .workspace_layout
+            .primary_width
+            .map_or(true, f64::is_finite)
         && preferences.local_changes_stage_split.is_finite()
         && preferences.local_changes_commit_message_height.is_finite()
         && preferences.revision_changes_browser_width.is_finite();
     let valid_layout = preferences.workspace_layout.sidebar_width >= 120.0
         && preferences.workspace_layout.inspector_width >= 240.0
+        && preferences
+            .workspace_layout
+            .primary_width
+            .map_or(true, |width| width >= 240.0)
         && (0.15..=0.85).contains(&preferences.local_changes_stage_split)
         && preferences.local_changes_commit_message_height > 0.0
         && preferences.revision_changes_browser_width >= 100.0;

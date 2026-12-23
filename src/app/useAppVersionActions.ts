@@ -242,8 +242,7 @@ export function useAppVersionActions({
           source: source.branch,
           revision: source.revision.slice(0, 8),
           name
-        }),
-        'branches'
+        })
       )
       if (created) closeBranchCreateDialog()
     },
@@ -603,8 +602,7 @@ export function useAppVersionActions({
       await runRepositoryMutation(
         'pushBranch',
         (repository, operationContext) => pushBranch(repository.path, branch.name, operationContext),
-        operationMessage('status.pushedToRemote', { name: branch.name }),
-        'branches'
+        operationMessage('status.pushedToRemote', { name: branch.name })
       )
     },
     [applicationMode, notify, runRepositoryMutation]
@@ -658,8 +656,7 @@ export function useAppVersionActions({
       const succeeded = await runRepositoryMutation(
         'archiveBranch',
         (repository, operationContext) => archiveBranch(repository.path, branch.name, includeLayers, operationContext),
-        operationMessage(includeLayers ? 'status.archivedWithLayers' : 'status.archived', { name: branch.name }),
-        'branches'
+        operationMessage(includeLayers ? 'status.archivedWithLayers' : 'status.archived', { name: branch.name })
       )
       // 与创建分支一致：仅在真实成功后关闭弹层，失败时保留上下文供用户重试。
       if (succeeded) closeBranchArchiveDialog()

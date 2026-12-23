@@ -5,7 +5,7 @@ import {
   AppRepositoryOverlays,
   AppShell,
   AppWorkspace,
-  Sidebar,
+  WorkspaceTabs,
   type AppUpdateState,
   createPlaceholderRepository,
   useAppFeedback,
@@ -29,7 +29,6 @@ import {
   shouldUseBrowserUpdateDialogFixture,
   tags as demoTags
 } from './demo'
-import { BranchOverview } from './features/branches'
 import { useAvailableExternalTools } from './features/external-tools'
 import {
   LocalChanges,
@@ -68,7 +67,7 @@ import {
   useRevisionFileActions,
   useRevisionInspectorData
 } from './features/revision-inspector'
-import { TagOverview } from './features/tags'
+import { WorkspaceFilePreview, WorkspaceFilesPanel } from './features/workspace-files'
 import { useClientPreferences } from './hooks/useClientPreferences'
 import { useTheme } from './hooks/useTheme'
 import { useWorkspaceLayout } from './hooks/useWorkspaceLayout'
@@ -100,8 +99,21 @@ import type {
   OperationContext,
   OperationDetail,
   Repository,
-  RepositorySnapshot
+  RepositoryFileReference,
+  RepositorySnapshot,
+  WorkspaceDirectoryEntry
 } from './types'
+
+function toWorkspaceFileReference(relativePath: string): RepositoryFileReference {
+  const normalized = relativePath.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+  const separatorIndex = normalized.lastIndexOf('/')
+  return {
+    id: `workspace-file:${normalized}`,
+    path: separatorIndex >= 0 ? normalized.slice(0, separatorIndex) : '.',
+    name: separatorIndex >= 0 ? normalized.slice(separatorIndex + 1) : normalized,
+    contentClassification: { kind: 'unknown', source: 'deferred' }
+  }
+}
 
 const applicationMode = getApplicationMode()
 const dependencyGraphFixtureEnabled = shouldUseBrowserDependencyGraphFixture(applicationMode)
@@ -146,7 +158,7 @@ function App() {
     }
   }, [preferences.language])
   const { preference, resolvedTheme, setPreference, toggleTheme } = useTheme()
-  const { layout, resizeSidebar, resizeInspector, resetLayout } = useWorkspaceLayout()
+  const { primaryWidth, resizePrimary, resetLayout } = useWorkspaceLayout()
   // 浏览器演示与 Vite 开发构建没有正式签名公钥和发布端点，不执行无意义的更新请求。
   const appUpdater = useAppUpdater(
     applicationMode === 'tauri' && import.meta.env.PROD,
@@ -170,7 +182,6 @@ function App() {
     applyHistory,
     applyAuthorNames,
     isActiveRepository,
-    reorderRepositoryTabs,
     replaceRepositorySession,
     removeRepositorySnapshot
   } = useRepositorySession(applicationMode === 'browser-demo' ? browserDemoSnapshots : [], {
@@ -720,6 +731,8 @@ function App() {
     setSearchOpen,
     setOperationsOpen,
     setAboutOpen,
+    onCreateBranch: openCurrentBranchCreateDialog,
+    onCreateTag: openCurrentTagCreateDialog,
     notify
   })
 
@@ -749,6 +762,7 @@ function App() {
                 externalMergeTools: preferences.externalMergeTools,
                 availableExternalToolIds,
                 initialCategory: settingsInitialCategory,
+                accountsPanel: repositoryTools.accountsPanelProps,
                 sharedStoreInfo: sharedStores.info,
                 sharedStoreLoading: sharedStores.loading,
                 sharedStoreBusy: sharedStores.busy,
@@ -947,14 +961,36 @@ function App() {
     </>
   )
 
+  const [selectedWorkspaceFileState, setSelectedWorkspaceFileState] = useState<{
+    repositoryId: string
+    entry: WorkspaceDirectoryEntry
+  } | null>(null)
+  const selectedWorkspaceFile =
+    selectedWorkspaceFileState?.repositoryId === activeRepositoryId ? selectedWorkspaceFileState.entry : null
+  const selectedWorkspaceChange = useMemo(() => {
+    if (!selectedWorkspaceFile || !activeSnapshot) return undefined
+    return activeSnapshot.changes.find((change) => changeFilePath(change) === selectedWorkspaceFile.path)
+  }, [activeSnapshot, selectedWorkspaceFile])
+  const selectedWorkspaceFileLock = useMemo(() => {
+    if (!selectedWorkspaceFile) return undefined
+    return fileLocks.find((lock) => lock.path === selectedWorkspaceFile.path)
+  }, [fileLocks, selectedWorkspaceFile])
+
   return (
     <AppShell
       repository={activeRepository}
+      repositoryOpen={Boolean(activeSnapshot)}
       repositoryIcon={activeRepositoryPresentation.displayIcon}
       theme={resolvedTheme}
       operationCount={activeOperationCount}
       repositoryTabs={repositoryTabs}
       activeRepositoryId={activeRepositoryId}
+      branches={activeSnapshot?.branches ?? []}
+      tags={activeSnapshot?.tags ?? []}
+      selectedBranchId={selectedBranchId}
+      selectedTagId={selectedTagId}
+      contextMenuOpen={Boolean(versionMenu || tagMenu)}
+      busy={Boolean(busyAction)}
       runtimeInfo={runtimeInfo}
       operationLabel={activeOperationRecord ? t(activeOperationRecord.labelKey as never) : null}
       operationProgress={activeProgressRecord}
@@ -978,21 +1014,28 @@ function App() {
         activateSnapshot(retained)
       }}
       onCloseAllRepositories={() => replaceRepositorySession([], [])}
-      onReorderRepositories={reorderRepositoryTabs}
       onRenameRepositoryTab={(repositoryPath, name) => updateRepositoryTabCustomization(repositoryPath, { name })}
       onRestoreRepositoryTabName={(repositoryPath) => updateRepositoryTabCustomization(repositoryPath, { name: null })}
       onRepositoryTabColorChange={(repositoryPath, color) =>
         updateRepositoryTabCustomization(repositoryPath, { color })
       }
+      onRepositoryIconChange={(repositoryPath, icon) => updateRepositoryTabCustomization(repositoryPath, { icon })}
       onAddRepository={() => void openRepository()}
+      onBranchSelect={locateSidebarBranchRevision}
+      onBranchCheckout={(branch) => void switchBranchFromMenu(branch)}
+      onBranchContextMenu={openBranchContextMenu}
+      onCreateBranch={openCurrentBranchCreateDialog}
+      onTagSelect={selectTag}
+      onTagLocateRevision={locateTagRevision}
+      onTagContextMenu={openTagContextMenu}
+      onCreateTag={openCurrentTagCreateDialog}
       onCloseToast={closeToast}
       overlays={appOverlays}
     >
       <AppWorkspace
         workspaceRef={attachWorkspaceNode}
         repositoryOpen={Boolean(activeSnapshot)}
-        sidebarWidth={layout.sidebarWidth}
-        inspectorWidth={layout.inspectorWidth}
+        primaryWidth={primaryWidth}
         inspectorVisible={workspaceInspectorVisible}
       >
         {!activeSnapshot ? (
@@ -1003,133 +1046,114 @@ function App() {
           />
         ) : (
           <>
-            <Sidebar
-              repository={activeRepository}
-              branches={activeSnapshot.branches}
-              tags={activeSnapshot.tags}
-              demoMode={applicationMode === 'browser-demo'}
-              activeView={activeView}
-              selectedBranchId={selectedBranchId}
-              selectedTagId={selectedTagId}
-              changeCount={activeSnapshot.changes.length}
-              repositoryIcon={activeRepositoryPresentation.displayIcon}
-              onViewChange={setActiveView}
-              onBranchSelect={locateSidebarBranchRevision}
-              onBranchCheckout={(branch) => void switchBranchFromMenu(branch)}
-              onBranchContextMenu={openBranchContextMenu}
-              onTagSelect={selectTag}
-              onTagLocateRevision={locateTagRevision}
-              onTagContextMenu={openTagContextMenu}
-              onOpenOperations={() => setOperationsOpen(true)}
-              onOpenServer={() => void refreshServerRepositories()}
-              onOpenConfiguration={() => void openRepositoryTools('configuration')}
-              onOpenAccounts={() => void openRepositoryTools('accounts')}
-              onOpenRepositoryTools={() => void openRepositoryTools('maintenance')}
-              onRepositoryIconChange={(icon) => updateRepositoryTabCustomization(activeRepository.path, { icon })}
-            />
-
-            <PaneResizer
-              label={t('resizeTheSidebar')}
-              value={layout.sidebarWidth}
-              direction="right"
-              container={workspaceNode}
-              onChange={resizeSidebar}
-              onReset={resetLayout}
-            />
-
-            {activeView === 'history' && (
-              <HistoryPanelContainer
-                key={activeRepositoryId}
-                applicationMode={applicationMode}
-                snapshot={activeSnapshot}
-                selectedId={selectedRevisionId}
-                revealRequest={revisionRevealRequest}
-                onSelectedIdChange={setSelectedRevisionId}
-                requests={requests}
-                onHistoryChange={applyHistory}
-                isActiveRepository={isActiveRepository}
-                onCheckout={(revision) => void checkoutRevisionFromList(revision)}
-                onContextMenu={openRevisionContextMenu}
-                onTagSelect={selectTag}
-                onTagContextMenu={openTagContextMenu}
-                notify={notify}
+            <div className="workspace__primary">
+              <WorkspaceTabs
+                activeView={activeView}
+                changeCount={activeSnapshot.changes.length}
+                onViewChange={setActiveView}
               />
-            )}
 
-            {activeView === 'changes' && (
-              <LocalChanges
-                repositoryPath={activeRepository.path}
-                repositoryIdentity={activeRepository.identity}
-                branches={activeSnapshot.branches}
-                currentBranch={activeRepository.branch}
-                files={activeSnapshot.changes}
-                fileLocks={fileLocks}
-                fileLockState={fileLockState}
-                lockAvailable={applicationMode === 'tauri'}
-                conflictSession={activeSnapshot.conflictSession}
-                selectedIds={selectedChangeIds}
-                busy={Boolean(busyAction)}
-                refreshing={refreshingRepositoryPaths.has(activeRepositoryPath)}
-                refreshAvailable={applicationMode === 'tauri' && Boolean(activeRepositoryPath)}
-                onRefresh={() => void refreshActiveRepositorySnapshot()}
-                onSelectionChange={selectChangeFiles}
-                onStageFiles={(files, staged) => void stageChangeFiles(files, staged)}
-                onStageAll={(staged) => void stageAll(staged)}
-                pushAvailable={applicationMode === 'tauri' && Boolean(activeRepository.remoteUrl)}
-                onCreateRevision={(message, push) => void createRevision(message, push)}
-                onOpenFile={(file) => void openChangeFile(file)}
-                externalDiffTools={availableExternalDiffTools}
-                externalMergeTools={activeSnapshot.conflictSession?.incomingRevision ? availableExternalMergeTools : []}
-                onExternalDiff={(file, tool) => void openWorkspaceChangeExternally(file, tool)}
-                onExternalMerge={(file, tool) => void openConflictExternally(file, tool)}
-                onRevealFile={(file) => void revealCurrentFile(file)}
-                onFileHistory={(file, mode) => void openFileHistory(file, mode)}
-                onDiscardFiles={(files) => void discardChangeFiles(files)}
-                onIgnoreFiles={(files, byExtension, instanceOnly) =>
-                  void ignoreChangeFiles(files, byExtension, instanceOnly)
-                }
-                onSetFilesUnmergeable={(files, decision) => void setChangeFilesUnmergeable(files, decision)}
-                onSavePatch={(files) => void saveChangesPatch(files)}
-                onAcquireFileLocks={(files) => void acquireActiveFileLocks(files.map(changeFilePath))}
-                onReleaseFileLocks={(files) => void releaseActiveFileLocks(files.map(changeFilePath))}
-                onOpenLockManager={() => void openRepositoryTools('locks')}
-                onConflictAction={(action, files) => void resolveConflictFiles(action, files)}
-                onAbortConflict={() => void abortConflict()}
-                onNotify={notify}
-              />
-            )}
+              <div className="workspace__primary-body">
+                {activeView === 'history' && (
+                  <HistoryPanelContainer
+                    key={activeRepositoryId}
+                    applicationMode={applicationMode}
+                    snapshot={activeSnapshot}
+                    selectedId={selectedRevisionId}
+                    revealRequest={revisionRevealRequest}
+                    onSelectedIdChange={setSelectedRevisionId}
+                    requests={requests}
+                    onHistoryChange={applyHistory}
+                    isActiveRepository={isActiveRepository}
+                    onCheckout={(revision) => void checkoutRevisionFromList(revision)}
+                    onContextMenu={openRevisionContextMenu}
+                    onTagSelect={selectTag}
+                    onTagContextMenu={openTagContextMenu}
+                    notify={notify}
+                  />
+                )}
 
-            {activeView === 'branches' && (
-              <BranchOverview
-                branches={activeSnapshot.branches}
-                demoMode={applicationMode === 'browser-demo'}
-                selectedBranchId={selectedBranchId}
-                onSelect={selectBranch}
-                onCheckout={(branch) => void switchBranchFromMenu(branch)}
-                onContextMenu={openBranchContextMenu}
-                onCreate={openCurrentBranchCreateDialog}
-              />
-            )}
+                {activeView === 'changes' && (
+                  <LocalChanges
+                    repositoryPath={activeRepository.path}
+                    repositoryIdentity={activeRepository.identity}
+                    branches={activeSnapshot.branches}
+                    currentBranch={activeRepository.branch}
+                    files={activeSnapshot.changes}
+                    fileLocks={fileLocks}
+                    fileLockState={fileLockState}
+                    lockAvailable={applicationMode === 'tauri'}
+                    conflictSession={activeSnapshot.conflictSession}
+                    selectedIds={selectedChangeIds}
+                    busy={Boolean(busyAction)}
+                    refreshing={refreshingRepositoryPaths.has(activeRepositoryPath)}
+                    refreshAvailable={applicationMode === 'tauri' && Boolean(activeRepositoryPath)}
+                    onRefresh={() => void refreshActiveRepositorySnapshot()}
+                    onSelectionChange={selectChangeFiles}
+                    onStageFiles={(files, staged) => void stageChangeFiles(files, staged)}
+                    onStageAll={(staged) => void stageAll(staged)}
+                    pushAvailable={applicationMode === 'tauri' && Boolean(activeRepository.remoteUrl)}
+                    onCreateRevision={(message, push) => void createRevision(message, push)}
+                    onOpenFile={(file) => void openChangeFile(file)}
+                    externalDiffTools={availableExternalDiffTools}
+                    externalMergeTools={
+                      activeSnapshot.conflictSession?.incomingRevision ? availableExternalMergeTools : []
+                    }
+                    onExternalDiff={(file, tool) => void openWorkspaceChangeExternally(file, tool)}
+                    onExternalMerge={(file, tool) => void openConflictExternally(file, tool)}
+                    onRevealFile={(file) => void revealCurrentFile(file)}
+                    onFileHistory={(file, mode) => void openFileHistory(file, mode)}
+                    onDiscardFiles={(files) => void discardChangeFiles(files)}
+                    onIgnoreFiles={(files, byExtension, instanceOnly) =>
+                      void ignoreChangeFiles(files, byExtension, instanceOnly)
+                    }
+                    onSetFilesUnmergeable={(files, decision) => void setChangeFilesUnmergeable(files, decision)}
+                    onSavePatch={(files) => void saveChangesPatch(files)}
+                    onAcquireFileLocks={(files) => void acquireActiveFileLocks(files.map(changeFilePath))}
+                    onReleaseFileLocks={(files) => void releaseActiveFileLocks(files.map(changeFilePath))}
+                    onOpenLockManager={() => void openRepositoryTools('locks')}
+                    onConflictAction={(action, files) => void resolveConflictFiles(action, files)}
+                    onAbortConflict={() => void abortConflict()}
+                    onNotify={notify}
+                  />
+                )}
 
-            {activeView === 'tags' && (
-              <TagOverview
-                tags={activeSnapshot.tags}
-                selectedTagId={selectedTagId}
-                onSelect={selectTag}
-                onLocateRevision={locateTagRevision}
-                onContextMenu={openTagContextMenu}
-                onCreate={openCurrentTagCreateDialog}
-              />
-            )}
+                {activeView === 'files' && (
+                  <WorkspaceFilesPanel
+                    applicationMode={applicationMode}
+                    repositoryPath={activeRepository.path}
+                    changes={activeSnapshot.changes}
+                    fileLocks={fileLocks}
+                    lockAvailable={applicationMode === 'tauri'}
+                    demoFiles={applicationMode === 'browser-demo' ? demoInspectorFiles : undefined}
+                    selectedFilePath={selectedWorkspaceFile?.path ?? null}
+                    onSelectFile={(entry) =>
+                      setSelectedWorkspaceFileState(entry ? { repositoryId: activeRepositoryId, entry } : null)
+                    }
+                    onOpenFile={(path) => void openChangeFile(toWorkspaceFileReference(path))}
+                    onRevealFile={(path) => void revealCurrentFile(toWorkspaceFileReference(path))}
+                    onFileHistory={(path) => void openFileHistory(toWorkspaceFileReference(path), 'history')}
+                    onStageFile={(file, staged) => void stageChangeFiles([file], staged)}
+                    onDiscardFile={(file) => void discardChangeFiles([file])}
+                    onIgnorePath={(path, byExtension) =>
+                      void ignoreChangeFiles([toWorkspaceFileReference(path)], byExtension)
+                    }
+                    onAcquireLock={(path) => void acquireActiveFileLocks([path])}
+                    onReleaseLock={(path) => void releaseActiveFileLocks([path])}
+                    onNotify={notify}
+                  />
+                )}
+              </div>
+            </div>
 
             {workspaceInspectorVisible && (
               <>
                 <PaneResizer
                   label={t('resizeTheInspector')}
-                  value={layout.inspectorWidth}
-                  direction="left"
+                  value={primaryWidth}
+                  direction="right"
                   container={workspaceNode}
-                  onChange={resizeInspector}
+                  onChange={resizePrimary}
                   onReset={resetLayout}
                 />
 
@@ -1143,6 +1167,22 @@ function App() {
                     selectionLabel={selectedChangeFolder}
                     selectedCount={selectedChangeIds.length}
                     onConflictResolved={(file, content) => void resolveInlineConflict(file, content)}
+                  />
+                ) : activeView === 'files' ? (
+                  <WorkspaceFilePreview
+                    applicationMode={applicationMode}
+                    repositoryPath={activeRepository.path}
+                    file={selectedWorkspaceFile}
+                    change={selectedWorkspaceChange}
+                    fileLock={selectedWorkspaceFileLock}
+                    onOpenFile={(path) => void openChangeFile(toWorkspaceFileReference(path))}
+                    onRevealFile={(path) => void revealCurrentFile(toWorkspaceFileReference(path))}
+                    onFileHistory={(path) => void openFileHistory(toWorkspaceFileReference(path), 'history')}
+                    onViewInChanges={(file) => {
+                      const fileId = changeFileObjectId(file.id)
+                      selectChangeFiles([fileId], fileId)
+                      setActiveView('changes')
+                    }}
                   />
                 ) : (
                   <Inspector

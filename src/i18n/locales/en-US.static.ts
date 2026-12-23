@@ -1476,7 +1476,7 @@ const enUSStatic = {
   autoMerged: 'Auto-mergeable',
   noBranchChanges: 'No ordinary changes.',
   noBranchConflicts: 'No conflicts.',
-  revisionRecovery: 'Revision Discovery and Recovery',
+  revisionRecovery: 'Revisions',
   revisionInformationHint: 'Read the exact revision’s parents, file deltas, and metadata.',
   revisionInfoIncludesDeltaMetadata:
     'Information comes from immutable Revision Info and does not read full file content.',
@@ -1768,7 +1768,40 @@ const enUSStatic = {
   },
   operationProgress: {
     preparing: 'Preparing…'
-  }
+  },
+  browseTab: 'Browse',
+  historyTab: 'History',
+  workspaceViews: 'Workspace views',
+  filterRepositories: 'Filter repositories',
+  addRepositoryMenu: 'Add',
+  openLocalRepositoryAction: 'Open Local Repository…',
+  cloneRemoteRepositoryAction: 'Clone / Remote Server…',
+  noOpenRepositories: 'No open repositories',
+  noMatchingRepositories: 'No matching repositories',
+  noMatchingBranches: 'No matching branches',
+  openBranchOverview: 'Branch Overview',
+  openTagList: 'Tag List',
+  locateInHistory: 'Locate in History',
+  workspaceFiles: 'Workspace Files',
+  localFiles: 'Local Files',
+  browseLocalFiles: 'Browse local workspace files',
+  selectFileToPreview: 'Select a file to preview',
+  selectFileFromTreeHint: 'Choose a file from the local tree to inspect its contents, status, or history.',
+  emptyDirectory: 'Directory is empty',
+  unableToReadDirectory: 'Unable to read directory',
+  unableToLoadFilePreview: 'Unable to load file preview',
+  viewInChanges: 'View in Changes',
+  openWithDefaultApp: 'Open File',
+  manageRepositoryTools: 'Open Repository Tools',
+  openRepositoryConfigurationCommand: 'Open repository configuration',
+  noRepositoryOpen: 'No repository open',
+  options: 'Options',
+  optionsEllipsis: 'Options…',
+  optionsAccountsDescription: 'Manage signed-in Lore accounts and repository bindings',
+  repositorySettings: 'Repository Settings',
+  settingsMenuItem: 'Settings',
+  automaticWorkspaceIcon: 'Automatic Workspace Icon',
+  optionsCommitIdentity: 'Commit Identity'
 } as const
 
 export default enUSStatic

@@ -34,6 +34,7 @@ import type {
   RepositoryViewPreview,
   Revision
 } from '../../types'
+import type { AuthAccountsPanelProps } from './components/AuthAccountsPanel'
 
 /** 仓库工具使用稳定语义页签，入口、控制器和展示组件共享同一联合类型。 */
 export type RepositoryToolTab =
@@ -170,6 +171,7 @@ export type RepositoryMutationRunner = (
 /** Repository Tools 对 App 和本地更改暴露的窄接口。 */
 export interface RepositoryToolsController {
   dialogProps: RepositoryToolsDialogProps | null
+  accountsPanelProps: AuthAccountsPanelProps
   fileLocks: LoreFileLock[]
   fileLockState: 'loading' | 'ready' | 'unavailable'
   open: (tab: RepositoryToolTab) => Promise<void>

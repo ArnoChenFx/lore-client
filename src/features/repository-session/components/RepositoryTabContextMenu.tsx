@@ -3,9 +3,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
-import { REPOSITORY_TAB_COLOR_MATRIX } from '../../../shared/lib'
+import { DEFAULT_REPOSITORY_ICON_ID, REPOSITORY_ICON_IDS, REPOSITORY_TAB_COLOR_MATRIX } from '../../../shared/lib'
 import type { RepositoryAccentColor } from '../../../shared/lib'
-import type { ContextMenuPoint } from '../../../shared/ui'
+import { REPOSITORY_ICON_ACCESSIBLE_NAMES, RepositoryIconGlyph, type ContextMenuPoint } from '../../../shared/ui'
+import type { RepositoryIconId } from '../../../types'
 import type { RepositoryTab } from './repositoryTabsModel'
 
 export type RepositoryTabMenuRequest = { tab: RepositoryTab } & ContextMenuPoint
@@ -20,6 +21,7 @@ interface RepositoryTabContextMenuProps {
   onRename: (sessionKey: string) => void
   onRestoreName: (repositoryPath: string) => void
   onColorChange: (repositoryPath: string, color: RepositoryAccentColor | null) => void
+  onIconChange?: (repositoryPath: string, icon: RepositoryIconId | null) => void
 }
 
 const VIEWPORT_GAP = 8
@@ -85,7 +87,8 @@ export function RepositoryTabContextMenu({
   onCloseAll,
   onRename,
   onRestoreName,
-  onColorChange
+  onColorChange,
+  onIconChange
 }: RepositoryTabContextMenuProps) {
   const { t } = useTranslation()
   const menuRef = useRef<HTMLDivElement>(null)
@@ -239,6 +242,48 @@ export function RepositoryTabContextMenu({
         <span>{t('automaticRepositoryTabColor')}</span>
         {!tab.hasCustomColor && <Check size={13} />}
       </button>
+      {onIconChange && (
+        <>
+          <hr />
+          <div className="repository-tab-menu__icon-group" role="group" aria-label={t('workspaceIcon')}>
+            <span>{t('workspaceIcon')}</span>
+            <div className="repository-tab-menu__icon-grid">
+              {REPOSITORY_ICON_IDS.map((option) => {
+                const selected = tab.displayIcon === option
+                const iconLabel = REPOSITORY_ICON_ACCESSIBLE_NAMES[option]
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    aria-label={iconLabel}
+                    title={iconLabel}
+                    className="repository-tab-menu__icon"
+                    onClick={() =>
+                      closeThen(() =>
+                        onIconChange(tab.repository.path, option === DEFAULT_REPOSITORY_ICON_ID ? null : option)
+                      )
+                    }
+                  >
+                    <RepositoryIconGlyph icon={option} size={15} />
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <button
+            type="button"
+            role="menuitemradio"
+            aria-checked={!tab.hasCustomIcon}
+            onClick={() => closeThen(() => onIconChange(tab.repository.path, null))}
+          >
+            <RotateCcw size={15} />
+            <span>{t('automaticWorkspaceIcon')}</span>
+            {!tab.hasCustomIcon && <Check size={13} />}
+          </button>
+        </>
+      )}
     </div>,
     document.body
   )

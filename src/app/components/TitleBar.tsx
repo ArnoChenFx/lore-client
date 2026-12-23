@@ -26,18 +26,27 @@ interface TitleBarProps {
   onToggleTheme: () => void
 }
 
+type TitleBarMenuItem = { kind: 'separator'; id: string } | { kind?: 'action'; label: string; action: string }
+
+interface TitleBarMenu {
+  id: string
+  label: string
+  items: TitleBarMenuItem[]
+}
+
 /** 原生风格标题栏菜单，所有菜单项都映射到可执行的应用命令。 */
 export function TitleBar({ repository, theme, operationCount, onAction, onToggleTheme }: TitleBarProps) {
   const { t } = useTranslation()
   // 菜单文案必须在渲染期取 t()，不能写在模块顶层，否则语言切换后仍冻结为导入时语言。
-  const menus = [
+  const menus: TitleBarMenu[] = [
     {
       id: 'file',
       label: t('files'),
       items: [
         { label: t('openLocalRepository'), action: 'repository' },
         { label: t('browseOrCloneRemoteRepositories_2'), action: 'server' },
-        { label: t('openProjectDirectory'), action: 'open-workspace' }
+        { kind: 'separator', id: 'file-sep-1' },
+        { label: t('optionsEllipsis'), action: 'options' }
       ]
     },
     {
@@ -46,7 +55,11 @@ export function TitleBar({ repository, theme, operationCount, onAction, onToggle
       items: [
         { label: t('toggleDarkLightTheme'), action: 'toggle-theme' },
         { label: t('restoreDefaultPaneWidths'), action: 'reset-layout' },
-        { label: t('openCommandPalette'), action: 'commands' }
+        { kind: 'separator', id: 'view-sep-1' },
+        { label: t('openCommandPalette'), action: 'commands' },
+        { kind: 'separator', id: 'view-sep-2' },
+        { label: t('minimize'), action: 'window-minimize' },
+        { label: t('maximizeRestore'), action: 'window-maximize' }
       ]
     },
     {
@@ -55,16 +68,18 @@ export function TitleBar({ repository, theme, operationCount, onAction, onToggle
       items: [
         { label: t('syncCurrentRepository'), action: 'sync' },
         { label: t('pushCurrentBranch'), action: 'push' },
+        { kind: 'separator', id: 'repo-sep-1' },
         { label: t('verifyRepositoryStatus'), action: 'verify' },
-        { label: t('layersAndLinks'), action: 'layers' }
+        { kind: 'separator', id: 'repo-sep-2' },
+        { label: t('settingsMenuItem'), action: 'configuration' }
       ]
     },
     {
-      id: 'window',
-      label: t('window'),
+      id: 'branch',
+      label: t('branch'),
       items: [
-        { label: t('minimize'), action: 'window-minimize' },
-        { label: t('maximizeRestore'), action: 'window-maximize' }
+        { label: t('newBranch_2'), action: 'new-branch' },
+        { label: t('newTag_2'), action: 'new-tag' }
       ]
     },
     {
@@ -109,12 +124,16 @@ export function TitleBar({ repository, theme, operationCount, onAction, onToggle
               {menu.label}
             </button>
             {openMenu === menu.id && (
-              <div className="titlebar-menu__popup">
-                {menu.items.map((item) => (
-                  <button key={item.action} type="button" onClick={() => runAction(item.action)}>
-                    {item.label}
-                  </button>
-                ))}
+              <div className="titlebar-menu__popup" role="menu">
+                {menu.items.map((item) =>
+                  item.kind === 'separator' ? (
+                    <hr key={item.id} className="titlebar-menu__divider" />
+                  ) : (
+                    <button key={item.action} type="button" role="menuitem" onClick={() => runAction(item.action)}>
+                      {item.label}
+                    </button>
+                  )
+                )}
               </div>
             )}
           </div>

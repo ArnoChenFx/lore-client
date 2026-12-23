@@ -3,6 +3,7 @@ import {
   Database,
   FolderOpen,
   GitCompareArrows,
+  KeyRound,
   Languages,
   ListTree,
   LoaderCircle,
@@ -20,6 +21,7 @@ import {
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { AuthAccountsPanel, type AuthAccountsPanelProps } from '../../features/repository-tools'
 import { useAdjustFromProps } from '../../hooks/useAdjustFromProps'
 import { t } from '../../i18n'
 import { loadApplicationLogInfo, openApplicationLogDirectory } from '../../services/logging'
@@ -65,6 +67,7 @@ interface SettingsDialogProps {
   externalMergeTools?: ExternalDiffToolPreference[]
   availableExternalToolIds?: string[]
   initialCategory?: SettingsCategory
+  accountsPanel?: AuthAccountsPanelProps
   onPreferenceChange: (preference: ThemePreference) => void
   onLanguageChange: (language: LanguagePreference) => void
   onAutomaticallyCheckForUpdatesChange?: (enabled: boolean) => void
@@ -97,7 +100,7 @@ interface SettingsDialogProps {
   onClose: () => void
 }
 
-export type SettingsCategory = 'general' | 'identity' | 'integrations' | 'storage' | 'maintenance'
+export type SettingsCategory = 'general' | 'accounts' | 'identity' | 'integrations' | 'storage' | 'maintenance'
 
 const ignoreSharedStoreRefresh = () => undefined
 
@@ -112,6 +115,7 @@ export function SettingsDialog({
   externalMergeTools = DEFAULT_EXTERNAL_MERGE_TOOLS,
   availableExternalToolIds = [],
   initialCategory = 'general',
+  accountsPanel,
   onPreferenceChange,
   onLanguageChange,
   onAutomaticallyCheckForUpdatesChange = () => undefined,
@@ -188,8 +192,14 @@ export function SettingsDialog({
       icon: SlidersHorizontal
     },
     {
+      id: 'accounts' as const,
+      label: t('accounts'),
+      description: t('optionsAccountsDescription'),
+      icon: KeyRound
+    },
+    {
       id: 'identity' as const,
-      label: t('defaultCommitIdentity'),
+      label: t('optionsCommitIdentity'),
       description: t('clientSettingsIdentityDescription'),
       icon: UserRound
     },
@@ -498,7 +508,7 @@ export function SettingsDialog({
           </span>
           <span>
             <small>CLIENT</small>
-            <h2 id="settings-title">{t('clientSettings')}</h2>
+            <h2 id="settings-title">{t('options')}</h2>
           </span>
           <button type="button" aria-label={t('closeSettings')} onClick={onClose}>
             <X size={16} />
@@ -540,6 +550,25 @@ export function SettingsDialog({
           </nav>
 
           <div className="settings-content">
+            <section
+              id="settings-panel-accounts"
+              className="settings-page settings-page--wide"
+              role="tabpanel"
+              aria-labelledby="settings-tab-accounts"
+              hidden={activeCategory !== 'accounts'}
+            >
+              <header className="settings-page__header">
+                <span>
+                  <KeyRound size={17} />
+                </span>
+                <div>
+                  <h3>{t('accounts')}</h3>
+                  <p>{t('optionsAccountsDescription')}</p>
+                </div>
+              </header>
+              {activeCategory === 'accounts' && accountsPanel && <AuthAccountsPanel {...accountsPanel} />}
+            </section>
+
             <section
               id="settings-panel-general"
               className="settings-page"

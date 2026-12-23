@@ -33,10 +33,10 @@ describe('workspace layout commit boundaries', () => {
       containerWidth: 1200,
       commit: false
     })
-    expect(state.layout.inspectorWidth).toBe(606)
-    expect(state.committedLayout.inspectorWidth).toBe(520)
+    expect(state.layout.inspectorWidth).toBe(875)
+    expect(state.committedLayout.inspectorWidth).toBe(620)
     const final = workspaceLayoutReducer(state, { type: 'inspector', width: 2000, containerWidth: 1200, commit: true })
-    expect(final.committedLayout.inspectorWidth).toBe(606)
+    expect(final.committedLayout.inspectorWidth).toBe(875)
   })
 
   it('commits keyboard changes, resets, hydration and window fitting without a pointer session', () => {
@@ -56,6 +56,32 @@ describe('workspace layout commit boundaries', () => {
     })
     expect(state.committedLayout).toEqual({ sidebarWidth: 300, inspectorWidth: 800 })
     state = workspaceLayoutReducer(state, { type: 'fit', containerWidth: 1000 })
-    expect(state.committedLayout).toEqual({ sidebarWidth: 300, inspectorWidth: 350 })
+    expect(state.committedLayout).toEqual({ sidebarWidth: 300, inspectorWidth: 675 })
+  })
+
+  it('commits clamped primary column widths, preserves right inspector minimum, and clears override on reset', () => {
+    let state = workspaceLayoutReducer(initialState(), {
+      type: 'primary',
+      width: 1100,
+      containerWidth: 1200,
+      commit: false
+    })
+    expect(state.layout.primaryWidth).toBe(855)
+    expect(state.committedLayout.primaryWidth).toBeUndefined()
+
+    state = workspaceLayoutReducer(state, {
+      type: 'primary',
+      width: 1100,
+      containerWidth: 1200,
+      commit: true
+    })
+    expect(state.committedLayout.primaryWidth).toBe(855)
+
+    state = workspaceLayoutReducer(state, { type: 'fit', containerWidth: 1000 })
+    expect(state.committedLayout.primaryWidth).toBe(655)
+
+    state = workspaceLayoutReducer(state, { type: 'reset', containerWidth: 1600 })
+    expect(state.committedLayout).toEqual(DEFAULT_WORKSPACE_LAYOUT)
+    expect(state.committedLayout.primaryWidth).toBeUndefined()
   })
 })

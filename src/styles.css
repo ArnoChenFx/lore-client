@@ -14,6 +14,8 @@
    * 蓝色不能进入大面积背景，否则品牌强调会退化成“整屏蓝色主题”。
    */
   --bg-deep: #11110f;
+  --bg-chrome: #11110f;
+  --bg-chrome-hover: #20201d;
   --bg-shell: #151513;
   --bg-raised: #1a1a18;
   --bg-panel: #1f1f1c;
@@ -115,7 +117,7 @@
    * 仓库工具栏采用单行命令条，不再为“图标在上、文字在下”的大按钮
    * 预留高度。42px 能容纳 34px 点击目标，同时把 26px 垂直空间还给内容区。
    */
-  --toolbar-height: 42px;
+  --toolbar-height: 46px;
   --tabs-height: 35px;
   --statusbar-height: 25px;
   --sidebar-width: 244px;
@@ -281,7 +283,7 @@ kbd {
   position: relative;
   display: grid;
   grid-template-rows:
-    var(--titlebar-height) var(--toolbar-height) var(--tabs-height)
+    var(--titlebar-height) var(--toolbar-height)
     minmax(0, 1fr) var(--statusbar-height);
   width: 100vw;
   height: 100vh;
@@ -301,7 +303,15 @@ kbd {
  * 表单和 Diff 正文是真正需要文字光标与手动复制的内容画布。显式恢复 text
  * 可避免 Chromium/WebKit 将父级禁选行为继承到这些少量、边界清晰的区域。
  */
-.app-shell :where(input, textarea, [contenteditable='true'], .working-diff__code, .revision-diff-pane__code) {
+.app-shell
+  :where(
+    input,
+    textarea,
+    [contenteditable='true'],
+    .working-diff__code,
+    .revision-diff-pane__code,
+    .workspace-file-preview__code
+  ) {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -329,7 +339,7 @@ kbd {
   grid-template-columns: auto minmax(220px, 1fr) auto auto;
   align-items: center;
   border-bottom: 1px solid var(--line-soft);
-  background: var(--bg-shell);
+  background: var(--bg-chrome);
   user-select: none;
 }
 
@@ -348,7 +358,7 @@ kbd {
 }
 
 .titlebar__menus button:hover {
-  background: var(--bg-hover);
+  background: var(--bg-chrome-hover);
   color: var(--text);
 }
 
@@ -514,10 +524,10 @@ kbd {
 
 .toolbar {
   display: grid;
-  grid-template-columns: 1fr minmax(250px, 300px) 1fr;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: stretch;
   border-bottom: 1px solid var(--line);
-  background: var(--bg-subtle);
+  background: var(--bg-chrome);
 }
 
 .toolbar__group {
@@ -548,7 +558,7 @@ kbd {
 }
 
 .toolbar-action:hover {
-  background: var(--bg-control);
+  background: var(--bg-chrome-hover);
   color: var(--text);
 }
 
@@ -866,6 +876,8 @@ kbd {
    */
   width: 212px;
   max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
 }
 
 .revision-file-menu.repository-tab-menu > header small {
@@ -926,11 +938,73 @@ kbd {
   outline-offset: 2px;
 }
 
+.repository-tab-menu__icon-group {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 7px;
+  padding: 5px 8px 8px;
+}
+
+.repository-tab-menu__icon-group > span {
+  color: var(--faint);
+  font-size: 10px;
+}
+
+.repository-tab-menu__icon-grid {
+  display: grid;
+  width: max-content;
+  grid-template-columns: repeat(4, 30px);
+  gap: 6px;
+  margin-inline: auto;
+}
+
+.revision-file-menu.repository-tab-menu .repository-tab-menu__icon {
+  display: grid;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-control);
+  color: var(--muted);
+}
+
+.revision-file-menu.repository-tab-menu .repository-tab-menu__icon:hover,
+.revision-file-menu.repository-tab-menu .repository-tab-menu__icon:focus-visible {
+  border-color: var(--accent-solid);
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.revision-file-menu.repository-tab-menu .repository-tab-menu__icon[aria-checked='true'] {
+  border-color: var(--text-soft);
+  background: var(--bg-selected);
+  color: var(--text);
+  outline: 1px solid var(--text-soft);
+  outline-offset: 1px;
+}
+
 .workspace {
   display: grid;
-  grid-template-columns:
-    var(--sidebar-width) minmax(440px, 1fr)
-    minmax(430px, 46%);
+  grid-template-columns: 736px 5px minmax(340px, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace__primary {
+  display: grid;
+  grid-template-rows: 36px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-raised);
+}
+
+.workspace__primary-body {
+  display: grid;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -939,6 +1013,8 @@ kbd {
 .sidebar,
 .history-panel,
 .local-changes,
+.workspace-files,
+.workspace-file-preview,
 .branch-overview,
 .tag-overview,
 .inspector,
@@ -1421,25 +1497,29 @@ button.sidebar__repo-mark:focus-visible {
 
 .history-panel {
   display: grid;
-  grid-template-rows: 50px 25px minmax(0, 1fr);
+  grid-template-rows: 40px 25px minmax(0, 1fr);
   background: var(--bg-workspace);
 }
 
 .panel-header {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 9px 6px 12px;
+  gap: 8px;
+  padding: 6px 10px;
   border-bottom: 1px solid var(--line);
   background: var(--bg-raised);
 }
 
+.panel-header .inline-search {
+  width: 100%;
+  min-width: 0;
+}
+
 .panel-header__title {
-  display: grid;
-  grid-template-columns: auto auto auto;
+  display: flex;
   align-items: center;
-  gap: 5px 8px;
+  gap: 7px;
   min-width: 0;
 }
 
@@ -3380,7 +3460,7 @@ button.sidebar__repo-mark:focus-visible {
   --change-action-column-width: 24px;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: 51px 31px minmax(0, 1fr) auto;
+  grid-template-rows: 40px minmax(0, 1fr) auto;
   overflow: hidden;
   outline: 0;
 }
@@ -3390,7 +3470,7 @@ button.sidebar__repo-mark:focus-visible {
    * 冲突操作区只在真实 staged 会话中出现。它占用固定内容高度，剩余空间继续
    * 完整交给上下文件分区，避免 1280×720 下把列表或 Revision 编辑器挤出视口。
    */
-  grid-template-rows: 51px 31px auto minmax(0, 1fr) auto;
+  grid-template-rows: 40px auto minmax(0, 1fr) auto;
 }
 
 .local-changes:focus-visible {
@@ -3401,8 +3481,10 @@ button.sidebar__repo-mark:focus-visible {
 .local-changes__header {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) minmax(92px, 156px) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-raised);
   overflow: hidden;
 }
 
@@ -7712,6 +7794,13 @@ body.is-resizing-panes {
   text-align: left;
 }
 
+.titlebar-menu__divider {
+  height: 1px;
+  margin: 4px 6px;
+  border: 0;
+  background: var(--line);
+}
+
 .task-dialog {
   display: flex;
   width: min(620px, calc(100vw - 40px));
@@ -9121,8 +9210,8 @@ body.is-resizing-panes {
  * 内容区保持透明；这样新增设置时不会重新退化为一条不断增长的长表单。
  */
 .settings-dialog {
-  width: min(840px, calc(100vw - 40px));
-  height: min(650px, calc(100vh - 48px));
+  width: min(920px, calc(100vw - 40px));
+  height: min(670px, calc(100vh - 48px));
   max-height: calc(100vh - 48px);
 }
 
@@ -9245,6 +9334,10 @@ body.is-resizing-panes {
   width: 100%;
   max-width: 590px;
   margin: 0 auto;
+}
+
+.settings-page--wide {
+  max-width: 100%;
 }
 
 .settings-page[hidden] {
@@ -13963,6 +14056,8 @@ body.is-resizing-panes {
 html[data-theme='light'] {
   color-scheme: light;
   --bg-deep: #e3e3df;
+  --bg-chrome: #eaeae5;
+  --bg-chrome-hover: #dfdfda;
   --bg-shell: #f2f2ef;
   --bg-raised: #f8f8f6;
   --bg-panel: #ffffff;
@@ -14029,8 +14124,6 @@ html[data-theme='light'] {
 
 html[data-theme='light'] body,
 html[data-theme='light'] .app-shell,
-html[data-theme='light'] .titlebar,
-html[data-theme='light'] .toolbar,
 html[data-theme='light'] .repository-tabs,
 html[data-theme='light'] .statusbar {
   background: var(--bg-shell);
@@ -14132,4 +14225,898 @@ html[data-theme='light'] .context-submenu {
 html[data-theme='light'] ::-webkit-scrollbar-thumb {
   background: #b5b4ae;
   background-clip: padding-box;
+}
+
+/* ==========================================================================
+   顶部三段式导航（Current Repository / Current Branch / Sync & Push）
+   ========================================================================== */
+
+.toolbar__segments {
+  display: flex;
+  justify-self: start;
+  max-width: 100%;
+  min-width: 0;
+  align-items: stretch;
+}
+
+.toolbar-dropdown {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+  border-right: 1px solid var(--line);
+}
+
+.toolbar-dropdown__trigger {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  height: 100%;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  transition: background-color 120ms ease;
+}
+
+.toolbar-dropdown__trigger--repository {
+  width: 280px;
+}
+
+.toolbar-dropdown__trigger--branch {
+  width: 240px;
+}
+
+.toolbar-dropdown__trigger:hover:not(:disabled),
+.toolbar-dropdown.is-open .toolbar-dropdown__trigger {
+  background: var(--bg-chrome-hover);
+}
+
+.toolbar-dropdown__trigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.toolbar-dropdown__icon {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 4px;
+  color: var(--text-soft);
+  flex: 0 0 auto;
+}
+
+.toolbar-dropdown__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.toolbar-dropdown__copy small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-dropdown__copy strong {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.toolbar-dropdown__copy strong span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-dropdown__dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--repo-color, var(--accent-solid));
+}
+
+.toolbar-dropdown__chevron {
+  color: var(--muted);
+  transition: transform 140ms ease;
+}
+
+.toolbar-dropdown.is-open .toolbar-dropdown__chevron {
+  transform: rotate(180deg);
+}
+
+.toolbar-dropdown__panel {
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  max-height: min(560px, calc(100vh - 96px));
+  border: 1px solid var(--line-strong);
+  border-top: 0;
+  border-radius: 0 0 6px 6px;
+  background: var(--bg-panel);
+  box-shadow: 0 18px 42px rgb(0 0 0 / 44%);
+}
+
+.toolbar-dropdown__panel--repository {
+  width: 368px;
+  max-width: calc(100vw - 16px);
+}
+
+.toolbar-dropdown__panel--branch {
+  width: 368px;
+  max-width: calc(100vw - 16px);
+}
+
+.toolbar-dropdown__tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-subtle);
+}
+
+.toolbar-dropdown__tabs button {
+  display: flex;
+  height: 33px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.toolbar-dropdown__tabs button:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.toolbar-dropdown__tabs button.is-active {
+  border-bottom-color: var(--accent-solid);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.toolbar-dropdown__tabs button b {
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.toolbar-dropdown__controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.toolbar-dropdown__filter,
+.workspace-files__filter {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--faint);
+}
+
+.toolbar-dropdown__filter > svg,
+.workspace-files__filter > svg {
+  flex: 0 0 auto;
+}
+
+.toolbar-dropdown__filter input,
+.workspace-files__filter input {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  flex: 1 1 auto;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.toolbar-dropdown__filter input::placeholder,
+.workspace-files__filter input::placeholder {
+  color: var(--faint);
+}
+
+.toolbar-dropdown__add-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.toolbar-dropdown__add-btn {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg-control);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.toolbar-dropdown__add-btn:hover {
+  background: var(--bg-hover);
+}
+
+.toolbar-dropdown__sub-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 70;
+  display: flex;
+  min-width: 190px;
+  flex-direction: column;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--bg-panel);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 42%);
+}
+
+.toolbar-dropdown__sub-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.toolbar-dropdown__sub-menu button:hover {
+  background: var(--bg-hover);
+}
+
+.toolbar-dropdown__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+
+.toolbar-dropdown__list--tree {
+  padding: 4px 6px 6px;
+}
+
+.toolbar-dropdown__empty {
+  padding: 18px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.toolbar-repo-item {
+  display: flex;
+  align-items: center;
+  margin: 2px 6px;
+  border-radius: 4px;
+  transition: background-color 100ms ease;
+}
+
+.toolbar-repo-item:hover {
+  background: var(--bg-hover);
+}
+
+.toolbar-repo-item.is-active {
+  background: var(--sidebar-row-selected-bg);
+}
+
+.toolbar-repo-item.is-active:hover {
+  background: var(--sidebar-row-selected-hover-bg);
+}
+
+.toolbar-repo-item__select {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.toolbar-repo-item__glyph {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-soft);
+}
+
+.toolbar-repo-item__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.toolbar-repo-item__copy strong {
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-repo-item__copy small {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-repo-item__counts {
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.toolbar-repo-item__check {
+  color: var(--accent-solid);
+}
+
+.toolbar-repo-item__rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 4px 6px;
+}
+
+.toolbar-branch-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.toolbar-branch-row > .tree-row,
+.toolbar-tag-row,
+.toolbar-dropdown__list--tree .tree-row--archived {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.toolbar-branch-row > .tree-row {
+  padding-right: 30px;
+}
+
+.toolbar-branch-row > .tree-row > svg,
+.toolbar-tag-row > svg,
+.toolbar-dropdown__list--tree .tree-row--archived > svg {
+  flex: 0 0 auto;
+}
+
+.toolbar-branch-row__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolbar-branch-row__sync {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.toolbar-branch-row__sync.is-synced {
+  color: var(--success);
+}
+
+.toolbar-branch-row__sync.is-ahead,
+.toolbar-branch-row__sync.is-behind {
+  color: var(--accent);
+}
+
+.toolbar-branch-row__sync.is-diverged {
+  color: var(--warning);
+}
+
+.toolbar-branch-row__sync.is-neutral {
+  color: var(--muted);
+}
+
+.toolbar-branch-row__hash {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.toolbar-tag-row {
+  padding-right: 10px;
+}
+
+.toolbar-branch-row__locate {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+}
+
+.toolbar-branch-row:hover .toolbar-branch-row__locate,
+.toolbar-branch-row:focus-within .toolbar-branch-row__locate {
+  opacity: 1;
+}
+
+.toolbar-branch-row__locate:hover {
+  background: var(--bg-control);
+  color: var(--text);
+}
+
+.toolbar__sync-segment {
+  display: flex;
+  align-items: stretch;
+  border-right: 1px solid var(--line);
+}
+
+.toolbar-segment-action {
+  display: inline-flex;
+  min-width: 108px;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 9px;
+  color: var(--text-soft);
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.toolbar-segment-action + .toolbar-segment-action {
+  border-left: 1px solid var(--line-soft);
+}
+
+.toolbar-segment-action:hover:not(:disabled) {
+  background: var(--bg-chrome-hover);
+  color: var(--text);
+}
+
+.toolbar-segment-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.toolbar-segment-action.is-accent > svg {
+  color: var(--accent);
+}
+
+.toolbar-segment-action__label {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.toolbar-segment-action__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent-surface);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+/* ==========================================================================
+   左栏顶部标签（Changes / History / Files）
+   ========================================================================== */
+
+.workspace-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-subtle);
+}
+
+.workspace-tabs__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 10px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.workspace-tabs__item + .workspace-tabs__item {
+  border-left: 1px solid var(--line-soft);
+}
+
+.workspace-tabs__item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.workspace-tabs__item.is-active {
+  border-bottom-color: var(--accent-solid);
+  background: var(--bg-raised);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.workspace-tabs__item b {
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.workspace-tabs__item.is-active b {
+  background: var(--accent-surface);
+  color: var(--accent-strong);
+}
+
+/* ==========================================================================
+   工作区本地文件树与右侧预览（Files 视图）
+   ========================================================================== */
+
+.workspace-files {
+  display: grid;
+  grid-template-rows: 40px minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-files__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-raised);
+}
+
+.workspace-files__filter {
+  height: 27px;
+}
+
+.workspace-files__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
+.workspace-files__actions .icon-button {
+  width: 29px;
+  height: 27px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--bg-input);
+  color: var(--faint);
+}
+
+.workspace-files__actions .icon-button:hover:not(:disabled) {
+  background: var(--bg-control);
+  color: var(--text);
+}
+
+.workspace-files__tree {
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 0;
+}
+
+.workspace-files__row {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  align-items: center;
+  gap: 6px;
+  padding-right: 10px;
+  padding-left: calc(10px + var(--tree-depth, 0) * 16px);
+  color: var(--text-soft);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.workspace-files__row:hover {
+  background: var(--sidebar-row-hover-bg);
+  color: var(--text);
+}
+
+.workspace-files__row.is-selected {
+  background: var(--sidebar-row-selected-bg);
+  color: var(--text);
+}
+
+.workspace-files__row.is-deleted .workspace-files__name {
+  text-decoration: line-through;
+  color: var(--danger);
+}
+
+.workspace-files__row > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.workspace-files__spacer {
+  width: 12px;
+  flex: 0 0 auto;
+}
+
+.workspace-files__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-files__change-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--warning);
+}
+
+.workspace-files__lock {
+  display: inline-flex;
+  color: var(--warning);
+  flex: 0 0 auto;
+}
+
+.workspace-files__status {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.workspace-files__status.is-modified {
+  background: var(--status-modified-bg);
+  color: var(--warning);
+}
+
+.workspace-files__status.is-added {
+  background: var(--status-added-bg);
+  color: var(--success);
+}
+
+.workspace-files__status.is-deleted {
+  background: var(--status-deleted-bg);
+  color: var(--danger);
+}
+
+.workspace-files__status.is-renamed {
+  background: var(--accent-surface);
+  color: var(--accent);
+}
+
+.workspace-files__size {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+.workspace-files__notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px calc(26px + var(--tree-depth, 0) * 16px);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.workspace-files__notice.is-error {
+  color: var(--danger);
+}
+
+.workspace-files__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 36px 16px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.workspace-file-preview {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workspace-file-preview__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-subtle);
+}
+
+.workspace-file-preview__identity {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.workspace-file-preview__identity strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-file-preview__identity small {
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-file-preview__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.workspace-file-preview__actions button {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-size: 11.5px;
+}
+
+.workspace-file-preview__actions button:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.workspace-file-preview__lock-pill {
+  display: inline-flex;
+  height: 24px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid var(--warning-border);
+  border-radius: 12px;
+  background: var(--warning-surface);
+  color: var(--warning);
+  font-size: 11px;
+}
+
+.workspace-file-preview__body {
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-file-preview__code-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--bg-panel);
+}
+
+.workspace-file-preview__code {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.change-group-toolbar__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.change-group-toolbar__label b {
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--bg-control);
+  color: var(--text-soft);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+html[data-theme='light'] .toolbar-dropdown__filter,
+html[data-theme='light'] .workspace-files__filter {
+  background: var(--bg-raised);
+}
+
+html[data-theme='light'] .toolbar-dropdown__panel,
+html[data-theme='light'] .toolbar-dropdown__sub-menu {
+  box-shadow: 0 16px 38px rgb(45 44 40 / 22%);
 }

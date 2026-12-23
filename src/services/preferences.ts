@@ -55,6 +55,8 @@ export const DEFAULT_CLIENT_PREFERENCES: ClientPreferences = {
   binaryDiffVisible: true,
   binaryPreviewLimitMib: DEFAULT_BINARY_PREVIEW_LIMIT_MIB,
   revisionHistoryLaneMode: 'flat',
+  revisionHistoryShowAuthor: true,
+  revisionHistoryShowTime: true,
   diff: {
     contextLines: 3,
     diffStyle: 'unified',
@@ -251,8 +253,17 @@ function normalizePreferences(value: Partial<ClientPreferences> | null | undefin
     inspectorTab: value?.inspectorTab === 'tree' ? 'tree' : 'changes',
     version: DEFAULT_CLIENT_PREFERENCES.version,
     workspaceLayout: {
-      ...DEFAULT_CLIENT_PREFERENCES.workspaceLayout,
-      ...layout
+      sidebarWidth:
+        typeof layout?.sidebarWidth === 'number' && Number.isFinite(layout.sidebarWidth)
+          ? layout.sidebarWidth
+          : DEFAULT_CLIENT_PREFERENCES.workspaceLayout.sidebarWidth,
+      inspectorWidth:
+        typeof layout?.inspectorWidth === 'number' && Number.isFinite(layout.inspectorWidth)
+          ? layout.inspectorWidth
+          : DEFAULT_CLIENT_PREFERENCES.workspaceLayout.inspectorWidth,
+      ...(typeof layout?.primaryWidth === 'number' && Number.isFinite(layout.primaryWidth) && layout.primaryWidth >= 240
+        ? { primaryWidth: Math.round(layout.primaryWidth) }
+        : undefined)
     },
     diff: {
       contextLines:
@@ -317,6 +328,14 @@ function normalizePreferences(value: Partial<ClientPreferences> | null | undefin
      * 多道图谱；旧配置缺少字段或外部调用传入未知值时统一回退默认单道模式。
      */
     revisionHistoryLaneMode: value?.revisionHistoryLaneMode === 'topology' ? 'topology' : 'flat',
+    revisionHistoryShowAuthor:
+      typeof value?.revisionHistoryShowAuthor === 'boolean'
+        ? value.revisionHistoryShowAuthor
+        : DEFAULT_CLIENT_PREFERENCES.revisionHistoryShowAuthor,
+    revisionHistoryShowTime:
+      typeof value?.revisionHistoryShowTime === 'boolean'
+        ? value.revisionHistoryShowTime
+        : DEFAULT_CLIENT_PREFERENCES.revisionHistoryShowTime,
     localChangesCollapsedDirectories,
     authAccountBindings,
     repositoryTabCustomizations,

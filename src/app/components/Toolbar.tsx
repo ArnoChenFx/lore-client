@@ -1,82 +1,148 @@
-import {
-  ArrowUpFromLine,
-  CloudCog,
-  Command,
-  FolderOpen,
-  GitBranch,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings2
-} from 'lucide-react'
+import { ArrowDown, ArrowUp, CloudCog, Command, FolderOpen, Search, Settings2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import type { Repository, RepositoryIconId } from '../../types'
-import { RepositoryIconGlyph } from './RepositoryIconPicker'
+import type { RepositoryTab } from '../../features/repository-session'
+import type { RepositoryAccentColor } from '../../shared/lib'
+import type { ContextMenuPoint } from '../../shared/ui'
+import type { Branch, LoreTag, Repository, RepositoryIconId } from '../../types'
+import { BranchDropdown } from './BranchDropdown'
+import { RepositoryDropdown } from './RepositoryDropdown'
 
 interface ToolbarProps {
   repository: Repository
+  repositoryOpen: boolean
   repositoryIcon: RepositoryIconId
+  repositoryTabs: RepositoryTab[]
+  activeRepositoryId: string
+  branches: Branch[]
+  tags: LoreTag[]
+  selectedBranchId: string
+  selectedTagId: string
+  contextMenuOpen: boolean
+  busy: boolean
   onAction: (action: string) => void
   onOpenCommands: () => void
+  onSelectRepository: (repositoryId: string) => void
+  onCloseRepository: (repositoryId: string) => void
+  onCloseOtherRepositories: (repositoryId: string) => void
+  onCloseAllRepositories: () => void
+  onRenameRepositoryTab: (repositoryPath: string, name: string) => void
+  onRestoreRepositoryTabName: (repositoryPath: string) => void
+  onRepositoryTabColorChange: (repositoryPath: string, color: RepositoryAccentColor | null) => void
+  onRepositoryIconChange: (repositoryPath: string, icon: RepositoryIconId | null) => void
+  onAddRepository: () => void
+  onBranchSelect: (branch: Branch) => void
+  onBranchCheckout: (branch: Branch) => void
+  onBranchContextMenu: (branch: Branch, point: ContextMenuPoint) => void
+  onCreateBranch: () => void
+  onTagSelect: (tag: LoreTag) => void
+  onTagLocateRevision: (tag: LoreTag) => void
+  onTagContextMenu: (tag: LoreTag, point: ContextMenuPoint) => void
+  onCreateTag: () => void
 }
 
-interface ToolbarAction {
-  id: string
-  label: string
-  icon: typeof RefreshCw
-  accent?: boolean
-}
-
-export function Toolbar({ repository, repositoryIcon, onAction, onOpenCommands }: ToolbarProps) {
+export function Toolbar({
+  repository,
+  repositoryOpen,
+  repositoryIcon,
+  repositoryTabs,
+  activeRepositoryId,
+  branches,
+  tags,
+  selectedBranchId,
+  selectedTagId,
+  contextMenuOpen,
+  busy,
+  onAction,
+  onOpenCommands,
+  onSelectRepository,
+  onCloseRepository,
+  onCloseOtherRepositories,
+  onCloseAllRepositories,
+  onRenameRepositoryTab,
+  onRestoreRepositoryTabName,
+  onRepositoryTabColorChange,
+  onRepositoryIconChange,
+  onAddRepository,
+  onBranchSelect,
+  onBranchCheckout,
+  onBranchContextMenu,
+  onCreateBranch,
+  onTagSelect,
+  onTagLocateRevision,
+  onTagContextMenu,
+  onCreateTag
+}: ToolbarProps) {
   const { t } = useTranslation()
-  // 工具栏标签必须在渲染期取 t()，避免模块导入时冻结为默认语言。
-  const primaryActions: ToolbarAction[] = [
-    { id: 'sync', label: t('sync'), icon: RefreshCw, accent: true },
-    // { id: "hydrate", label: t('fetchContent'), icon: ArrowDownToLine },
-    { id: 'push', label: t('push'), icon: ArrowUpFromLine },
-    { id: 'revision', label: t('newRevision'), icon: Plus }
-  ]
+
   return (
     <section className="toolbar" aria-label={t('repositoryToolbar')}>
-      <div className="toolbar__group">
-        {primaryActions.map((action) => {
-          const ActionIcon = action.icon
-          return (
-            <button
-              key={action.id}
-              type="button"
-              className={`toolbar-action ${action.accent ? 'is-accent' : ''}`}
-              onClick={() => onAction(action.id)}
-            >
-              <ActionIcon size={18} strokeWidth={1.7} />
-              <span>{action.label}</span>
-            </button>
-          )
-        })}
-      </div>
+      <div className="toolbar__segments">
+        <RepositoryDropdown
+          repository={repository}
+          repositoryOpen={repositoryOpen}
+          repositoryIcon={repositoryIcon}
+          tabs={repositoryTabs}
+          activeId={activeRepositoryId}
+          onSelect={onSelectRepository}
+          onClose={onCloseRepository}
+          onCloseOthers={onCloseOtherRepositories}
+          onCloseAll={onCloseAllRepositories}
+          onRename={onRenameRepositoryTab}
+          onRestoreName={onRestoreRepositoryTabName}
+          onColorChange={onRepositoryTabColorChange}
+          onIconChange={onRepositoryIconChange}
+          onAddLocal={onAddRepository}
+          onOpenServer={() => onAction('server')}
+        />
 
-      <button type="button" className="repository-switcher" aria-label={t('currentRepository')}>
-        <span className="repository-switcher__icon" data-repository-icon={repositoryIcon}>
-          <RepositoryIconGlyph icon={repositoryIcon} size={17} />
-        </span>
-        <span className="repository-switcher__copy">
-          <strong>{repository.name}</strong>
-          <small>
-            <GitBranch size={11} />
-            {repository.branch}
-          </small>
-        </span>
-        <span className={`connection-pill ${repository.online ? 'is-online' : ''}`}>
-          {repository.remoteState === 'online'
-            ? t('online')
-            : repository.remoteState === 'unauthorized'
-              ? t('remoteAuthenticationRequired')
-              : repository.remoteState === 'offline'
-                ? t('offline')
-                : t('localMode')}
-        </span>
-      </button>
+        <BranchDropdown
+          repository={repository}
+          repositoryOpen={repositoryOpen}
+          branches={branches}
+          tags={tags}
+          selectedBranchId={selectedBranchId}
+          selectedTagId={selectedTagId}
+          contextMenuOpen={contextMenuOpen}
+          onBranchSelect={onBranchSelect}
+          onBranchCheckout={onBranchCheckout}
+          onBranchContextMenu={onBranchContextMenu}
+          onCreateBranch={onCreateBranch}
+          onTagSelect={onTagSelect}
+          onTagLocateRevision={onTagLocateRevision}
+          onTagContextMenu={onTagContextMenu}
+          onCreateTag={onCreateTag}
+        />
+
+        <div className="toolbar__sync-segment" role="group" aria-label={t('repository')}>
+          <button
+            type="button"
+            className={`toolbar-segment-action${repositoryOpen && repository.behind > 0 ? ' is-accent' : ''}`}
+            disabled={!repositoryOpen || busy}
+            onClick={() => onAction('sync')}
+            title={t('syncCurrentRepository')}
+          >
+            <ArrowDown size={15} strokeWidth={1.8} />
+            <span className="toolbar-segment-action__label">{t('sync')}</span>
+            {repositoryOpen && repository.behind > 0 && (
+              <span className="toolbar-segment-action__badge">{repository.behind}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            className={`toolbar-segment-action${repositoryOpen && repository.ahead > 0 ? ' is-accent' : ''}`}
+            disabled={!repositoryOpen || busy}
+            onClick={() => onAction('push')}
+            title={t('pushCurrentBranch')}
+          >
+            <ArrowUp size={15} strokeWidth={1.8} />
+            <span className="toolbar-segment-action__label">{t('push')}</span>
+            {repositoryOpen && repository.ahead > 0 && (
+              <span className="toolbar-segment-action__badge">{repository.ahead}</span>
+            )}
+          </button>
+        </div>
+      </div>
 
       <div className="toolbar__group toolbar__group--end">
         <button
@@ -88,16 +154,6 @@ export function Toolbar({ repository, repositoryIcon, onAction, onOpenCommands }
         >
           <FolderOpen size={18} strokeWidth={1.7} />
         </button>
-        {/*<span className="toolbar__divider" />
-        {secondaryActions.map((action) => {
-          const ActionIcon = action.icon
-          return (
-            <button key={action.id} type="button" className="toolbar-action" onClick={() => onAction(action.id)}>
-              <ActionIcon size={18} strokeWidth={1.7} />
-              <span>{action.label}</span>
-            </button>
-          )
-        })}*/}
         <span className="toolbar__divider" />
         <button
           type="button"
@@ -130,8 +186,8 @@ export function Toolbar({ repository, repositoryIcon, onAction, onOpenCommands }
           type="button"
           className="toolbar-action toolbar-action--icon"
           onClick={() => onAction('settings')}
-          aria-label={t('clientSettings')}
-          title={t('clientSettings')}
+          aria-label={t('options')}
+          title={t('options')}
         >
           <Settings2 size={18} />
         </button>

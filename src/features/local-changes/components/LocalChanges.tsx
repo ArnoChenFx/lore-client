@@ -913,15 +913,6 @@ export function LocalChanges({
       onKeyDown={handleListKeyDown}
     >
       <header className="local-changes__header">
-        <div className="local-changes__title">
-          <span className="panel-header__eyebrow">{t('workspaceChanges')}</span>
-          <strong>{t('localChanges')}</strong>
-          <span>
-            {selectedIds.length > 0
-              ? t('status.filesSelected', { count: files.length, selectedCount: selectedIds.length })
-              : t('status.fileCount', { count: files.length })}
-          </span>
-        </div>
         <label className="inline-search composite-input">
           <Search size={13} />
           <input
@@ -953,23 +944,6 @@ export function LocalChanges({
         </div>
       </header>
 
-      <div className="local-changes__summary">
-        <span>
-          <i className={conflictReadyToCommit ? 'is-ready' : conflictActive ? 'is-conflict' : 'is-clean'} />
-          {conflictReadyToCommit
-            ? t('conflictsResolvedReadyToCreateRevision')
-            : conflictActive
-              ? t('conflictResolution')
-              : t('workspaceIsClean')}
-        </span>
-        <span>
-          <b>{unstagedFiles.length}</b> {t('unstaged')}
-        </span>
-        <span>
-          <b>{stagedFiles.length}</b> {t('staged')}
-        </span>
-      </div>
-
       <ConflictResolutionPanel
         session={conflictSession}
         readyToCommit={conflictReadyToCommit}
@@ -989,7 +963,10 @@ export function LocalChanges({
       >
         <div className="change-list-section">
           <div className="change-group-toolbar">
-            <span>{t('unstaged')}</span>
+            <span className="change-group-toolbar__label">
+              {t('unstaged')}
+              <b>{unstagedFiles.length}</b>
+            </span>
             <div className="change-group-toolbar__actions">
               <ChangeViewSwitch
                 viewMode={unstagedViewMode}
@@ -1037,7 +1014,10 @@ export function LocalChanges({
         />
         <div className="change-list-section">
           <div className="change-group-toolbar">
-            <span>{t('staged')}</span>
+            <span className="change-group-toolbar__label">
+              {t('staged')}
+              <b>{stagedFiles.length}</b>
+            </span>
             <div className="change-group-toolbar__actions">
               <ChangeViewSwitch
                 viewMode={stagedViewMode}

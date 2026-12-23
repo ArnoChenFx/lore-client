@@ -1,4 +1,4 @@
-export type NavigationView = 'history' | 'changes' | 'branches' | 'tags'
+export type NavigationView = 'history' | 'changes' | 'files' | 'branches' | 'tags'
 export type InspectorTab = 'changes' | 'tree'
 
 /**
@@ -440,6 +440,16 @@ export interface ChangeFile extends RepositoryFileReference {
  */
 export interface RevisionFile extends RepositoryFileReference {
   size: string
+}
+
+export type WorkspaceEntryKind = 'directory' | 'file'
+
+/** 工作区单层目录列表项，用于按需展开本地文件树。 */
+export interface WorkspaceDirectoryEntry {
+  path: string
+  name: string
+  kind: WorkspaceEntryKind
+  size: number
 }
 
 /** Lore `file::diff` 的稳定前端投影；`patch` 保留标准 unified diff 文本。 */
@@ -1199,6 +1209,7 @@ export type OperationDetail =
 export interface WorkspaceLayout {
   sidebarWidth: number
   inspectorWidth: number
+  primaryWidth?: number
 }
 
 /**
@@ -1293,6 +1304,10 @@ export interface ClientPreferences {
   binaryPreviewLimitMib: number
   /** Revision History 使用完整多道父子拓扑，或仅含当前 Branch 的单道投影。 */
   revisionHistoryLaneMode: RevisionHistoryLaneMode
+  /** Revision History 列表是否显示作者列。 */
+  revisionHistoryShowAuthor: boolean
+  /** Revision History 列表是否显示时间列。 */
+  revisionHistoryShowTime: boolean
   diff: DiffPreferences
   /** 有序外部工具注册表；primary 只影响菜单排序，不绕过可执行文件探测。 */
   externalDiffTools: ExternalDiffToolPreference[]
