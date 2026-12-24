@@ -12,6 +12,7 @@ const LORE_GIT_SOURCE_PREFIX: &str = "git+https://github.com/EpicGames/lore.git"
 ///
 /// 清单独立成文件而不是内联字符串，便于直接对照 `tauri-build` 的 `windows-app-manifest.xml`；
 /// `include_str!` 还会让 Cargo 在文件变化时重新编译并运行构建脚本。
+#[cfg(feature = "tauri-host")]
 const WINDOWS_APP_MANIFEST: &str = include_str!("windows-app-manifest.xml");
 
 fn main() {
@@ -32,15 +33,18 @@ fn main() {
     // 必须关闭它自带的应用清单：tauri-build 只会把清单链接进 `bin`，而库内单元测试等其他产物
     // 同样需要它。清单改由 `embed_windows_app_manifest` 统一链接进所有产物，两边并存会产生重复的
     // 清单资源。
-    let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
-    let attributes = tauri_build::Attributes::new().windows_attributes(windows);
-    if let Err(error) = tauri_build::try_build(attributes) {
-        // 与 `tauri_build::build()` 的失败处理保持一致：完整错误链交给 Cargo 输出后以失败退出。
-        println!("{error:#}");
-        std::process::exit(1);
-    }
+    #[cfg(feature = "tauri-host")]
+    {
+        let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
+        let attributes = tauri_build::Attributes::new().windows_attributes(windows);
+        if let Err(error) = tauri_build::try_build(attributes) {
+            // 与 `tauri_build::build()` 的失败处理保持一致：完整错误链交给 Cargo 输出后以失败退出。
+            println!("{error:#}");
+            std::process::exit(1);
+        }
 
-    embed_windows_app_manifest();
+        embed_windows_app_manifest();
+    }
 }
 
 /// 把 Common Controls v6 清单链接进本包的全部产物：应用本体、库内单元测试、集成测试等。
@@ -53,6 +57,7 @@ fn main() {
 ///
 /// 资源脚本不能叫 `resource.rc`：那是 `tauri-winres` 的固定文件名，同名会覆盖 tauri-build 生成的
 /// 图标与版本资源及其 `.lib`。
+#[cfg(feature = "tauri-host")]
 fn embed_windows_app_manifest() {
     // 其他平台没有应用清单这一概念，也不需要资源编译器。
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {

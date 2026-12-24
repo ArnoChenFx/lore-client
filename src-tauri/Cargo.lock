@@ -2739,6 +2739,7 @@ dependencies = [
 name = "lore-client"
 version = "0.2.23"
 dependencies = [
+ "directories",
  "embed-resource",
  "exr",
  "flate2",
@@ -2759,6 +2760,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
  "tempfile",
+ "tokio",
  "toml_edit",
  "zip",
  "zstd",

@@ -5,6 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:native": "cd nsh && nsh run",
+    "check:native": "cd nsh && nsh check",
+    "test:native": "cd nsh && nsh test",
+    "test:native:windows": "cd nsh && nsh test --target windows",
+    "build:native": "cd nsh && nsh package --target windows -o ../artifacts/native-windows",
     "build": "tsc -b && vite build",
     "check": "tsc -b --pretty false",
     "test": "bun test --isolate",
@@ -15,10 +20,10 @@
     "version:set": "bun scripts/set-version.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
-    "lint": "oxlint --config oxlint.config.ts src",
-    "lint-fix": "oxlint --config oxlint.config.ts --fix src",
-    "format": "oxfmt --config .oxfmtrc.json src .zed package.json oxlint.config.ts .oxfmtrc.json",
-    "format:check": "oxfmt --config .oxfmtrc.json --check src .zed package.json oxlint.config.ts .oxfmtrc.json"
+    "lint": "oxlint --config oxlint.config.ts src nsh",
+    "lint-fix": "oxlint --config oxlint.config.ts --fix src nsh",
+    "format": "oxfmt --config .oxfmtrc.json src nsh .zed package.json oxlint.config.ts .oxfmtrc.json",
+    "format:check": "oxfmt --config .oxfmtrc.json --check src nsh .zed package.json oxlint.config.ts .oxfmtrc.json"
   },
   "dependencies": {
     "@pierre/diffs": "^1.7.3",

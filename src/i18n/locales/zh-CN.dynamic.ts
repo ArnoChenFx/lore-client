@@ -7,6 +7,11 @@
 
 const zhCNDynamic = {
   status: {
+    nativeRows_one: '{{count}} 条修订',
+    nativeRows_other: '{{count}} 条修订',
+    nativeFileCount_one: '{{count}} 个文件',
+    nativeFileCount_other: '{{count}} 个文件',
+    nativeFailure: '{{reason}}（{{code}}）',
     applicationLogRetention: '单个文件最大 {{size}}，保留最近 {{count}} 个日志文件。',
     archiveEntryCount_one: '{{count}} 个条目',
     archiveEntryCount_other: '{{count}} 个条目',

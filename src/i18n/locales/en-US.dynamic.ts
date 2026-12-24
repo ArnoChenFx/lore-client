@@ -7,6 +7,11 @@
 
 const enUSDynamic = {
   status: {
+    nativeRows_one: '{{count}} revision',
+    nativeRows_other: '{{count}} revisions',
+    nativeFileCount_one: '{{count}} file',
+    nativeFileCount_other: '{{count}} files',
+    nativeFailure: '{{reason}} ({{code}})',
     applicationLogRetention: 'Up to {{size}} per file; keeps the {{count}} most recent log files.',
     archiveEntryCount_one: '{{count}} entry',
     archiveEntryCount_other: '{{count}} entries',

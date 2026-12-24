@@ -5,7 +5,7 @@
 
 use super::*;
 /// 探测普通目录、仓库根目录或仓库子目录，不打开 Lore Store。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_probe(
     operation_context: OperationContext,
     directory_path: String,
@@ -22,7 +22,7 @@ pub async fn lore_repository_probe(
 /// 目录允许包含普通文件，Lore 会在随后扫描时把它们显示为本地更改；任何祖先已经
 /// 存在 Lore 元数据时都会拒绝初始化，防止误建嵌套仓库。客户端默认身份只用于
 /// 仓库创建者元数据，不会自动写回新仓库的 `identity`。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_initialize(
     operation_context: OperationContext,
     directory_path: String,
@@ -51,7 +51,7 @@ pub async fn lore_repository_initialize(
 ///
 /// 固定 Lore 版本的在线 Create 总会同时创建一个本地仓库，因此适配层把这一本地
 /// 副本放在受控临时目录；原仓库只接收白名单配置更新，绝不会被 Create 覆盖。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_publish(
     operation_context: OperationContext,
     repository_path: String,
@@ -80,7 +80,7 @@ pub async fn lore_repository_publish(
 }
 
 /// 在远端重命名当前仓库，保持 Repository ID 不变（实例、Link 与 Layer 继续有效）。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_rename(
     operation_context: OperationContext,
     repository_path: String,
@@ -107,7 +107,7 @@ pub async fn lore_repository_rename(
 ///
 /// 列表操作不依赖本地工作区，也不会对服务器执行写入；前端可以用它先确认
 /// 服务器可达，再决定打开哪个已经克隆到本地的仓库。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_list(
     operation_context: OperationContext,
     server_url: String,
@@ -163,7 +163,7 @@ pub(super) fn operation_requires_authentication(result: &LoreOperationResult) ->
 ///
 /// 该命令不依赖仓库，也不会打开 Store；容量扫描在 Tauri 阻塞任务中完成，避免
 /// 阻塞主线程。固定版本未返回精确去重收益，因此只报告可验证的当前占用。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_shared_store_info(
     operation_context: OperationContext,
 ) -> Result<LoreSharedStoreInfo, LoreCommandError> {
@@ -203,7 +203,7 @@ impl StoreLimits {
 ///
 /// `parent_path` 是用户选择的既有父目录；Lore 会在其下创建按远端隔离的目录，
 /// 本适配层从不传递 `force`，因此不会覆盖已有 Store。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_shared_store_create(
     operation_context: OperationContext,
     remote_url: String,
@@ -238,7 +238,7 @@ pub async fn lore_shared_store_create(
 }
 
 /// 切换新建仓库是否自动使用已登记的 Shared Store。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_shared_store_set_use_automatically(
     operation_context: OperationContext,
     enabled: bool,
@@ -267,7 +267,7 @@ pub async fn lore_shared_store_set_use_automatically(
  *
  * 与其余只读命令一致，事件在适配层就解析为稳定 DTO，React 不接触 Lore 事件形状。
  */
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_shared_store_list(
     operation_context: OperationContext,
     include_instances: bool,
@@ -293,7 +293,7 @@ pub async fn lore_shared_store_list(
 }
 
 /// 查询指定 Branch 的协作锁，可按 Owner ID 或仓库相对路径筛选。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_lock_file_query(
     operation_context: OperationContext,
     repository_path: String,
@@ -327,7 +327,7 @@ pub async fn lore_lock_file_query(
 }
 
 /// 只查询明确路径集合的协作锁状态，供本地更改行和右侧 Diff 按需刷新。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_lock_file_status(
     operation_context: OperationContext,
     repository_path: String,
@@ -360,7 +360,7 @@ pub async fn lore_lock_file_status(
 ///
 /// 固定 Lore 的锁不会阻止编辑或提交；命令名称和 DTO 保持中性，不向前端承诺
 /// 强制独占。路径仍在 Rust 边界执行仓库相对校验。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_lock_file_acquire(
     operation_context: OperationContext,
     repository_path: String,
@@ -388,7 +388,7 @@ pub async fn lore_lock_file_acquire(
 /// 释放当前凭据在指定 Branch 和路径上的协作锁。
 ///
 /// Owner 留空让 Lore 使用当前已认证身份；客户端不会让 React 构造或持有 Owner ID。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_lock_file_release(
     operation_context: OperationContext,
     repository_path: String,
@@ -419,7 +419,7 @@ pub async fn lore_lock_file_release(
 ///
 /// UI 每次提交一条边，Rust 再展开为固定 Lore 使用的并行数组。默认保留循环检测；
 /// `force` 只在用户明确确认后传入，不能作为隐藏默认值。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_file_dependency_add(
     operation_context: OperationContext,
     repository_path: String,
@@ -458,7 +458,7 @@ pub async fn lore_file_dependency_add(
 }
 
 /// 从来源文件移除一条依赖边；标签为空表示移除该目标的全部标签关系。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_file_dependency_remove(
     operation_context: OperationContext,
     repository_path: String,
@@ -495,7 +495,7 @@ pub async fn lore_file_dependency_remove(
 }
 
 /// 在精确 Revision（空值表示当前 Revision）查询依赖或反向依赖。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_file_dependency_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -543,7 +543,7 @@ pub async fn lore_file_dependency_list(
 /// 固定 Lore 会在 Subscribe 返回后继续持有回调，因此该命令不能复用会等待回调
 /// 释放的 `run_operation` 收集器。回调只向 WebView 发送序列化事件，不持有仓库
 /// 内容、凭据或 React 状态。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_notification_subscribe(
     operation_context: OperationContext,
     repository_path: String,
@@ -566,7 +566,7 @@ pub async fn lore_notification_subscribe(
 }
 
 /// 真实取消当前仓库的通知订阅；固定 Lore 没有通用长操作取消 API。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_notification_unsubscribe(
     operation_context: OperationContext,
     repository_path: String,
@@ -589,7 +589,7 @@ pub async fn lore_notification_unsubscribe(
 ///
 /// 目标目录必须不存在或为空；适配层绝不会覆盖已有文件。Clone 失败时保留
 /// Lore 已经写入的诊断现场，由用户决定检查或删除，不做隐式递归清理。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_clone(
     operation_context: OperationContext,
     server_url: String,
@@ -691,7 +691,7 @@ pub async fn lore_repository_clone(
 ///
 /// 键白名单在适配层校验，前端不能借此读取任意配置字段；返回值继续使用
 /// Lore 事件流，避免暴露上游内部配置结构。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_config_get(
     operation_context: OperationContext,
     repository_path: String,
@@ -723,7 +723,7 @@ pub async fn lore_repository_config_get(
 /// Lore 固定版本只提供 `config_get`，没有程序化写接口，因此这里使用
 /// `toml_edit` 仅修改两个顶层白名单键。空字符串表示删除对应键，其他未知字段、
 /// 表和注释都会保留。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_config_update(
     operation_context: OperationContext,
     repository_path: String,
@@ -741,7 +741,7 @@ pub async fn lore_repository_config_update(
 }
 
 /// 读取当前 Instance 的选择性同步 View 和结构化诊断。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_view_get(
     operation_context: OperationContext,
     repository_path: String,
@@ -753,7 +753,7 @@ pub async fn lore_repository_view_get(
 }
 
 /// 在不改写 View 或工作区的前提下预览规则对当前 Revision 的影响。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_view_preview(
     operation_context: OperationContext,
     repository_path: String,
@@ -772,7 +772,7 @@ pub async fn lore_repository_view_preview(
 ///
 /// 写入前会再次读取真实 Status，拒绝本地更改、Stage 和冲突状态；前端按钮门禁
 /// 只负责解释原因，不能替代这个 Rust 安全边界。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_view_apply(
     operation_context: OperationContext,
     repository_path: String,
@@ -1382,7 +1382,7 @@ fn run_read_only_repository_status(
     )
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_status(
     operation_context: OperationContext,
     repository_path: String,

@@ -348,7 +348,7 @@ pub(super) fn build_revision_history_args(
 }
 
 /// 读取当前 Branch 的 Revision 历史，并补齐 Merge Revision 的其他父链。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_history(
     operation_context: OperationContext,
     repository_path: String,
@@ -402,7 +402,7 @@ pub async fn lore_revision_history(
 /// 该入口刻意只读，不把 Metadata Set/Clear 暴露给前端。固定版本允许空 key 列出
 /// Repository 与 Branch 元数据，而 Revision 与文件使用各自的 List API；组件只会
 /// 消费 `services/lore.ts` 归一化后的稳定 DTO。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_metadata_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -488,7 +488,7 @@ pub async fn lore_metadata_list(
 ///
 /// `repository_id` 留空或全零时读取当前实例所属仓库；传入其他仓库 ID（例如 Link
 /// 关联仓库）时通过当前实例连接读取对应仓库的 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_info(
     operation_context: OperationContext,
     repository_path: String,
@@ -532,7 +532,7 @@ pub async fn lore_revision_info(
 }
 
 /// 按当前 Branch 的 Revision 编号或元数据查找一个精确 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_find(
     operation_context: OperationContext,
     repository_path: String,
@@ -573,7 +573,7 @@ pub async fn lore_revision_find(
 }
 
 /// 修改当前 Latest Revision 的消息，并在写入前重验工作区与分支指针。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_amend(
     operation_context: OperationContext,
     repository_path: String,
@@ -608,7 +608,7 @@ pub async fn lore_revision_amend(
 }
 
 /// 执行一步真实 Bisect，并把干净工作区同步到区间中点。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_bisect(
     operation_context: OperationContext,
     repository_path: String,
@@ -643,7 +643,7 @@ pub async fn lore_revision_bisect(
 }
 
 /// 把当前已检出的历史内容重放到远端最新头并自动创建新 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_restore(
     operation_context: OperationContext,
     repository_path: String,

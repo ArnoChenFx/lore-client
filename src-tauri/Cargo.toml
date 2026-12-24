@@ -5,16 +5,36 @@ description = "Lore desktop version control client"
 authors = ["Lore Client Contributors"]
 edition = "2021"
 
+# Tauri 仍为默认入口。NSH 关闭默认特性后复用同一个适配层，不链接窗口和 WebView 插件。
+[features]
+default = ["tauri-host"]
+tauri-host = [
+    "dep:tauri-build",
+    "dep:embed-resource",
+    "dep:tauri",
+    "dep:tauri-plugin-dialog",
+    "dep:tauri-plugin-process",
+    "dep:tauri-plugin-updater",
+    "dep:tauri-plugin-window-state",
+    "dep:tauri-plugin-prevent-default",
+    "dep:tauri-plugin-log",
+]
+
+[[bin]]
+name = "lore-client"
+path = "src/main.rs"
+required-features = ["tauri-host"]
+
 [lib]
 name = "lore_client_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 # Windows 应用清单必须链接进库内单元测试等全部产物，而 tauri-build 只会把它链接进 bin，
 # 因此构建脚本直接使用 tauri-winres 底层的 embed-resource；`compile_for_everything` 自 3.0.6 起提供，
 # 与 tauri-winres 0.3.7 的依赖范围一致，不会引入额外版本。
-embed-resource = "3.0.12"
+embed-resource = { version = "3.0.12", optional = true }
 toml_edit = "0.25.22"
 
 [dependencies]
@@ -34,20 +54,22 @@ lore = { git = "https://github.com/EpicGames/lore.git", rev = "b878bc10334b639f4
 lore-revision = { git = "https://github.com/EpicGames/lore.git", rev = "b878bc10334b639f4dd5dd89b591eb16f510cb9a" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-process = "2"
-tauri-plugin-updater = "2.14"
-tauri-plugin-window-state = "2"
+tauri = { version = "2", features = [], optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-process = { version = "2", optional = true }
+tauri-plugin-updater = { version = "2.14", optional = true }
+tauri-plugin-window-state = { version = "2", optional = true }
 # 统一在 WebView 初始化阶段禁用浏览器默认快捷键；Windows 功能同时启用 WebView2
 # 原生总开关，其他平台由插件注入的初始化脚本执行同一策略。
 # 6.x 对齐 Tauri 2.12+ 的 webview2-com / windows 依赖图
-tauri-plugin-prevent-default = { version = "6.0.2", features = ["platform-windows"] }
+tauri-plugin-prevent-default = { version = "6.0.2", features = ["platform-windows"], optional = true }
 open = "5.4.5"
 tempfile = "3"
 toml_edit = "0.25.22"
-tauri-plugin-log = "2.10.2"
+tauri-plugin-log = { version = "2.10.2", optional = true }
 log = "0.4"
+directories = "6"
+tokio = { version = "1", features = ["rt", "sync"] }
 # 归档预览只读取 ZIP 中央目录，正文不会解压或写入磁盘；关闭默认功能可避免
 # 引入本功能不需要的加密与额外压缩算法。
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

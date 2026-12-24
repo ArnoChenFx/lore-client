@@ -93,8 +93,28 @@ pub(super) fn close_revision_storage(handle: LoreStore) {
 pub(super) fn read_revision_repository_id(
     repository_path: &str,
 ) -> Result<String, LoreCommandError> {
+    let result = read_revision_status(repository_path)?;
+    ensure_operation_success(&result, "Read repository identity")?;
+    result
+        .events
+        .iter()
+        .find(|event| event["tagName"] == "repositoryStatusRevision")
+        .and_then(|event| event["data"]["repository"].as_str())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            LoreCommandError::new(
+                "repository_id_missing",
+                "Lore repository status did not return a repository ID",
+            )
+        })
+}
+
+/// 历史浏览只需要当前锚点与分支，不允许为此触发整仓工作区扫描或更新暂存状态。
+pub(super) fn read_revision_status(
+    repository_path: &str,
+) -> Result<LoreOperationResult, LoreCommandError> {
     let globals = global_args(repository_path)?;
-    let result = run_operation("repository.status.revision", move |callback| {
+    run_operation("repository.status.revision", move |callback| {
         lore::runtime().block_on(lore::repository::status(
             globals,
             LoreRepositoryStatusArgs {
@@ -109,20 +129,7 @@ pub(super) fn read_revision_repository_id(
             },
             callback,
         ))
-    })?;
-    ensure_operation_success(&result, "Read repository identity")?;
-    result
-        .events
-        .iter()
-        .find(|event| event["tagName"] == "repositoryStatusRevision")
-        .and_then(|event| event["data"]["repository"].as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            LoreCommandError::new(
-                "repository_id_missing",
-                "Lore repository status did not return a repository ID",
-            )
-        })
+    })
 }
 
 /// 枚举指定 Revision 的不可变文件树。

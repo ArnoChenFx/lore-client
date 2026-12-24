@@ -22,7 +22,7 @@ pub(super) fn display_library_version(raw: &str) -> String {
 }
 
 /// 返回已嵌入应用的 Lore Core 信息，不需要探测外部 CLI 或动态库。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn lore_runtime_info() -> LoreRuntimeInfo {
     LoreRuntimeInfo {
         integration_mode: "embedded-rust",
@@ -32,7 +32,7 @@ pub fn lore_runtime_info() -> LoreRuntimeInfo {
 }
 
 /// 列出脱敏后的本机账户缓存；固定关闭 `with_token`，原始 Token 永不跨 IPC 返回。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_list(
     operation_context: OperationContext,
 ) -> Result<LoreOperationResult, LoreCommandError> {
@@ -56,7 +56,7 @@ pub async fn lore_auth_list(
  * 该命令固定关闭 `with_identity_token`：Lore 只跨 IPC 返回 `AuthUserInfo` 中的用户 ID 与
  * 显示名，JWT 原文、首选用户名等完整 Token 信息始终留在 Rust/Lore 边界内。
  */
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_local_user_info(
     operation_context: OperationContext,
     auth_url: String,
@@ -90,7 +90,7 @@ pub async fn lore_auth_local_user_info(
  * userId 返回 `AuthUserInfo`；自由文本 identity 和未解析 ID 会由前端保留
  * 原文，不在 Rust 边界猜测身份格式。
  */
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_user_info(
     operation_context: OperationContext,
     repository_path: String,
@@ -118,7 +118,7 @@ pub async fn lore_auth_user_info(
  * 候选集合由前端历史批量传入，但 Rust 边界只允许查询绑定的 userId；这条命令
  * 固定关闭 Token 返回，既不能读取其他历史作者，也不会把 JWT 暴露给 WebView。
  */
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_repository_local_user_info(
     operation_context: OperationContext,
     repository_path: String,
@@ -163,7 +163,7 @@ pub async fn lore_auth_repository_local_user_info(
 }
 
 /// 启动 Lore 原生交互认证；浏览器打开与回调均由 Rust 上游持有。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_login_interactive(
     operation_context: OperationContext,
     remote_url: String,
@@ -191,7 +191,7 @@ pub async fn lore_auth_login_interactive(
 }
 
 /// 使用一次性 Token 登录；Token 只在本命令栈与 Lore 凭据存储之间流转。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_login_with_token(
     operation_context: OperationContext,
     remote_url: String,
@@ -246,7 +246,7 @@ pub async fn lore_auth_login_with_token(
 }
 
 /// 删除一个用户在指定认证端点下的全部认证与授权 Token。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_logout(
     operation_context: OperationContext,
     auth_url: String,
@@ -286,7 +286,7 @@ pub async fn lore_auth_logout(
 }
 
 /// 清空 Lore 凭据存储中的全部身份；只在全局危险确认后调用。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_clear(
     operation_context: OperationContext,
 ) -> Result<LoreOperationResult, LoreCommandError> {
@@ -326,7 +326,7 @@ pub(super) fn invalidate_authentication_connections_with<F>(
 ///
 /// Transport 连接由认证命令直接失效；这里继续释放路径级 Store 缓存，确保下一次
 /// Status 不会复用认证变化前建立的底层对象。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_repository_contexts_refresh(
     operation_context: OperationContext,
     repository_paths: Vec<String>,
@@ -350,7 +350,7 @@ pub async fn lore_auth_repository_contexts_refresh(
 }
 
 /// 立即切换单个本地仓库的认证账户；`None` 恢复 Lore 自动选择。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_auth_repository_binding_set(
     operation_context: OperationContext,
     repository_path: String,

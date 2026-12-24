@@ -5,7 +5,7 @@
 
 use super::*;
 /// 读取本地与远端 Branch 列表。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -72,7 +72,7 @@ pub(super) fn append_remote_branches(local: &mut LoreOperationResult, remote: Lo
 }
 
 /// 读取单个 Branch 的上游信息。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_info(
     operation_context: OperationContext,
     repository_path: String,
@@ -100,7 +100,7 @@ pub async fn lore_branch_info(
 ///
 /// 固定 Lore 版本的 `BranchInfo` 文档提到保护状态，但实际事件尚未携带该字段，
 /// 因此这里显式读取 `protect` 元数据，前端不需要猜测事件或错误文本。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_protection_info(
     operation_context: OperationContext,
     repository_path: String,
@@ -124,7 +124,7 @@ pub async fn lore_branch_protection_info(
 }
 
 /// 比较两个 Branch，可选按仓库相对路径缩小范围。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_diff(
     operation_context: OperationContext,
     repository_path: String,
@@ -162,7 +162,7 @@ pub async fn lore_branch_diff(
 }
 
 /// 读取 Branch 的本地 Latest 指针历史。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_latest_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -188,7 +188,7 @@ pub async fn lore_branch_latest_list(
 }
 
 /// 设置或移除 Branch 写保护。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_set_protected(
     operation_context: OperationContext,
     repository_path: String,
@@ -228,7 +228,7 @@ pub async fn lore_branch_set_protected(
 /// Reset 会改写指针并重新同步当前工作区，因此必须在真正写入前重新读取 Status、
 /// 保护元数据、BranchInfo 和 Latest 历史。调用方传入的预览签名只用于防止
 /// “确认弹窗打开后仓库已变化”的竞态，不会被当成事实来源。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_reset(
     operation_context: OperationContext,
     repository_path: String,
@@ -385,7 +385,7 @@ pub(super) fn read_branch_latest_history(
 /// 当前 Lore 公共 `branch::create` API 没有来源参数，只会读取实例当前锚点。
 /// 因此组合命令先安全切换到来源，再创建新 Branch；创建失败时尽力恢复调用前
 /// 的 Branch/Revision。所有切换都关闭 `reset`，不会静默丢弃 Stage 内容。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 #[allow(clippy::too_many_arguments)]
 pub async fn lore_branch_create_from(
     operation_context: OperationContext,
@@ -550,7 +550,7 @@ pub enum ScopeRequest {
     Archive { id: String },
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_scope(
     operation_context: OperationContext,
     repository_path: String,

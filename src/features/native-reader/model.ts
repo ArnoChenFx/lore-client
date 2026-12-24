@@ -1,0 +1,256 @@
+import { ReaderError, type ReaderApi } from '../../services/lore/nativeReader'
+import { shouldLoadRepositoryTextDiff } from '../../shared/portable'
+import type {
+  LoreRevisionHistoryEntry,
+  NativeReaderChange,
+  NativeReaderFile,
+  NativeReaderPatch,
+  NativeReaderPreferences,
+  NativeReaderWorkspace
+} from '../../types'
+
+export const DEFAULT_READER_PREFERENCES: NativeReaderPreferences = {
+  language: null,
+  theme: 'system',
+  sidebar: false,
+  split: true,
+  inspector: 'changes',
+  tree: false,
+  lastRoot: null,
+  sidebarWidth: 220,
+  inspectorWidth: 680,
+  filesWidth: 210
+}
+
+export interface ReaderState {
+  workspace: NativeReaderWorkspace | null
+  revision: LoreRevisionHistoryEntry | null
+  changes: NativeReaderChange[] | null
+  files: NativeReaderFile[] | null
+  selection: NativeReaderChange | null
+  patch: NativeReaderPatch | null
+  busy: 'opening' | 'history' | 'changes' | 'files' | 'diff' | null
+  error: string | null
+  prefsError: string | null
+  prefs: NativeReaderPreferences
+  ready: boolean
+}
+
+const cleared = { revision: null, changes: null, files: null, selection: null, patch: null, busy: null, error: null }
+export const initialReaderState: ReaderState = {
+  ...cleared,
+  workspace: null,
+  prefs: DEFAULT_READER_PREFERENCES,
+  prefsError: null,
+  ready: false
+}
+
+function errorCode(error: unknown) {
+  return error instanceof ReaderError ? error.code : 'reader_unavailable'
+}
+
+export function canReadPatch(change: NativeReaderChange) {
+  const file = { id: change.path, path: '.', name: change.path, contentClassification: change.contentClassification }
+  return (
+    shouldLoadRepositoryTextDiff(file, change.path, false) &&
+    (!change.sourcePath || shouldLoadRepositoryTextDiff(file, change.sourcePath, false))
+  )
+}
+
+/**
+ * 每个窗口拥有独立会话，加载过程中保留上一份完整快照。请求序号覆盖“选择 A → B → A”
+ * 及同路径刷新，既防止晚到的正文覆盖新选区，也防止旧失败清除当前加载状态。
+ */
+export function createReader(api: ReaderApi, publish: (state: ReaderState) => void) {
+  let state = initialReaderState
+  let version = 0
+  let pendingSave: NativeReaderPreferences | null = null
+  let saving = false
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined
+  const update = (next: Partial<ReaderState>) => {
+    state = { ...state, ...next }
+    publish(state)
+  }
+  const current = (id: number) => id === version
+
+  // 在上一笔配置写入完成前，后续快速切换只保留最终快照。配置失败不伪装成仓库读取错误。
+  async function flush() {
+    if (saving) return
+    saving = true
+    try {
+      while (pendingSave) {
+        const next = pendingSave
+        pendingSave = null
+        try {
+          await api.save(next)
+          update({ prefsError: null })
+        } catch (error) {
+          update({ prefsError: errorCode(error) })
+        }
+      }
+    } finally {
+      saving = false
+    }
+  }
+
+  function configure(next: Partial<NativeReaderPreferences>) {
+    update({ prefs: { ...state.prefs, ...next } })
+    pendingSave = state.prefs
+    void flush()
+  }
+
+  // 移动分隔线只改变布局。鼠标停下后才合并写盘，避免每个指针事件都 fsync。
+  function resize(next: Partial<Pick<NativeReaderPreferences, 'sidebarWidth' | 'inspectorWidth' | 'filesWidth'>>) {
+    update({ prefs: { ...state.prefs, ...next } })
+    if (resizeTimer !== undefined) clearTimeout(resizeTimer)
+    resizeTimer = setTimeout(() => {
+      resizeTimer = undefined
+      pendingSave = state.prefs
+      void flush()
+    }, 180)
+  }
+
+  async function start() {
+    const id = ++version
+    try {
+      const prefs = await api.preferences()
+      if (!current(id)) return
+      update({ ready: true, prefs: prefs ?? DEFAULT_READER_PREFERENCES })
+    } catch (error) {
+      if (current(id)) update({ ready: true, prefsError: errorCode(error) })
+    }
+  }
+
+  async function open(directory: string, limit = 100) {
+    if (!directory || !state.ready) return
+    const id = ++version
+    const previous = state.workspace
+    update({ busy: 'opening', error: null })
+    try {
+      const workspace = await api.open(directory, limit)
+      if (!current(id)) return
+      const preferred = previous?.root === workspace.root ? state.revision?.revision : workspace.head
+      update({ ...cleared, workspace })
+      if (state.prefs.lastRoot !== workspace.root) configure({ lastRoot: workspace.root })
+      await selectRevision(workspace.entries.find((e) => e.revision === preferred) ?? workspace.entries[0])
+    } catch (error) {
+      if (current(id)) update({ busy: null, error: errorCode(error) })
+    }
+  }
+
+  async function browse(anchor: string, limit = 100, force = false) {
+    const workspace = state.workspace
+    if (!workspace || !anchor || state.busy === 'opening') return
+    const visible = workspace.entries.find((entry) => entry.revision === anchor)
+    if (visible && !force) {
+      await selectRevision(visible)
+      return
+    }
+    const id = ++version
+    update({ busy: 'history', error: null })
+    try {
+      const entries = await api.history(workspace.root, anchor, limit)
+      if (!current(id)) return
+      const exact = entries.find((entry) => entry.revision === anchor)
+      if (!exact) throw new ReaderError('reader_missing_object')
+      update({ ...cleared, workspace: { ...workspace, entries, anchor } })
+      await selectRevision(exact)
+    } catch (error) {
+      if (current(id)) update({ busy: null, error: errorCode(error) })
+    }
+  }
+
+  async function selectRevision(revision?: LoreRevisionHistoryEntry) {
+    if (state.busy === 'opening') return
+    if (revision && state.revision === revision && !state.error && !state.busy) return
+    ++version
+    update({ ...cleared, revision: revision ?? null })
+    await loadInspector()
+  }
+
+  async function loadInspector() {
+    const { workspace, revision, prefs } = state
+    if (!workspace || !revision || prefs.inspector === 'overview') return
+    const id = ++version
+    const { root } = workspace
+    const target = revision.revision
+    try {
+      if (prefs.inspector === 'files') {
+        if (state.files) return
+        update({ busy: 'files' })
+        const files = await api.files(root, target)
+        if (current(id)) update({ files, busy: null })
+      } else {
+        if (!state.changes) {
+          update({ busy: 'changes' })
+          const changes = await api.changes(root, target, revision.parentIds[0])
+          if (!current(id)) return
+          update({ changes, busy: null })
+        }
+        if (!state.patch) await selectFile(state.selection ?? state.changes?.[0])
+      }
+    } catch (error) {
+      if (current(id)) update({ busy: null, error: errorCode(error) })
+    }
+  }
+
+  async function inspector(tab: NativeReaderPreferences['inspector']) {
+    if (state.busy === 'opening' || state.busy === 'history') return
+    if (state.prefs.inspector === tab && !state.error) return
+    ++version
+    update({ busy: null, error: null })
+    configure({ inspector: tab })
+    await loadInspector()
+  }
+
+  async function selectFile(selection?: NativeReaderChange) {
+    const { workspace, revision } = state
+    if (!workspace || !revision || !selection || state.busy === 'opening' || state.busy === 'history') return
+    if (state.selection === selection && (state.patch || state.busy === 'diff')) return
+    const id = ++version
+    update({ selection, patch: null, busy: null, error: null })
+    // 二进制或专用资产只展示真实清单元数据，不把字节交给文本差异控件。
+    if (!canReadPatch(selection)) return
+    if (selection.size > 2 * 1024 * 1024) {
+      update({ error: 'reader_too_large' })
+      return
+    }
+    update({ busy: 'diff' })
+    try {
+      const patch = await api.diff(workspace.root, revision.revision, selection.path, revision.parentIds[0])
+      if (!current(id)) return
+      if (patch.path !== selection.path) throw new ReaderError('reader_incompatible')
+      update({ patch, busy: null })
+    } catch (error) {
+      if (current(id)) update({ busy: null, error: errorCode(error) })
+    }
+  }
+
+  function close() {
+    ++version
+    update({ ...cleared, workspace: null })
+  }
+
+  return {
+    start,
+    open,
+    close,
+    browse,
+    selectRevision,
+    inspector,
+    selectFile,
+    configure,
+    resize,
+    dismiss: () => update({ error: null, prefsError: null }),
+    dispose: () => {
+      ++version
+      if (resizeTimer !== undefined) {
+        clearTimeout(resizeTimer)
+        pendingSave = state.prefs
+        void flush()
+      }
+    }
+  }
+}
+
+export type ReaderController = ReturnType<typeof createReader>

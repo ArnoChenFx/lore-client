@@ -1,0 +1,65 @@
+{
+  "name": "Lore Native",
+  "id": "com.arnochenfx.loreclient.native",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "loreclient-native": {
+      "path": "ext/loreclient-native"
+    }
+  },
+  "theme": {
+    "cssVars": {
+      "light": {
+        "background": "#f8f8f6",
+        "card": "#f2f2ef",
+        "foreground": "#24241f",
+        "primary": "#78a4ff",
+        "secondary": "#ecece8",
+        "muted-foreground": "#6d6c65",
+        "accent": "#e8e8e4",
+        "border": "#d5d4cf",
+        "chart-1": "#4f7fd3",
+        "chart-2": "#b7473f",
+        "lane-0": "#4f7fd3",
+        "lane-1": "#b7473f",
+        "lane-2": "#8a6414",
+        "lane-3": "#14766c",
+        "lane-4": "#76518e",
+        "lane-5": "#4f7b32",
+        "lane-6": "#a13e72",
+        "lane-7": "#4c6b80",
+        "remote": "#76518e",
+        "local": "#287865",
+        "hover": "#eeeeeb",
+        "primary-foreground": "#101d33",
+        "focus": "#3966aa"
+      },
+      "dark": {
+        "background": "#1a1a18",
+        "card": "#151513",
+        "foreground": "#efefe9",
+        "primary": "#78a4ff",
+        "secondary": "#222220",
+        "muted-foreground": "#98968d",
+        "accent": "#2b2b28",
+        "border": "#33332f",
+        "chart-1": "#78a4ff",
+        "chart-2": "#df8174",
+        "lane-0": "#78a4ff",
+        "lane-1": "#df8174",
+        "lane-2": "#d9a85a",
+        "lane-3": "#55b7a8",
+        "lane-4": "#b18bca",
+        "lane-5": "#83bd65",
+        "lane-6": "#de78a8",
+        "lane-7": "#8da8bd",
+        "remote": "#b18bca",
+        "local": "#69c2ad",
+        "hover": "#262623",
+        "primary-foreground": "#101d33",
+        "focus": "#78a4ff"
+      }
+    }
+  }
+}

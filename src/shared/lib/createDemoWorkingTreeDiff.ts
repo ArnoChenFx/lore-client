@@ -1,5 +1,5 @@
 import type { ChangeFile, WorkingTreeDiff } from '../../types'
-import { changeFilePath } from './changeTreeModel'
+import { changeFilePath } from '../portable'
 
 /**
  * 为浏览器演示模式生成可由 Diffs 库解析的示例补丁。

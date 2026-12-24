@@ -44,6 +44,23 @@ bun run build
 bun tauri build --debug --no-bundle
 ```
 
+### 运行 NSH 只读入口
+
+Windows 上使用 [Native Shell 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0)，先运行 `nsh --version` 核对版本。沿用上文的 Bun、Rust、MSVC 及 Lore 依赖访问环境。仓库根目录的 `bun run dev:native` 会进入 `nsh/`，构建本地原生模块并启动窗口。首次构建会编译 Lore 与原生运行时，请留出时间和磁盘空间。
+
+```powershell
+bun run dev:native
+bun run check:native
+bun run test:native
+bun run test:native:windows
+```
+
+- 只读调用从 `nsh/App.tsx` 注入 `src/services/lore/nativeReader.ts`。页面使用 `src/types.ts` 的 DTO 和 `src/features/native-reader/model.ts` 的会话控制器。共享纯函数从 `src/shared/portable` 导入，以免把 React 和浏览器差异渲染器打入 QuickJS 包。
+- `nsh/ext/loreclient-native` 依赖禁用默认特性的 `src-tauri` 库，只有 `lore_adapter/reader.rs` 提供的具名读方法和原生偏好接口可达。Tauri 保持默认的 `tauri-host` 特性。新增命令时保留 `cfg_attr` 宿主边界，不把窗口句柄或 IPC Channel 引入共享读取逻辑。
+- 从 `nsh/` 运行 NSH 与原生模块的 Cargo 命令，使 Cargo 读取 `nsh/.cargo/config.toml` 中的 Lore 补丁。NSH 自动生成工作区，不能修改 `.nsh/` 作为修复。Windows 的薄绑定单独关闭调试符号，避免超大 CodeView 类型表使 MSVC 拒绝链接。变更后同时检查 `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --lib` 和默认构建。
+- 两个测试运行器分别管理各自的测试。根目录 `bun test` 不加载 `nsh/test`。原生界面可通过 `nsh test --target windows` 实测输入、键盘、选区和截图。浏览器 CDP 脚本继续覆盖 Tauri 入口。
+- 预览版使用独立配置路径，不改动 Tauri 偏好。使用说明和限制见 [Lore Native 只读预览](native-reader.md)。
+
 ## 找到正确的修改位置
 
 | 任务 | 主要位置 |

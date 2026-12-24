@@ -1321,3 +1321,49 @@ export interface ClientPreferences {
   repositoryPaths: string[]
   activeRepositoryPath: string | null
 }
+
+/** 原生只读入口保留修订和标签的现有 DTO，不向视图暴露 Lore 事件或句柄。 */
+export interface NativeReaderBranch {
+  id: string
+  name: string
+  latest: string | null
+  current: boolean
+  remote: boolean
+  archived: boolean
+}
+export interface NativeReaderWorkspace {
+  root: string
+  branch: string
+  head: string | null
+  anchor: string | null
+  branches: NativeReaderBranch[]
+  tags: LoreTag[]
+  entries: LoreRevisionHistoryEntry[]
+  remoteState: 'local' | 'online' | 'unauthorized' | 'offline'
+}
+export interface NativeReaderFile {
+  path: string
+  size: number
+  contentClassification: FileContentClassification
+}
+export interface NativeReaderChange extends NativeReaderFile {
+  sourcePath: string | null
+  action: 'add' | 'delete' | 'modify' | 'copy' | 'move'
+}
+export interface NativeReaderPatch {
+  path: string
+  patch: string
+  binary: boolean
+}
+export interface NativeReaderPreferences {
+  language: 'zh-CN' | 'en-US' | null
+  theme: 'light' | 'dark' | 'system'
+  sidebar: boolean
+  split: boolean
+  inspector: 'overview' | 'changes' | 'files'
+  tree: boolean
+  lastRoot: string | null
+  sidebarWidth: number
+  inspectorWidth: number
+  filesWidth: number
+}

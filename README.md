@@ -23,6 +23,8 @@
 2. Open a local repository, initialize an existing folder, or connect to a Lore server to clone a project.
 3. Choose **Browse** to inspect local files, **History** to review revisions, or **Changes** to prepare your next commit.
 
+The [Lore Native preview](docs/en/native-reader.md) opens existing local repositories in a separate, read-only Windows app. Browse history, follow branches and tags, and compare text files without checking out a revision.
+
 ## Find your way around
 
 Switch repositories by name or local path from **Current repository**. Drag entries to keep your most-used projects together. Sync and Push show how many revisions are waiting in each direction.

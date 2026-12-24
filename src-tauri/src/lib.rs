@@ -1,9 +1,18 @@
+#[cfg(feature = "tauri-host")]
 mod app_logging;
+#[cfg(feature = "tauri-host")]
 mod application_links;
+// 只读构建不暴露完整资产预览命令，仅复用格式白名单和有界解码支撑代码。
+#[cfg_attr(not(feature = "tauri-host"), allow(dead_code))]
 mod asset_preview;
 mod atomic_file;
+#[cfg(feature = "tauri-host")]
 mod client_preferences;
+// 无 Tauri 的入口只导出受限读取门面，其他命令保留在同一个内部模块中。
+#[cfg_attr(not(feature = "tauri-host"), allow(dead_code, unused_variables))]
 mod lore_adapter;
+pub use lore_adapter::reader;
+#[cfg(feature = "tauri-host")]
 mod revision_author_cache;
 
 /// 构建浏览器默认行为拦截插件。
@@ -11,6 +20,7 @@ mod revision_author_cache;
 /// 插件内置集合覆盖打印、查找、刷新、打开文件、源码、下载与开发者工具。默认集合还会
 /// 禁用 `Shift+Tab`，这与桌面端反向焦点导航冲突，因此明确排除 `FOCUS_MOVE`。应用已经
 /// 拥有全局自定义右键菜单策略，`CONTEXT_MENU` 也不在这里重复注册。
+#[cfg(feature = "tauri-host")]
 fn prevent_default_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     use tauri_plugin_prevent_default::{
         Builder, Flags, KeyboardShortcut,
@@ -54,6 +64,7 @@ fn prevent_default_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 }
 
 /// 构建并启动 Tauri 桌面应用。
+#[cfg(feature = "tauri-host")]
 pub fn run() {
     // 限制 Lore 的全局并行度，避免桌面客户端在扫描大型仓库时占满所有逻辑核心。
     let _ = lore::set_thread_limit(8);

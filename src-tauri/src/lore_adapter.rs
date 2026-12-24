@@ -79,13 +79,17 @@ use lore::storage::handle::LoreStore;
 use lore::storage::open::{LoreStorageOpenArgs, LoreStorageRemoteConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "tauri-host")]
 use tauri::Emitter;
 
 use crate::asset_preview::{
-    binary_preview_format, binary_preview_limit_bytes, binary_preview_size_exceeded,
-    ensure_binary_preview_size, prepare_file_preview_payload, prepare_large_asset_preview_payload,
-    supports_large_embedded_thumbnail, StructuredAssetPreview, DEFAULT_BINARY_PREVIEW_LIMIT_MIB,
+    binary_preview_format, binary_preview_size_exceeded, ensure_binary_preview_size,
+    prepare_file_preview_payload, prepare_large_asset_preview_payload,
+    supports_large_embedded_thumbnail, StructuredAssetPreview,
 };
+#[cfg(any(feature = "tauri-host", test))]
+use crate::asset_preview::{binary_preview_limit_bytes, DEFAULT_BINARY_PREVIEW_LIMIT_MIB};
+#[cfg(feature = "tauri-host")]
 use crate::client_preferences::RepositoryAuthAccountBinding;
 
 // Lore 适配层按领域拆分；根模块继续作为 `lib.rs` 和客户端偏好的稳定兼容门面。
@@ -96,25 +100,26 @@ mod configuration;
 mod external_tools;
 mod file_content;
 pub(crate) mod history;
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-host"))]
 mod live_server_tests;
 pub(crate) mod maintenance;
 mod operation_context;
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-host"))]
 mod operation_context_tests;
 mod operation_support;
 pub(crate) mod operations;
 mod progress;
+pub mod reader;
 pub(crate) mod repository;
 mod repository_lifecycle;
 mod revision_storage;
 mod runtime;
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-host"))]
 mod runtime_e2e_tests;
 mod tags;
 #[cfg(test)]
 mod test_events;
-#[cfg(test)]
+#[cfg(all(test, feature = "tauri-host"))]
 mod tests;
 mod view;
 pub(crate) mod workspace;
@@ -140,10 +145,11 @@ use tags::*;
 use view::*;
 
 /// Tauri 启动后安装的应用句柄，只用于把 Lore 回调实时转发给 WebView。
+#[cfg(feature = "tauri-host")]
 static EVENT_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static OPERATION_STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// 完整树、Diff 与预览共享一个进程级异步读取门；等待许可时不得占用 blocking 线程。
-static HEAVY_READ_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+static HEAVY_READ_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static WORKSPACE_DIFF_READ_LANE: HeavyReadLane = HeavyReadLane::new();
 static REVISION_FILES_READ_LANE: HeavyReadLane = HeavyReadLane::new();
 static REVISION_TEXT_READ_LANE: HeavyReadLane = HeavyReadLane::new();
@@ -152,7 +158,7 @@ static WORKSPACE_TEXT_READ_LANE: HeavyReadLane = HeavyReadLane::new();
 static REVISION_DIFF_READ_LANE: HeavyReadLane = HeavyReadLane::new();
 static REVISION_CHANGES_READ_LANE: HeavyReadLane = HeavyReadLane::new();
 /// 通知 Subscribe/Unsubscribe 共享异步门，避免标签切换把 blocking pool 填满。
-static NOTIFICATION_LIFECYCLE_LOCK: OnceLock<tauri::async_runtime::Mutex<()>> = OnceLock::new();
+static NOTIFICATION_LIFECYCLE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 /// 运行期只保留 Lore Token Store 的脱敏索引；真实 Token 从不进入客户端偏好或 IPC。
 static AUTH_ACCOUNT_BINDINGS: OnceLock<Mutex<HashMap<String, BoundAuthAccount>>> = OnceLock::new();
 
@@ -163,6 +169,7 @@ struct BoundAuthAccount {
 }
 
 /// 在 Tauri `setup` 阶段安装唯一事件出口。
+#[cfg(feature = "tauri-host")]
 pub fn install_event_emitter(app_handle: tauri::AppHandle) {
     let _ = EVENT_APP_HANDLE.set(app_handle);
 }
@@ -172,6 +179,7 @@ fn auth_account_bindings() -> &'static Mutex<HashMap<String, BoundAuthAccount>> 
 }
 
 /** 偏好加载或保存后同步完整绑定快照，避免 Rust 与 React 各自维护长期分叉状态。 */
+#[cfg(feature = "tauri-host")]
 pub(crate) fn sync_auth_account_bindings(
     bindings: &[RepositoryAuthAccountBinding],
 ) -> Result<(), LoreCommandError> {
@@ -263,6 +271,7 @@ fn emit_operation_stream(event: LoreOperationStreamEvent) {
         );
     }
     capture_operation_stream_for_tests(&event);
+    #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit("lore://operation-stream", event);
     }
@@ -314,6 +323,7 @@ fn emit_remote_authentication_required(operation: &'static str) {
         return;
     }
     REMOTE_AUTH_SIGNAL_LAST_MS.store(now_ms, Ordering::Relaxed);
+    #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit(
             "lore://remote-authentication-required",
@@ -359,6 +369,7 @@ fn emit_auth_url(
         user_code: data.user_code.to_string(),
     };
     capture_auth_url_for_tests(&event);
+    #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit("lore://auth-url", event);
     }
@@ -376,6 +387,7 @@ fn emit_auth_url_dismiss(operation_id: &str) {
         operation_id: operation_id.to_owned(),
     };
     capture_auth_url_dismiss_for_tests(&event);
+    #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit("lore://auth-url-dismiss", event);
     }
@@ -420,6 +432,7 @@ pub(crate) fn take_captured_auth_url_dismiss() -> Vec<Value> {
 }
 
 fn emit_repository_notification(repository_path: &str, event: Value) {
+    #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit(
             "lore://repository-notification",

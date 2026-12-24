@@ -33,6 +33,118 @@ fn committed_revision(result: &LoreOperationResult) -> String {
 }
 
 #[test]
+fn native_reader_browses_exact_revisions_and_never_changes_the_worktree() {
+    let _scope = test_operation_scope();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let folder = root.join("Content");
+    fs::create_dir(&folder).unwrap();
+    let path = root.to_string_lossy().into_owned();
+    let selected = folder.to_string_lossy().into_owned();
+    let open = || tauri::async_runtime::block_on(reader::open(selected.clone(), 100));
+    assert_eq!(open().err().unwrap().code, "reader_unmanaged");
+    assert!(!root.join(".lore").exists());
+    initialize_repository(
+        &path,
+        "reader-test",
+        "Read-only browser",
+        "reader-test",
+        None,
+        false,
+        None,
+    )
+    .unwrap();
+    let empty = open().unwrap();
+    assert!(empty.entries.is_empty() && empty.head.is_none());
+    assert_eq!(
+        Path::new(&empty.root).canonicalize().unwrap(),
+        root.canonicalize().unwrap()
+    );
+
+    // 离线测试仓库没有远端，Lore 禁止写共享标签。只在准备阶段提交两次，验证读取不覆盖工作区。
+    let relative = "Content/Scene.ini";
+    let commit = |body: &str, title: &str| {
+        fs::write(root.join(relative), body).unwrap();
+        tauri::async_runtime::block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec![relative.to_owned()],
+        ))
+        .unwrap();
+        committed_revision(
+            &tauri::async_runtime::block_on(lore_commit(
+                test_operation_context(),
+                path.clone(),
+                title.to_owned(),
+                None,
+            ))
+            .unwrap(),
+        )
+    };
+    let first = commit("exposure=1\n", "First exposure");
+    let second = commit("exposure=2\n", "Second exposure");
+    let branch = open().unwrap().branch;
+    fs::write(root.join(relative), "uncommitted\n").unwrap();
+    let snapshot = open().unwrap();
+    assert_eq!(snapshot.head.as_deref(), Some(second.as_str()));
+    assert_eq!(snapshot.anchor.as_deref(), Some(second.as_str()));
+    assert!(snapshot
+        .branches
+        .iter()
+        .any(|b| b.current && b.name == branch && b.latest.as_deref() == Some(second.as_str())));
+    assert!(snapshot.tags.is_empty());
+    assert_eq!(snapshot.entries[0].parent_ids, [first.clone()]);
+    assert_eq!(snapshot.entries[1].revision, first);
+    let history =
+        tauri::async_runtime::block_on(reader::history(snapshot.root.clone(), first.clone(), 100))
+            .unwrap();
+    assert_eq!(history.len(), 1);
+    let changes = tauri::async_runtime::block_on(reader::changes(
+        snapshot.root.clone(),
+        Some(first.clone()),
+        second.clone(),
+    ))
+    .unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].path, relative);
+    let patch = tauri::async_runtime::block_on(reader::diff(
+        snapshot.root.clone(),
+        Some(first.clone()),
+        second.clone(),
+        relative.into(),
+    ))
+    .unwrap();
+    assert!(patch.patch.contains("-exposure=1") && patch.patch.contains("+exposure=2"));
+    assert!(!patch.binary && !patch.patch.contains("uncommitted"));
+    let initial = tauri::async_runtime::block_on(reader::diff(
+        snapshot.root.clone(),
+        None,
+        first,
+        relative.into(),
+    ))
+    .unwrap();
+    assert!(initial.patch.contains("+exposure=1"));
+    for unsafe_path in ["", "../escape"] {
+        let result = tauri::async_runtime::block_on(reader::diff(
+            snapshot.root.clone(),
+            None,
+            second.clone(),
+            unsafe_path.into(),
+        ));
+        assert_eq!(
+            result.err().unwrap().code,
+            "invalid_repository_relative_path"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join(relative)).unwrap(),
+        "uncommitted\n"
+    );
+    assert_eq!(open().unwrap().head.as_deref(), Some(second.as_str()));
+    release_repository_cache(root).unwrap();
+}
+
+#[test]
 fn status_omits_uncommitted_copy_removed_between_scans() {
     let _operation_scope = test_operation_scope();
     let source_name = "source-document.txt";

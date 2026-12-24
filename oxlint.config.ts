@@ -53,6 +53,13 @@ export default defineConfig({
   },
   overrides: [
     {
+      // If 和 Each 是 NSH 编译器提供的原生控制流。NSH 组件没有 React 的
+      // ref 生命周期，分支 DTO 的 current 表示实际附着态，不是 React 引用。
+      files: ['nsh/**/*.tsx'],
+      globals: { If: 'readonly', Each: 'readonly' },
+      rules: { 'react/refs': 'off' }
+    },
+    {
       // bun:test 把 resolves/rejects 匹配器标注为 void，运行时却返回需要 await 的 Promise；
       // 该规则在测试断言上只会产生误报，因此只在测试文件中关闭。
       files: ['src/**/*.test.ts', 'src/**/*.test.tsx'],

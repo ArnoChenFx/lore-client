@@ -93,7 +93,7 @@ fn reset_legacy_dirty_only_anchor_before_stage(
 }
 
 /// Stage 指定路径；空路径数组表示递归扫描并暂存整个仓库。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_stage(
     operation_context: OperationContext,
     repository_path: String,
@@ -124,7 +124,7 @@ pub async fn lore_stage(
 /// 普通 `file.stage([from, to])` 只能表达两个路径集合，无法保证 Lore 在来源删除与
 /// 目标新增之间保留 Move 关系。这里使用固定 Lore 的原生 `stage_move`，并在 Rust
 /// 边界再次校验两个仓库相对路径，防止前端旧快照越过工作区边界。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_stage_move(
     operation_context: OperationContext,
     repository_path: String,
@@ -163,7 +163,7 @@ pub async fn lore_stage_move(
 }
 
 /// 从待提交集合中移除指定路径；空路径数组表示全部路径。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_unstage(
     operation_context: OperationContext,
     repository_path: String,
@@ -189,7 +189,7 @@ pub async fn lore_unstage(
 ///
 /// 该操作会覆盖工作区中的对应文件，因此只接受已经过严格校验的仓库相对路径；
 /// `purge` 固定关闭，避免一次文件级操作顺带删除未跟踪内容。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_file_reset(
     operation_context: OperationContext,
     repository_path: String,
@@ -238,7 +238,7 @@ pub(super) fn parse_unmergeable_decision(
 }
 
 /// 读取一个或多个文件在暂存修订中的不可合并状态及判定来源（文件自身或仓库扩展名列表）。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_file_unmergeable_show(
     operation_context: OperationContext,
     repository_path: String,
@@ -261,7 +261,7 @@ pub async fn lore_file_unmergeable_show(
 }
 
 /// 为指定文件设置独立的不可合并决策（unmergeable / mergeable / auto）并暂存到下次提交。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_file_unmergeable_set(
     operation_context: OperationContext,
     repository_path: String,
@@ -291,7 +291,7 @@ pub async fn lore_file_unmergeable_set(
 /// 来源和目标 Revision 都留空是 Lore `file::diff` 的明确语义：来源使用当前实例
 /// 锚点，目标使用文件系统。这样可以直接展示真实工作区内容，而不需要客户端自行
 /// 读取 Store 或猜测当前 Branch latest。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_workspace_diff(
     operation_context: OperationContext,
     repository_path: String,
@@ -489,7 +489,7 @@ fn list_workspace_directory_entries(
 }
 
 /// 按需列出工作区单个目录的直接子项，不加 Lore 全局锁以保证展开即时响应。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_workspace_directory_entries(
     operation_context: OperationContext,
     repository_path: String,
@@ -505,7 +505,7 @@ pub async fn lore_workspace_directory_entries(
 ///
 /// 数据只来自不可变 Revision Tree，不扫描工作区，因此新增但未提交的文件不会
 /// 混入 Inspector 文件树。目录由前端根据仓库相对路径投影，Rust 端只返回文件。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_files(
     operation_context: OperationContext,
     repository_path: String,
@@ -536,6 +536,7 @@ pub async fn lore_revision_files(
 /// 边界。第一条消息是 JSON 总长度，后续消息均为 Raw ArrayBuffer。Tauri Channel 会
 /// 保证消息顺序，前端可一次预分配最终信封并逐块写入，而不必接收一个会独占主线程的
 /// 较大响应。
+#[cfg(feature = "tauri-host")]
 #[tauri::command]
 pub async fn lore_file_preview_stream(
     operation_context: OperationContext,
@@ -599,7 +600,7 @@ pub async fn lore_file_preview_stream(
 /// 普通 Revision 继续使用 Lore 原生 `file::diff`，再用两棵不可变 Revision Tree
 /// 补上空文件新增/删除这种没有文本 hunk 的结构变化。根 Revision 没有父节点，
 /// 此时来源为 `None`，适配层把目标树与空树比较并从 Store 读取每个文本文件内容。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_diff(
     operation_context: OperationContext,
     repository_path: String,
@@ -669,7 +670,7 @@ pub async fn lore_revision_diff(
 ///
 /// 与 `lore_revision_diff` 不同，该命令不读取文件内容。根 Revision 的目标树文件
 /// 全部标记为新增；普通 Revision 通过路径与内容地址比较新增、删除、修改和移动。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_changes(
     operation_context: OperationContext,
     repository_path: String,
@@ -703,7 +704,7 @@ pub async fn lore_revision_changes(
 }
 
 /// 读取单个文件的真实 Lore 历史事件。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_file_history(
     operation_context: OperationContext,
     repository_path: String,
@@ -741,7 +742,7 @@ pub async fn lore_file_history(
 /// 与历史文件还原使用的保守命令不同，这里打开 `purge`，使所选新增文件也能被
 /// 删除。路径数组禁止为空且经过仓库相对路径校验，因此不会把未选中的未跟踪内容
 /// 一并清理。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_discard_workspace_files(
     operation_context: OperationContext,
     repository_path: String,
@@ -768,7 +769,7 @@ pub async fn lore_discard_workspace_files(
 }
 
 /// 使用系统关联应用打开仓库内的文件。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn lore_open_workspace_file(
     repository_path: String,
     relative_path: String,
@@ -786,7 +787,7 @@ pub fn lore_open_workspace_file(
 }
 
 /// 有界读取工作区文本文件内容，供行内冲突解决等真实内容预览使用。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_read_workspace_text(
     operation_context: OperationContext,
     repository_path: String,
@@ -876,7 +877,7 @@ pub async fn lore_read_workspace_text(
 ///
 /// 先按不可变文件树校验大小上限，再读取完整对象并做 UTF-8 解码。
 /// 超过上限或解码失败都返回结构化错误，不能把截断内容当成完整文本。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_read_revision_text(
     operation_context: OperationContext,
     repository_path: String,
@@ -932,7 +933,7 @@ pub async fn lore_read_revision_text(
 /// 工作区存在的文件直接传递真实绝对路径；空树和不可变 Revision 内容只在 Rust
 /// 边界写入临时目录。进程参数不经过 Shell，临时目录会保持到工具退出后一段宽限期，
 /// 兼容先启动窗口再由子进程延迟读取文件的桌面工具。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_open_external_diff(
     operation_context: OperationContext,
     repository_path: String,
@@ -949,7 +950,7 @@ pub async fn lore_open_external_diff(
 /// 探测已配置工具的显式路径或系统 PATH；失效工具不返回，前端据此隐藏菜单入口。
 /// 探测会对 PATH 中的每个目录、每种扩展名做文件系统查询（Windows 上可达数千次），
 /// 因此整体放到后台线程执行。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_detect_external_tools(
     operation_context: OperationContext,
     tools: Vec<ExternalDiffTool>,
@@ -978,7 +979,7 @@ fn detect_external_tools(
 }
 
 /// 为真实冲突文件启动四路外部 Merge。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_open_external_merge(
     operation_context: OperationContext,
     repository_path: String,
@@ -1008,7 +1009,7 @@ pub async fn lore_open_external_merge(
 /// 补丁可达 10 MB，写盘放到后台线程执行，避免阻塞 WebView 所在的主线程。
 /// `replace_existing` 只有在用户确认过覆盖的路径上才能为真；否则已存在的文件会被拒绝。
 /// 确认覆盖时通过同目录临时文件原子替换，符号链接会被拒绝而不是跟随写入。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_write_patch_file(
     operation_context: OperationContext,
     destination_path: String,
@@ -1124,7 +1125,7 @@ fn reject_symbolic_link_destination(destination: &Path) -> Result<(), LoreComman
 ///
 /// 前端只选择“按路径”或“按扩展名”以及作用域，规则文本始终由 Rust 从已校验路径生成，
 /// 避免换行注入或意外写入任意过滤表达式。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_ignore_paths(
     operation_context: OperationContext,
     repository_path: String,

@@ -5,7 +5,7 @@
 
 use super::*;
 /// 提交当前已经 Stage 的文件。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_commit(
     operation_context: OperationContext,
     repository_path: String,
@@ -52,7 +52,7 @@ pub async fn lore_commit(
 }
 
 /// 同步工作目录到当前 Branch 的目标 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_sync(
     operation_context: OperationContext,
     repository_path: String,
@@ -84,7 +84,7 @@ pub async fn lore_sync(
 }
 
 /// 将当前或指定 Branch 推送到远端。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_push(
     operation_context: OperationContext,
     repository_path: String,
@@ -110,7 +110,7 @@ pub async fn lore_push(
 ///
 /// 当前实例可能已经属于目标 Branch、但停在更早的 Revision。此时空 Revision 的
 /// Lore Switch 会视为无需切换，因此 Branch 检出入口必须传入列表快照中的 latest。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_switch(
     operation_context: OperationContext,
     repository_path: String,
@@ -146,7 +146,7 @@ pub async fn lore_branch_switch(
 /// Lore 没有 Git detached HEAD；Branch 的 latest 指针保持不变，只有当前实例锚点和
 /// 工作区被同步到目标 Revision。`reset` 与 `force` 均未启用，因此 Stage 内容仍受
 /// Lore Core 的丢失保护。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_checkout(
     operation_context: OperationContext,
     repository_path: String,
@@ -174,7 +174,7 @@ pub async fn lore_revision_checkout(
 }
 
 /// 把指定 Revision 的变更应用到当前 Branch；无冲突时沿用源 Revision 说明自动提交。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_cherry_pick(
     operation_context: OperationContext,
     repository_path: String,
@@ -207,7 +207,7 @@ pub async fn lore_revision_cherry_pick(
 }
 
 /// 在当前 Branch 创建一个撤销目标 Revision 的新 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_revert(
     operation_context: OperationContext,
     repository_path: String,
@@ -233,7 +233,7 @@ pub async fn lore_revision_revert(
 }
 
 /// 把指定源 Branch 合并到当前 Branch；无冲突时自动创建合并 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_merge(
     operation_context: OperationContext,
     repository_path: String,
@@ -271,7 +271,7 @@ pub async fn lore_branch_merge(
 /// Status 提供 staged / incoming Revision；Revision Info 的顶层元数据进一步区分
 /// Cherry-pick 与 Revert，第二父 Revision则识别普通 Merge。整个过程只调用
 /// 固定版本的程序化接口，不解析 CLI 文本，也不读取 `.lore` 内部二进制格式。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_conflict_session(
     operation_context: OperationContext,
     repository_path: String,
@@ -395,7 +395,7 @@ pub(super) fn parse_link_conflicts(
 ///
 /// 操作类型来自上面的持久状态查询，并且 Lore Core 会在每个具体入口再次验证
 /// staged State 的真实类型；即使前端持有旧快照，也不会把 Merge 命令误用于 Revert。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_conflict_action(
     operation_context: OperationContext,
     repository_path: String,
@@ -634,7 +634,7 @@ pub struct LoreConflictResolutionWriteResult {
 /// 前端提交单条仓库相对路径、读取时会话、读取时正文与解决后的 UTF-8 正文；Rust
 /// 在写入前重新恢复真实会话并重读正文，任一前置条件漂移都拒绝覆盖。内容仍包含
 /// 冲突标记时只写回不标记，全部区域解决后 Lore 才把该路径标记为 resolved。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_write_conflict_resolution(
     operation_context: OperationContext,
     repository_path: String,
@@ -826,7 +826,7 @@ pub(super) fn contains_conflict_markers(content: &str) -> bool {
 ///
 /// `include_layers` 请求同时归档仓库中每个已配置 Layer 里的同名 Branch；
 /// 由用户在确认弹窗中显式选择，适配层不会默认递归。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_branch_archive(
     operation_context: OperationContext,
     repository_path: String,
@@ -858,7 +858,7 @@ pub async fn lore_branch_archive(
 }
 
 /// 使用系统文件管理器打开当前工作区。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn lore_open_workspace(repository_path: String) -> Result<(), LoreCommandError> {
     let repository_path = validate_repository_path(&repository_path)?;
 
@@ -885,7 +885,7 @@ pub fn lore_open_workspace(repository_path: String) -> Result<(), LoreCommandErr
 ///
 /// 文件可能已经被 Revision 删除，此时无法选中具体文件，命令会退回到最近仍存在的
 /// 父目录。路径解析后还会检查真实路径仍位于仓库内，防止符号链接越界。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn lore_reveal_workspace_file(
     repository_path: String,
     relative_path: String,

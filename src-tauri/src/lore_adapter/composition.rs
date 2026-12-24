@@ -8,7 +8,7 @@ use super::*;
 ///
 /// 读取会沿用 Lore Core 的远端优先、本地缓存回退策略。解析时按稳定 ID 去重，
 /// 因而一次改名若只完成了“写入新键”，列表也只会展示更新时间较新的新名称。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_tag_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -27,7 +27,7 @@ pub async fn lore_tag_list(
 ///
 /// Lore 没有隐式“当前提交”标签语义，调用方必须传入精确 Revision，避免用户从历史
 /// 列表创建标签时意外指向工作区当前 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_tag_create(
     operation_context: OperationContext,
     repository_path: String,
@@ -67,7 +67,7 @@ pub async fn lore_tag_create(
 ///
 /// 改名采用“先写新键、后清旧键”。即使网络在两步之间中断，新的有效标签仍然
 /// 存在；下一次列表会按稳定 ID 去重，后续编辑或删除会继续清理遗留键。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_tag_update(
     operation_context: OperationContext,
     repository_path: String,
@@ -105,7 +105,7 @@ pub async fn lore_tag_update(
 ///
 /// 这里不会只删除当前显示名称对应的键；这样可以同时回收早先改名部分失败留下的
 /// 旧键，保证一次成功删除后仓库中不再出现该标签。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_tag_delete(
     operation_context: OperationContext,
     repository_path: String,
@@ -231,7 +231,7 @@ pub(super) fn build_link_update_args(
 }
 
 /// 列出当前 Repository 已配置的 Layer。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_layer_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -253,7 +253,7 @@ pub async fn lore_layer_list(
 ///
 /// 普通 Layer 列表只描述挂载关系；已暂存文件数必须消费 Lore 的专用事件，
 /// 不能根据父仓库 Status 或 Revision 差异猜测。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_layer_list_staged(
     operation_context: OperationContext,
     repository_path: String,
@@ -272,7 +272,7 @@ pub async fn lore_layer_list_staged(
 }
 
 /// 把来源 Repository 的一个子树挂载为当前实例的本地 Layer。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_layer_add(
     operation_context: OperationContext,
     repository_path: String,
@@ -295,7 +295,7 @@ pub async fn lore_layer_add(
 ///
 /// `purge` 会删除挂载目录中的未跟踪文件，因此只能由已经展示影响并取得确认的
 /// 前端入口传入；适配层不会自动启用 Lore 的全局 Force。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_layer_remove(
     operation_context: OperationContext,
     repository_path: String,
@@ -314,7 +314,7 @@ pub async fn lore_layer_remove(
 }
 
 /// 列出当前 Repository 已配置的 Link。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_link_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -333,7 +333,7 @@ pub async fn lore_link_list(
 /// Lore 0.9.0 的 `link info` 会额外报告仅列表不可见的字段：pinned branch 的
 /// 远端 Latest（未查询时为零哈希）、Link 自身的暂存状态与内部暂存文件数；
 /// 事件流保持原样返回，由前端解析成稳定 DTO。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_link_info(
     operation_context: OperationContext,
     repository_path: String,
@@ -352,7 +352,7 @@ pub async fn lore_link_info(
 }
 
 /// 列出当前 Repository 中具有已暂存文件的 Link。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_link_list_staged(
     operation_context: OperationContext,
     repository_path: String,
@@ -371,7 +371,7 @@ pub async fn lore_link_list_staged(
 }
 
 /// 添加随父 Revision 版本化的 Link，并把 Link 变更暂存到下一次 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_link_add(
     operation_context: OperationContext,
     repository_path: String,
@@ -392,7 +392,7 @@ pub async fn lore_link_add(
 }
 
 /// 移除 Link，并把删除记录暂存到父 Repository 的下一次 Revision。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_link_remove(
     operation_context: OperationContext,
     repository_path: String,
@@ -414,7 +414,7 @@ pub async fn lore_link_remove(
 ///
 /// 固定 Lore 版本的 Update 只接受 Pin；`disable_branching` 只能在 Add 时设置，
 /// 因此这里不提供一个无法兑现的 flags 编辑参数。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_link_update(
     operation_context: OperationContext,
     repository_path: String,

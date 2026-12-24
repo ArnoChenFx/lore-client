@@ -75,6 +75,7 @@ function readImportSpecifiers(source: string, filename = 'example.ts'): string[]
 function boundaryRoot(modulePath: string): string | null {
   if (modulePath.startsWith('src/app/')) return 'src/app'
   if (modulePath.startsWith('src/demo/')) return 'src/demo'
+  if (modulePath.startsWith('src/shared/portable/')) return 'src/shared/portable'
   if (modulePath.startsWith('src/shared/lib/')) return 'src/shared/lib'
   if (modulePath.startsWith('src/shared/ui/')) return 'src/shared/ui'
 
@@ -111,6 +112,22 @@ describe('source architecture boundaries', () => {
     `)
     ).toEqual(['./types', './setup', './value', './public', './view', './state'])
     expect(localImports.length).toBeGreaterThan(0)
+  })
+
+  it('keeps the cross-host library free of browser and desktop runtime imports', () => {
+    const invalid = localImports.filter(
+      ({ importer, target }) =>
+        boundaryRoot(importer) === 'src/shared/portable' &&
+        boundaryRoot(target) !== 'src/shared/portable' &&
+        target !== 'src/types.ts'
+    )
+    expect(invalid).toEqual([])
+    for (const file of moduleFiles.filter((file) => boundaryRoot(toProjectPath(file)) === 'src/shared/portable')) {
+      const dependencies = readImportSpecifiers(readFileSync(file, 'utf8')).filter(
+        (name) => !name.startsWith('.') && name !== 'bun:test'
+      )
+      expect(dependencies).toEqual([])
+    }
   })
 
   it('uses public indexes for imports that cross module boundaries', () => {

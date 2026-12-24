@@ -8,7 +8,7 @@ use super::*;
 ///
 /// `heal` 为 true 时 Lore 会进入写队列。前端必须先执行同一路径的只读验证并展示
 /// 结果，再通过危险确认调用本入口，Rust 边界仍会重新校验路径。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_verify(
     operation_context: OperationContext,
     repository_path: String,
@@ -41,7 +41,7 @@ pub async fn lore_repository_verify(
 }
 
 /// 验证一个明确 Fragment；hash/context 仍由 Lore 解析，长度和控制字符先在 IPC 边界拒绝。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_verify_fragment(
     operation_context: OperationContext,
     repository_path: String,
@@ -80,7 +80,7 @@ pub async fn lore_repository_verify_fragment(
 }
 
 /// 输出受深度限制的 Repository State 诊断事件，不读取或返回文件内容。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_dump(
     operation_context: OperationContext,
     repository_path: String,
@@ -112,7 +112,7 @@ pub async fn lore_repository_dump(
 }
 
 /// 列出 Lore 记录的全部本地 Instance；路径是否陈旧由 Core 自己判定。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_instance_list(
     operation_context: OperationContext,
     repository_path: String,
@@ -131,7 +131,7 @@ pub async fn lore_repository_instance_list(
 }
 
 /// 清理已不存在路径对应的 Instance；前端必须先 List 并对精确陈旧集合进行确认。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_instance_prune(
     operation_context: OperationContext,
     repository_path: String,
@@ -150,7 +150,7 @@ pub async fn lore_repository_instance_prune(
 }
 
 /// 把当前 Instance 的记录路径更新为当前工作目录，不允许前端指定任意替代路径。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_instance_update_path(
     operation_context: OperationContext,
     repository_path: String,
@@ -181,7 +181,7 @@ pub async fn lore_repository_instance_update_path(
  * 真实克隆会持有源 Instance 与 Store 的锁直到完成，期间同一 Store 上的其他命令都会等待，耗时可能
  * 以分钟计；前端必须走 Repository 写队列并先让用户确认。失败时 Lore 自己清理已复制的内容。
  */
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_instance_clone(
     operation_context: OperationContext,
     repository_path: String,
@@ -222,7 +222,7 @@ pub async fn lore_repository_instance_clone(
 }
 
 /// 读取 Clone 前的远端 Repository 说明、默认 Branch、创建者与创建时间。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_info_remote(
     operation_context: OperationContext,
     server_url: String,
@@ -250,7 +250,7 @@ pub async fn lore_repository_info_remote(
 }
 
 /// 回收本地 Store 中未被引用的数据。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_repository_gc(
     operation_context: OperationContext,
     repository_path: String,

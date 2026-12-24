@@ -4,6 +4,11 @@
 //! 父模块统一管理，避免模块化重构改变现有 IPC 契约或 Lore 调用行为。
 
 use super::*;
+// 两种宿主各自提供后台工作线程。NSH 在 Tokio 上轮询异步模块，不能在引擎线程中扫描仓库。
+#[cfg(feature = "tauri-host")]
+use tauri::async_runtime::spawn_blocking;
+#[cfg(not(feature = "tauri-host"))]
+use tokio::task::spawn_blocking;
 /// 解析单次提交的最终身份。仓库配置始终优先，默认身份只作为缺失时的兜底；
 /// 两者都为空时在调用 Lore 前失败，避免再出现没有作者或依赖认证缓存的修订。
 pub(super) fn resolve_commit_identity(
@@ -39,7 +44,7 @@ where
 {
     operation_context.validate()?;
     let join_context = operation_context.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    spawn_blocking(move || {
         let context = operation_context.validate_workspace()?;
         let _scope = OperationContextScope::enter(context.clone());
         let result = task();
@@ -85,7 +90,7 @@ where
     operation_context.validate()?;
     let ticket = lane.reserve();
     let _permit = HEAVY_READ_LOCK
-        .get_or_init(|| tauri::async_runtime::Mutex::new(()))
+        .get_or_init(|| tokio::sync::Mutex::new(()))
         .lock()
         .await;
 
@@ -118,8 +123,7 @@ where
     T: Send + 'static,
 {
     operation_context.validate()?;
-    let notification_lock =
-        NOTIFICATION_LIFECYCLE_LOCK.get_or_init(|| tauri::async_runtime::Mutex::new(()));
+    let notification_lock = NOTIFICATION_LIFECYCLE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()));
     let _notification_guard = notification_lock.lock().await;
     run_lore_task(operation_context, task).await
 }

@@ -1,0 +1,21 @@
+# 大型依赖的全量 PDB 在 MSVC 下容易超过链接器上限，和正式客户端保持一致。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
+# MSVC 会为跨 crate 的 Lore 异步状态机反复生成 CodeView 类型表。
+# 仅关闭薄绑定层的调试符号，保留适配层的行号，避免越过 COFF 归档上限。
+[profile.dev.package.loreclient-native]
+debug = 0
+incremental = false
+
+[profile.test.package.loreclient-native]
+debug = 0
+incremental = false
+
+# NSH 在 .nsh/rust 中生成独立工作区。Cargo 不继承路径依赖的 patch，因此为 NSH 重申主客户端的 Lore 补丁。
+[patch.crates-io]
+quinn-proto = { path = "../src-tauri/vendor/quinn-proto" }
+glob-match = { path = "../src-tauri/vendor/glob-match" }

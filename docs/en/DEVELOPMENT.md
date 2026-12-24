@@ -44,6 +44,23 @@ bun run build
 bun tauri build --debug --no-bundle
 ```
 
+### Run the read-only NSH entry point
+
+On Windows, install [Native Shell 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0) and check `nsh --version`. Use the Bun, Rust, MSVC and Lore dependency setup above. Run `bun run dev:native` from the repository root to enter `nsh/`, build the local module and launch the application. The first build compiles both Lore and the native runtime and needs extra time and disk space.
+
+```powershell
+bun run dev:native
+bun run check:native
+bun run test:native
+bun run test:native:windows
+```
+
+- `nsh/App.tsx` injects the native binding into `src/services/lore/nativeReader.ts`. Views consume the DTOs in `src/types.ts` through the session controller in `src/features/native-reader/model.ts`. Import host-independent functions through `src/shared/portable` to keep React and the browser diff renderer out of the QuickJS bundle.
+- `nsh/ext/loreclient-native` depends on the `src-tauri` library with default features disabled. Its named methods expose the reads and native settings in `lore_adapter/reader.rs`. Tauri keeps the default `tauri-host` feature. Keep the `cfg_attr` boundary for new commands and leave window handles and IPC channels out of shared reads.
+- Run NSH and native module Cargo commands from `nsh/` to apply the Lore patches in `nsh/.cargo/config.toml`. NSH generates its own workspace, so changes under `.nsh/` will not persist. Debug symbols are disabled for the small binding crate to keep MSVC CodeView tables within archive limits. Check both `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --lib` and the default build.
+- The test runners have separate scopes. Root-level `bun test` excludes `nsh/test` suites. Use `nsh test --target windows` for native input, keyboard, selection and screenshot checks. The existing browser CDP scripts cover the Tauri entry point.
+- The preview stores its own settings separately from the Tauri app. See [Lore Native preview](native-reader.md) for usage and limits.
+
 ## Find the right place to work
 
 | Task                                                                   | Main locations                                                 |
