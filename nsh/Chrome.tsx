@@ -4,7 +4,9 @@ import { currentWindow } from 'nsh/desktop'
 
 import { pathName, rail } from '../src/features/native-reader/layout'
 import { reorderProjects } from '../src/features/native-reader/navigation'
+import { DEFAULT_REPOSITORY_ICON_ID, REPOSITORY_ICON_IDS, isRepositoryIconId } from '../src/shared/lib/repositoryIcons'
 import { isRepositoryAccentColor, REPOSITORY_TAB_COLOR_MATRIX, repositoryAccentFromIndex } from '../src/shared/portable'
+import type { RepositoryIconId } from '../src/types'
 import { useRead } from './Preview'
 import { References } from './References'
 import { Count, Filter, Icon, Menu, Tool, type MenuItem, type Glyph } from './Surface'
@@ -46,14 +48,20 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
     const selected = customization(path)?.color
     return isRepositoryAccentColor(selected) ? selected : repositoryAccentFromIndex(index)
   }
-  function saveCustomization(path: string, patch: { name?: string | null; color?: string | null }) {
+  function saveCustomization(
+    path: string,
+    patch: { name?: string | null; color?: string | null; icon?: RepositoryIconId | null }
+  ) {
     const current = desk.options().repositoryTabCustomizations ?? []
     const existing = current.find((item) => item.repositoryPath === path)
     const name = patch.name === undefined ? existing?.name : patch.name?.trim().slice(0, 80) || undefined
     const color =
       patch.color === undefined ? existing?.color : isRepositoryAccentColor(patch.color) ? patch.color : undefined
+    let icon: RepositoryIconId | undefined = existing?.icon
+    if (patch.icon !== undefined)
+      icon = isRepositoryIconId(patch.icon) && patch.icon !== DEFAULT_REPOSITORY_ICON_ID ? patch.icon : undefined
     const next = current.filter((item) => item.repositoryPath !== path)
-    if (name || color) next.push({ repositoryPath: path, name, color })
+    if (name || color || icon) next.push({ repositoryPath: path, name, color, icon })
     desk.save({ repositoryTabCustomizations: next })
   }
   function closeMenu() {
@@ -69,6 +77,10 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
   function finishRename(path: string) {
     saveCustomization(path, { name: renameValue() })
     closeMenu()
+  }
+  const displayIcon = (path: string): RepositoryIconId => {
+    const icon = customization(path)?.icon
+    return isRepositoryIconId(icon) ? icon : DEFAULT_REPOSITORY_ICON_ID
   }
   const choose = (path: string) => {
     closeMenu()
@@ -174,7 +186,7 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
                   backgroundColor: displayColor(path(), index())
                 }}
               />
-              <Icon name="boxes" />
+              <Icon name={displayIcon(path())} />
               <View class="flex-1">
                 <Text style={{ color: token('foreground'), fontSize: 13, fontWeight: '600', numberOfLines: 1 }}>
                   {displayName(path())}
@@ -326,6 +338,62 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
                     {t('automaticRepositoryTabColor')}
                   </Text>
                   <If when={!custom?.color}>
+                    <Icon name="check" tone="brand" size={14} />
+                  </If>
+                </View>
+                <Text style={{ fontSize: 11, color: token('muted-foreground'), marginTop: 10, marginBottom: 6 }}>
+                  {t('workspaceIcon')}
+                </Text>
+                <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
+                  <Each of={REPOSITORY_ICON_IDS} key={(icon) => icon}>
+                    {(icon) => {
+                      const iconId = icon() as RepositoryIconId
+                      return (
+                        <View
+                          role="button"
+                          focusable
+                          testID={'repository-tab-icon-' + iconId}
+                          accessibilityLabel={t('workspaceIcon') + ' · ' + iconId}
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: 4,
+                            borderWidth: 1,
+                            borderColor: displayIcon(path) === iconId ? token('foreground') : token('border'),
+                            backgroundColor: displayIcon(path) === iconId ? token('accent') : token('secondary')
+                          }}
+                          hoverStyle={{ borderColor: token('focus'), backgroundColor: token('hover') }}
+                          focusVisibleStyle={{ borderColor: token('focus'), backgroundColor: token('chosen') }}
+                          onPress={() => {
+                            saveCustomization(path, { icon: iconId })
+                            closeMenu()
+                          }}
+                        >
+                          <Icon name={iconId} size={15} />
+                        </View>
+                      )
+                    }}
+                  </Each>
+                </View>
+                <View
+                  role="button"
+                  focusable
+                  testID="repository-tab-icon-auto"
+                  accessibilityLabel={t('automaticWorkspaceIcon')}
+                  class="gap-2 flex-row items-center"
+                  style={{ height: 30, marginTop: 7, borderTopWidth: 1, borderColor: token('border') }}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                  onPress={() => {
+                    saveCustomization(path, { icon: null })
+                    closeMenu()
+                  }}
+                >
+                  <Icon name="history" size={14} />
+                  <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+                    {t('automaticWorkspaceIcon')}
+                  </Text>
+                  <If when={!custom?.icon}>
                     <Icon name="check" tone="brand" size={14} />
                   </If>
                 </View>
