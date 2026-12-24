@@ -27,7 +27,7 @@ export default defineConfig({
       : undefined,
     watch: {
       // 本地构建、中间测试证据和截图都不参与模块依赖。监听它们会增加冷启动开销并触发无关的刷新。
-      ignored: ['**/src-tauri/**', '**/.browser-profile/**', '**/artifacts/**', '**/docs/note/**']
+      ignored: ['**/nsh/**', '**/src-tauri/**', '**/.browser-profile/**', '**/artifacts/**', '**/docs/note/**']
     }
   }
 })

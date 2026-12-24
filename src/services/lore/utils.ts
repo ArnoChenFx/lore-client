@@ -1,5 +1,5 @@
 /** 与 Lore 事件和界面展示无关的纯工具：字段读取、路径规范化、格式化与颜色。 */
-import { repositoryAccentFromIndex } from '../../shared/lib'
+import { repositoryAccentFromIndex } from '../../shared/portable'
 import type { FileContentClassification, LoreEvent } from '../../types'
 
 export const ZERO_HASH_PATTERN = /^0+$/

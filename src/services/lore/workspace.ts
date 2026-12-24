@@ -1,5 +1,3 @@
-/** 工作区的暂存、差异、丢弃、提交、同步与打开操作。 */
-import { readMoveSourceFromPatch } from '../../shared/lib'
 import type {
   OperationContext,
   LoreDependencySelection,
@@ -13,6 +11,8 @@ import type {
 } from '../../types'
 import { invokeLogged } from '../logging'
 import { invokeCommand, runOperation } from './core'
+/** 工作区的暂存、差异、丢弃、提交、同步与打开操作。 */
+import { parseWorkingTreeDiffs } from './fileProjection'
 import { readBoolean, readString } from './utils'
 
 export async function stagePaths(
@@ -275,25 +275,4 @@ export async function ignoreWorkspacePaths(
   )
 }
 
-export function parseWorkingTreeDiffs(events: LoreEvent[]): WorkingTreeDiff[] {
-  return events
-    .filter((event) => event.tagName === 'fileDiff')
-    .map((event): WorkingTreeDiff => {
-      const patch = readString(event.data.patch)
-      return {
-        path: readString(event.data.path),
-        patch,
-        action: readString(event.data.action, 'keep').toLowerCase(),
-        /*
-         * 移动来源只在补丁头的 `move from <路径>` 行里，事件本身没有该字段；
-         * 非移动/重命名动作没有这一行，因此 `undefined` 就是准确的“没有来源”。
-         */
-        previousPath: readMoveSourceFromPatch(patch),
-        contentClassification: {
-          kind: patch.includes('Binary files differ') ? 'binary' : 'text',
-          source: 'loreDiff'
-        }
-      }
-    })
-    .filter((diff) => diff.path.length > 0)
-}
+export { parseWorkingTreeDiffs } from './fileProjection'

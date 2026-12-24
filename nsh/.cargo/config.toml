@@ -6,7 +6,11 @@ debug = "line-tables-only"
 debug = "line-tables-only"
 
 # MSVC 会为跨 crate 的 Lore 异步状态机反复生成 CodeView 类型表。
-# 仅关闭薄绑定层的调试符号，保留适配层的行号，避免越过 COFF 归档上限。
+# 这两个包不生成调试符号，其他依赖仍保留行号，避免越过 COFF 归档上限。
+[profile.dev.package.lore-client]
+debug = 0
+incremental = false
+
 [profile.dev.package.loreclient-native]
 debug = 0
 incremental = false

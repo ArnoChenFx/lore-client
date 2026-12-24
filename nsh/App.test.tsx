@@ -1,8 +1,8 @@
 import { expect, open, test } from 'nsh/test'
 
 // 只访问不存在的目录。默认测试不依赖登录、用户仓库或任何网络服务。
-test('opens the read-only launcher and keeps it available after an invalid path', async () => {
-  const app = await open('./App.tsx', { width: 1280, height: 720 })
+test('opens the native launcher and keeps it available after an invalid path', async () => {
+  const app = await open('./tests/Launcher.tsx', { width: 1280, height: 720 })
   await app.waitFor('id:repo-path')
   await app.type('id:repo-path', '__lore_native_missing_directory_for_testing_478291__')
   await app.press('id:open')
@@ -10,4 +10,52 @@ test('opens the read-only launcher and keeps it available after an invalid path'
   expect(app.texts().some((text) => text.includes('directory_missing'))).toBe(true)
   await app.press('id:dismiss')
   await app.waitFor('id:repo-path')
+})
+
+test('changes language and theme and validates a clone without writing any files', async () => {
+  const app = await open('./tests/Launcher.tsx', { width: 1280, height: 720 })
+  await app.waitFor('id:clone')
+  await app.press('id:clone')
+  await app.waitFor('id:choose-destinationParent')
+  await app.press('id:submit-form')
+  expect(app.texts().join(' ')).toContain('native_invalid_request')
+  await app.press('id:cancel-form')
+  await app.press('id:theme')
+  await app.press('id:language')
+  await app.press('id:settings')
+  await app.waitFor('id:setting-identity')
+  await app.press('id:detect-tools')
+  await app.waitFor('id:save-settings')
+  await app.press('id:save-settings')
+  await app.waitFor('id:clone')
+  expect(app.texts().join(' ')).toContain('Clone')
+})
+
+test('shows the branch control only when the sidebar is not on screen', async () => {
+  const app = await open('./tests/Workspace.tsx', { width: 1280, height: 720 })
+  await app.waitFor('id:current-branch')
+  await app.press('id:sidebar')
+  expect(app.count('id:current-branch')).toBe(0)
+  await app.press('id:view-changes')
+  await app.waitFor('id:current-branch')
+  await app.press('id:view-history')
+  expect(app.count('id:current-branch')).toBe(0)
+  await app.press('id:sidebar')
+  await app.waitFor('id:current-branch')
+})
+
+test('keeps the selected revision path through tree folding and cancels restore without writing', async () => {
+  const app = await open('./tests/Workspace.tsx', { width: 1280, height: 720 })
+  await app.waitFor('id:file-art/sky.ini')
+  await app.press('id:file-art/sky.ini')
+  await app.press('id:tree-file-actions')
+  await app.press('id:object-tree')
+  await app.waitFor('id:files-tree')
+  await app.press('id:collapse-tree')
+  await app.press('id:tree-file-actions')
+  await app.press('id:object-file-reset')
+  await app.waitFor('id:confirm')
+  expect(app.texts().join(' ')).toContain('art/sky.ini')
+  await app.press('id:cancel')
+  await app.waitFor('id:expand-tree')
 })

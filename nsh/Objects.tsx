@@ -1,0 +1,354 @@
+import { Clipboard, Scroll, Text, View } from 'nsh'
+import { FileDialog } from 'nsh/desktop'
+
+import { nativeExternalTool } from '../src/features/native-reader/externalTools'
+import { branchFor } from '../src/features/native-reader/navigation'
+import type { Command } from '../src/services/lore/nativeGateway'
+import { changeFilePath, changeFileOperationPaths } from '../src/shared/portable'
+import { failure, type Target } from './desk'
+import { useRead } from './Preview'
+import { Action, Note, type UI, focusGroup } from './ui'
+
+export function ObjectActions(p: { ui: UI; target: Target }) {
+  const { desk, command, word, state, controller, gateway } = p.ui
+  const { branch, revision, tag, files, path } = p.target
+  const ws = state().workspace!
+  const repo = { repositoryPath: ws.root }
+  const target = revision?.revision ?? tag?.revision ?? branch?.latest ?? ''
+  const source = branch?.name ?? tag?.branch ?? (revision ? branchFor(revision, ws.branches, ws.entries) : '')
+  const file = files?.[0]
+  const paths = files?.length ? changeFileOperationPaths(files) : (p.target.revisionPaths ?? (path ? [path] : []))
+  const selected = files?.length ? files.map(changeFilePath) : paths
+  const conflict = desk.status()?.conflict
+  const rows: { id: string; text: string; disabled?: boolean; onPress: () => void }[] = []
+  const close = () => desk.popup.set(null)
+  const add = (id: string, text: string, action: () => void, disabled = false) =>
+    rows.push({
+      id,
+      text,
+      disabled,
+      onPress: () => {
+        close()
+        action()
+      }
+    })
+  const field = (op: Command, values: Record<string, unknown>, fixed: string[] = [], disable = false) =>
+    add(op, command(op), () => desk.form(op, values, fixed), disable)
+  const copy = (id: string, text: string, value: string) => add(id, text, () => void Clipboard.writeText(value))
+  const browse = () => {
+    desk.activate('history')
+    void controller.browse(target)
+  }
+  if (target && !path) {
+    add('locate', word('history'), browse)
+    copy('copy-revision', word('copyId'), target)
+    if (!tag)
+      field('lore_tag_create', { branch: source, revision: target }, source ? ['branch', 'revision'] : ['revision'])
+  }
+  if (tag) {
+    field('lore_tag_update', { tagId: tag.id, name: tag.name, message: tag.message }, ['tagId'])
+    add(
+      'delete-tag',
+      command('lore_tag_delete'),
+      () => void desk.execute('lore_tag_delete', { ...repo, tagId: tag.id })
+    )
+    copy('copy-tag', word('copy'), tag.name)
+  }
+  if (branch) {
+    copy('copy-branch', word('copy'), branch.name)
+    if (!branch.archived) {
+      field('lore_branch_info', { branch: branch.name }, ['branch'])
+      field('lore_branch_diff', { source: branch.name, target: ws.branch })
+      if (!branch.remote) {
+        add(
+          'checkout',
+          command('lore_branch_switch'),
+          () => void desk.execute('lore_branch_switch', { ...repo, branch: branch.name }),
+          !!conflict || branch.current
+        )
+        add(
+          'merge',
+          command('lore_branch_merge'),
+          () => void desk.execute('lore_branch_merge', { ...repo, branch: branch.name }),
+          !!conflict || branch.current
+        )
+        field('lore_branch_set_protected', { branch: branch.name }, ['branch'])
+        field(
+          'lore_branch_reset',
+          { branch: branch.name, expectedLatest: target },
+          ['branch'],
+          !branch.current || !target || !!conflict
+        )
+        field('lore_branch_archive', { branch: branch.name }, ['branch'], branch.current || !!conflict)
+        add('push', command('lore_push'), () => void desk.execute('lore_push', { ...repo, branch: branch.name }))
+      }
+    }
+  }
+  if (!path && (revision || (branch && !branch.archived)) && target) {
+    field(
+      'lore_branch_create_from',
+      { branch: '', sourceRevision: target, sourceBranch: source },
+      source ? ['sourceRevision', 'sourceBranch'] : ['sourceRevision'],
+      !!conflict || !ws.head
+    )
+  }
+  if (revision && !path) {
+    field(
+      'lore_revision_checkout',
+      { branch: source, revision: target },
+      source ? ['branch', 'revision'] : ['revision'],
+      !!conflict
+    )
+    add(
+      'cherry',
+      command('lore_revision_cherry_pick'),
+      () => void desk.execute('lore_revision_cherry_pick', { ...repo, revision: target }),
+      !!conflict
+    )
+    add(
+      'revert',
+      command('lore_revision_revert'),
+      () => void desk.execute('lore_revision_revert', { ...repo, revision: target }),
+      !!conflict
+    )
+    field('lore_revision_info', { revision: target, includeDelta: true, includeMetadata: true }, ['revision'])
+    field('lore_metadata_list', { scope: 'revision', revision: target }, ['scope', 'revision'])
+    field(
+      'lore_revision_amend',
+      { branch: ws.branch, message: revision.message },
+      ['branch'],
+      target !== ws.head || !!conflict || !ws.branches.some((b) => b.current && b.latest === target)
+    )
+    field('lore_revision_bisect', { start: target, end: ws.head }, [], !!conflict)
+    field('lore_revision_restore', { message: revision.message }, [], !!conflict || target !== ws.head)
+  }
+  if (path) {
+    const base = desk.status()?.head ?? ws.head
+    const configured = desk.options()
+    copy('copy-path', word('copyPath'), selected.join('\n'))
+    // 只定位仍存在于该修订树的路径，不将已删除路径替换成碰巧排在第一位的文件。
+    if (revision && state().prefs.inspector === 'changes') {
+      const available = new Set((state().changes ?? []).filter((f) => f.action !== 'delete').map((f) => f.path))
+      const visible = paths.filter((item) => available.has(item))
+      add(
+        'tree',
+        p.ui.t('showInFileTree'),
+        () => {
+          const primary = visible.includes(path) ? path : visible[0]
+          desk.revisionSelection.set({
+            key: JSON.stringify([ws.root, target, 'files']),
+            paths: visible,
+            primary,
+            anchor: primary
+          })
+          void controller.inspector('files')
+        },
+        !visible.length
+      )
+    }
+    if (file) {
+      add(
+        'stage',
+        command(file.staged ? 'lore_unstage' : 'lore_stage'),
+        () => void desk.stage(files!, file.staged),
+        !!conflict
+      )
+      add(
+        'discard',
+        command('lore_discard_workspace_files'),
+        () => void desk.execute('lore_discard_workspace_files', { ...repo, paths, revision: base ?? '' }),
+        !!conflict || !base
+      )
+      field('lore_ignore_paths', { paths: selected }, ['paths'], !!conflict)
+      field('lore_file_unmergeable_set', { paths: selected, decision: 'auto' }, ['paths'], !!conflict)
+      if (conflict && file.conflict) {
+        field(
+          'lore_write_conflict_resolution',
+          { expectedSession: conflict, path },
+          ['path'],
+          conflict.kind === 'unknown'
+        )
+        if (configured.mergeTool && conflict.incomingRevision)
+          add(
+            'merge-external',
+            command('lore_open_external_merge'),
+            () =>
+              void desk.execute('lore_open_external_merge', {
+                ...repo,
+                path,
+                currentRevision: conflict.currentRevision,
+                incomingRevision: conflict.incomingRevision!,
+                tool: nativeExternalTool('merge', configured.mergeTool, word('external')),
+                labels: { local: word('mine'), remote: word('theirs'), base: word('before'), merged: word('after') }
+              })
+          )
+      }
+    }
+    add('history-file', word('historyForFile'), () => desk.popup.set({ kind: 'log', path }))
+    if (!revision && file?.status !== 'deleted') {
+      add(
+        'open-file',
+        command('lore_open_workspace_file'),
+        () => void desk.execute('lore_open_workspace_file', { ...repo, relativePath: path })
+      )
+      add(
+        'reveal',
+        command('lore_reveal_workspace_file'),
+        () => void desk.execute('lore_reveal_workspace_file', { ...repo, relativePath: path })
+      )
+    }
+    if (revision)
+      add(
+        'file-reset',
+        command('lore_file_reset'),
+        () => void desk.execute('lore_file_reset', { ...repo, paths, revision: target }),
+        !!conflict
+      )
+    for (const op of ['lore_lock_file_status', 'lore_lock_file_acquire', 'lore_lock_file_release'] as const)
+      field(op, { paths: selected, branch: ws.branch }, ['paths', 'branch'])
+    field('lore_file_dependency_list', { paths: selected, revision: revision?.revision ?? '', recursive: true }, [
+      'paths'
+    ])
+    field('lore_file_unmergeable_show', { paths: selected }, ['paths'])
+    if (file || revision) {
+      const change = revision ? state().changes?.find((item) => item.path === path) : undefined
+      if (file || change)
+        add('save-patch', command('lore_write_patch_file'), async () => {
+          try {
+            const patch = file
+              ? (await gateway.patch(ws.root, file))?.patch
+              : state().patch?.path === path && state().revision?.revision === target
+                ? state().patch?.patch
+                : undefined
+            if (!patch) {
+              desk.error.set('reader_missing_object')
+              return
+            }
+            const destinationPath = await FileDialog.saveFile({ title: command('lore_write_patch_file') })
+            if (destinationPath)
+              await desk.execute('lore_write_patch_file', { destinationPath, patch, replaceExisting: true })
+          } catch (e) {
+            desk.error.set(failure(e))
+          }
+        })
+      if (configured.diffTool) {
+        const parent = revision ? revision.parentIds[0] : base
+        add(
+          'external',
+          command('lore_open_external_diff'),
+          () =>
+            void desk.execute('lore_open_external_diff', {
+              ...repo,
+              tool: nativeExternalTool('diff', configured.diffTool, word('external')),
+              before: {
+                kind:
+                  !parent || file?.status === 'added' || (revision && change?.action === 'add') ? 'empty' : 'revision',
+                path: file?.previousPath ?? (revision ? change?.sourcePath : undefined) ?? path,
+                revision: parent ?? undefined,
+                label: word('before')
+              },
+              after: {
+                kind:
+                  file?.status === 'deleted' || (revision && change?.action === 'delete')
+                    ? 'empty'
+                    : revision
+                      ? 'revision'
+                      : 'workspace',
+                path,
+                revision: revision?.revision,
+                label: word('after')
+              }
+            })
+        )
+      }
+    }
+  }
+  const focus = focusGroup(
+    () => rows.length,
+    (index) => !!rows[index].disabled
+  )
+  return (
+    <View
+      class="flex-1"
+      captureKeys={['ArrowUp', 'ArrowDown', 'Home', 'End']}
+      onKeyDown={(e) => {
+        focus.move(e.key)
+      }}
+    >
+      <Scroll style={{ flex: 1 }} contentStyle={{ gap: 5 }}>
+        <Text class="text-foreground text-sm" style={{ userSelect: 'text' }}>
+          {path ?? branch?.name ?? tag?.name ?? target}
+        </Text>
+        <If when={tag}>
+          <Text class="text-muted-foreground text-xs">{tag?.message ?? ''}</Text>
+        </If>
+        <If when={branch?.archived}>
+          <Note text={word('unarchiveUnavailable')} />
+        </If>
+        <Each of={rows} key={(row) => row.id}>
+          {(row, i) => (
+            <Action
+              id={'object-' + row().id}
+              bind={(r) => focus.bind(i(), r)}
+              focus={() => focus.focus(i())}
+              label={row().text}
+              disabled={row().disabled}
+              onPress={row().onPress}
+            />
+          )}
+        </Each>
+      </Scroll>
+    </View>
+  )
+}
+
+export function FileLog(p: { ui: UI; path: string }) {
+  const { desk, gateway, controller, word } = p.ui
+  const log = useRead(
+    () => p.path,
+    async (path) => gateway.history(desk.root(), path)
+  )
+  return (
+    <Scroll style={{ flex: 1 }} contentStyle={{ gap: 7 }}>
+      <Text class="text-foreground text-sm">{p.path}</Text>
+      <If when={log.loading()}>
+        <Note text={word('loading')} />
+      </If>
+      <If when={log.error()}>
+        <Note text={word('unavailable')} />
+      </If>
+      <If when={log.value()?.length === 0}>
+        <Note text={word('noHistory')} />
+      </If>
+      <Each of={log.value() ?? []} key="index">
+        {(row) => (
+          <View class="gap-2 flex-row items-center">
+            <Action
+              id={'log-' + row().revision}
+              label={row().revision.slice(0, 12)}
+              onPress={() => {
+                desk.popup.set(null)
+                desk.activate('history')
+                void controller.browse(row().revision)
+              }}
+            />
+            <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+              {row().path}
+            </Text>
+            <Action
+              id="restore"
+              label={p.ui.command('lore_file_reset')}
+              onPress={() =>
+                void desk.execute('lore_file_reset', {
+                  repositoryPath: desk.root(),
+                  paths: [p.path],
+                  revision: row().revision
+                })
+              }
+            />
+          </View>
+        )}
+      </Each>
+    </Scroll>
+  )
+}

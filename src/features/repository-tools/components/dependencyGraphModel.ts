@@ -10,6 +10,8 @@ export interface DependencyGraphLayoutNode extends LoreDependencyGraphNode {
 export interface DependencyGraphLayoutEdge extends LoreDependencyGraphEdge {
   id: string
   path: string
+  /** 两种渲染宿主使用同一条三次贝塞尔曲线，原生画布直接读取坐标。 */
+  curve: [number, number, number, number, number, number, number, number]
   labelX: number
   labelY: number
 }
@@ -112,6 +114,16 @@ export function layoutDependencyGraph(query: LoreDependencyGraphQuery): Dependen
         ...edge,
         id: `${edge.sourcePath}\u0000${edge.dependencyPath}\u0000${edge.tags.join('\u0000')}\u0000${index}`,
         path: `M ${startX} ${startY} C ${firstControlX} ${startY}, ${secondControlX} ${endY}, ${endX} ${endY}`,
+        curve: [
+          startX,
+          startY,
+          firstControlX,
+          startY,
+          secondControlX,
+          endY,
+          endX,
+          endY
+        ] as DependencyGraphLayoutEdge['curve'],
         labelX: (startX + endX) / 2,
         labelY: (startY + endY) / 2
       }

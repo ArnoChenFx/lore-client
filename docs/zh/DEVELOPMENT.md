@@ -44,7 +44,7 @@ bun run build
 bun tauri build --debug --no-bundle
 ```
 
-### 运行 NSH 只读入口
+### 运行和打包 NSH 原生客户端
 
 Windows 上使用 [Native Shell 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0)，先运行 `nsh --version` 核对版本。沿用上文的 Bun、Rust、MSVC 及 Lore 依赖访问环境。仓库根目录的 `bun run dev:native` 会进入 `nsh/`，构建本地原生模块并启动窗口。首次构建会编译 Lore 与原生运行时，请留出时间和磁盘空间。
 
@@ -53,13 +53,15 @@ bun run dev:native
 bun run check:native
 bun run test:native
 bun run test:native:windows
+bun run build:native
 ```
 
-- 只读调用从 `nsh/App.tsx` 注入 `src/services/lore/nativeReader.ts`。页面使用 `src/types.ts` 的 DTO 和 `src/features/native-reader/model.ts` 的会话控制器。共享纯函数从 `src/shared/portable` 导入，以免把 React 和浏览器差异渲染器打入 QuickJS 包。
-- `nsh/ext/loreclient-native` 依赖禁用默认特性的 `src-tauri` 库，只有 `lore_adapter/reader.rs` 提供的具名读方法和原生偏好接口可达。Tauri 保持默认的 `tauri-host` 特性。新增命令时保留 `cfg_attr` 宿主边界，不把窗口句柄或 IPC Channel 引入共享读取逻辑。
-- 从 `nsh/` 运行 NSH 与原生模块的 Cargo 命令，使 Cargo 读取 `nsh/.cargo/config.toml` 中的 Lore 补丁。NSH 自动生成工作区，不能修改 `.nsh/` 作为修复。Windows 的薄绑定单独关闭调试符号，避免超大 CodeView 类型表使 MSVC 拒绝链接。变更后同时检查 `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --lib` 和默认构建。
-- 两个测试运行器分别管理各自的测试。根目录 `bun test` 不加载 `nsh/test`。原生界面可通过 `nsh test --target windows` 实测输入、键盘、选区和截图。浏览器 CDP 脚本继续覆盖 Tauri 入口。
-- 预览版使用独立配置路径，不改动 Tauri 偏好。使用说明和限制见 [Lore Native 只读预览](native-reader.md)。
+- `nsh/App.tsx` 将本地 Rust 模块注入历史会话和操作服务。`nativeReader.ts` 为历史、文件树、单路径差异和偏好提供具名接口。`nativeGateway.ts` 负责读请求合并、确认策略、操作进度和资产队列。纯函数通过 `src/shared/portable` 复用，避免把 React 和 WebView 依赖引入 QuickJS。
+- `nsh/ext/loreclient-native` 依赖关闭默认特性的 `src-tauri` 库。默认构建仍使用 `tauri-host`。新增操作时同步更新 Rust 的 `lore_adapter/native_calls.rs`、TypeScript 的 `nativeCalls.ts`、`nativeFields.ts`、双语资源和对应行为测试。`src/services/nativeGateway.test.ts` 比对宿主命令和确认策略，不能代替真实仓库测试。
+- 写入经 `lore_adapter/native.rs` 校验结构化参数，并按规范仓库路径串行执行。破坏性操作必须得到确认。冲突、路径、版本和权限仍由适配器核验。不要记录令牌、文件内容或完整参数。预览只能使用通过共享路径与大小校验的内存数据。
+- 请从 `nsh/` 运行原生扩展的 Cargo 命令，确保加载 `.cargo/config.toml` 中的 Lore 协议补丁。生成的 `.nsh/` 工作区可能被重建。Windows 调试构建对绑定和适配器限制调试符号，以免超过 MSVC 的归档上限。在根目录检查默认 Cargo 构建和 `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --lib`，再从 `nsh/` 运行 `cargo test --locked --manifest-path ext/loreclient-native/Cargo.toml --lib`。
+- `bun test` 覆盖跨宿主逻辑，`bun run test:native:windows` 测试原生窗口，`bun run test:ui` 和 `bun run test:visual` 检查现有浏览器界面。原生应用测试用例隔离偏好，不自动恢复用户的上次会话。真实写入验收要使用临时仓库和隔离的 `LORE_GLOBAL_PATH`。
+- Windows 打包输出位于 `artifacts/native-windows/`，包含独立目录、ZIP 和安装程序。构建命令不发布文件或配置更新源。用户操作与当前限制见 [Lore Native](native-reader.md)。
 
 ## 找到正确的修改位置
 

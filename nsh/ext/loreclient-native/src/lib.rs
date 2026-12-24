@@ -1,5 +1,6 @@
-//! NSH 只导出仓库读操作和独立的本地偏好。拒绝通用 invoke 或命令字符串，防止原生界面
-//! 在尚未具备完整的写入队列和冲突确认时绕过 Tauri 的写操作门禁。
+//! 两端共用 Rust 适配器。命令在原生层按类型校验，不能向宿主注入任意命令或 SQL。
+mod assets;
+mod renderer;
 use lore_client_lib::reader;
 use nsh_core::prelude::*;
 
@@ -8,7 +9,7 @@ fn register(registry: &mut Registry) {
     registry.module::<LoreReader>();
 }
 
-/// 本地仓库只读浏览器和原生窗口的非敏感偏好。
+/// 原生仓库服务与客户端配置。写操作经过 Rust 白名单、参数和确认检查。
 #[module]
 pub struct LoreReader;
 
@@ -25,6 +26,58 @@ async fn encode<T: serde::Serialize + Send + 'static>(
 
 #[module]
 impl LoreReader {
+    /// 设备级缓存、日志目录和固定项目链接。所有文件 I/O 均在阻塞池完成。
+    pub async fn device(command: String, json: String) -> Result<String, String> {
+        blocking(move || {
+            lore_client_lib::native::device(&command, &json).unwrap_or_else(|e| {
+                serde_json::to_string(&Result::<(), _>::Err(e))
+                    .expect("command error serialization")
+            })
+        })
+        .await
+        .map_err(|_| "native_device_failed".to_owned())
+    }
+
+    /// 按单一主要路径读取预览。页码以零开始，关闭正文时只查询元数据。
+    pub async fn preview(
+        root: String,
+        path: String,
+        metadata_only: bool,
+        limit: f64,
+        page: u32,
+        revision: Option<String>,
+    ) -> Result<String, String> {
+        assets::preview(root, path, revision, metadata_only, limit, page).await
+    }
+    /// 模型只在初次选择时解码。相机变化只使用缓存的三角形，由阻塞线程按帧生成透明 PNG。
+    pub async fn model_frame(
+        id: String,
+        yaw: f64,
+        pitch: f64,
+        zoom: f64,
+        side: u32,
+        wire: bool,
+    ) -> Result<String, String> {
+        blocking(move || renderer::frame(&id, yaw, pitch, zoom, side, wire))
+            .await
+            .map_err(|_| "native_asset_invalid".to_owned())?
+    }
+
+    /// 视图卸载即回收缓存。已经开始的帧持有自己的只读引用，不会在绘制中失效。
+    pub fn release_model(id: String) {
+        renderer::release(&id)
+    }
+
+    /// 由 Rust 命令白名单完成反序列化、确认校验与同仓库排队。
+    pub async fn execute(request: String) -> String {
+        lore_client_lib::native::execute_json(request).await
+    }
+
+    /// 只从宿主线程取走进度摘要，不传递登录令牌或文件原文。
+    pub fn events() -> String {
+        lore_client_lib::native::drain_events()
+    }
+
     /// 只探测已有仓库，不能创建、同步或检出。
     pub async fn open(directory: String, limit: u32) -> Result<String, String> {
         encode(reader::open(directory, limit).await).await

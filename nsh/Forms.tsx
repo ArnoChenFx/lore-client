@@ -1,0 +1,477 @@
+import { Text, View, Scroll, signal, computed, token } from 'nsh'
+import { FileDialog } from 'nsh/desktop'
+
+import { fieldsFor, formAction, publicFields } from '../src/features/native-reader/forms'
+import { nativePolicy } from '../src/services/lore/nativeCalls'
+import {
+  requiresConfirmation,
+  type ActionSpec,
+  type Command,
+  type NativeResult
+} from '../src/services/lore/nativeGateway'
+import { readString, isRecord } from '../src/services/lore/utils'
+import { FieldInput, Check } from './controls'
+import { type Form, type Field, type Values, type Word, failure } from './desk'
+import { useRead } from './Preview'
+import { Action, Note, type UI } from './ui'
+
+function describeValue(value: unknown): string {
+  if (value == null) return '—'
+  if (typeof value === 'string') return value
+  if (typeof value === 'object')
+    return JSON.stringify(
+      value,
+      (key, v) => (/token|authorization|password|secret|cookie/i.test(key) ? undefined : v),
+      2
+    ).slice(0, 12000)
+  return typeof value === 'number' || typeof value === 'boolean' ? String(value) : '—'
+}
+
+export function Details(p: { ui: UI; values: Values }) {
+  return (
+    <View class="gap-2">
+      <Each of={publicFields(p.values)} key="index">
+        {(pair) => (
+          <View class="gap-2 flex-row">
+            <Text style={{ width: 146, color: token('muted-foreground'), fontSize: 12 }}>
+              {p.ui.field(pair()[0] as Field)}
+            </Text>
+            <Text style={{ flex: 1, userSelect: 'text', fontSize: 13, color: token('foreground') }}>
+              {describeValue(pair()[1])}
+            </Text>
+          </View>
+        )}
+      </Each>
+    </View>
+  )
+}
+
+export function ResultRows(p: { ui: UI; command: Command; result: NativeResult; server?: string }) {
+  const { desk, word, command } = p.ui
+  const entries = computed(() => {
+    if (p.command === 'lore_repository_list')
+      return p.result.events
+        .filter((event) => event.tagName === 'repositoryListEntry' && readString(event.data.name))
+        .map((event) => event.data)
+        .sort((a, b) => readString(a.name).localeCompare(readString(b.name)))
+    const rows = p.result.events.filter(
+      (e) =>
+        !['begin', 'end', 'complete', 'authUrl', 'authPending'].includes(e.tagName) &&
+        !e.tagName.toLowerCase().endsWith('begin') &&
+        !e.tagName.toLowerCase().endsWith('end')
+    )
+    if (rows.length) return rows.map((e) => e.data)
+    if (p.result.events.length) return []
+    const value = p.result.value
+    const values = Array.isArray(value) ? value : value == null ? [] : [value]
+    return values.map((item): Values => (isRecord(item) ? item : { value: item }))
+  })
+  return (
+    <View class="gap-2">
+      <If when={!entries().length}>
+        <Note text={word('empty')} />
+      </If>
+      <Each of={entries().slice(0, 200)} key="index">
+        {(row) => (
+          <View class="border-border py-2 gap-2 border-b">
+            <If when={p.command === 'lore_repository_list'} else={<ResultCard ui={p.ui} record={row()} />}>
+              <View class="gap-2 flex-row items-center">
+                <Text class="text-foreground text-sm flex-1">{readString(row().name)}</Text>
+                <Action
+                  id={'remote-' + readString(row().name)}
+                  label={word('clone')}
+                  onPress={() =>
+                    desk.form('lore_repository_clone', {
+                      repositoryName: row().name,
+                      serverUrl: p.server ?? desk.options().server,
+                      directoryName: row().name
+                    })
+                  }
+                />
+                <Action
+                  id="remote-info"
+                  label={command('lore_repository_info_remote')}
+                  onPress={() =>
+                    desk.form('lore_repository_info_remote', {
+                      repositoryName: row().name,
+                      serverUrl: p.server ?? desk.options().server
+                    })
+                  }
+                />
+              </View>
+            </If>
+            <If when={typeof row().revision === 'string' && !!row().revision}>
+              <View class="flex-row">
+                <Action
+                  id={'locate-' + readString(row().revision)}
+                  label={word('history')}
+                  onPress={() => {
+                    desk.popup.set(null)
+                    desk.activate('history')
+                    void p.ui.controller.browse(readString(row().revision))
+                  }}
+                />
+              </View>
+            </If>
+          </View>
+        )}
+      </Each>
+    </View>
+  )
+}
+
+export function FormPanel(p: { ui: UI; form: Form }) {
+  const ui = p.ui
+  const { desk, word, field, gateway } = ui
+  const spec = p.form
+  const op = spec.command
+  const values = signal<Values>({ ...spec.values })
+  const preview = signal<NativeResult | null>(null)
+  // View 的语法诊断不是 IPC 失败。无效预览必须可见，不能继续进入覆盖确认。
+  const invalidPreview = computed(
+    () =>
+      op === 'lore_repository_view_apply' &&
+      !!preview() &&
+      (preview()?.value as { valid?: boolean } | null)?.valid !== true
+  )
+  const validation = signal('')
+  const reviewing = signal(false)
+  const editingView = op === 'lore_repository_view_apply' || op === 'lore_repository_view_preview'
+  const resetting = op === 'lore_branch_reset'
+  const preflight = useRead(
+    () =>
+      editingView || resetting || op === 'lore_repository_config_update' || op === 'lore_write_conflict_resolution'
+        ? op
+        : null,
+    async () => {
+      const repositoryPath = spec.root
+      if (resetting) {
+        const result = await gateway.call('lore_branch_latest_list', {
+          repositoryPath,
+          branch: String(spec.values.branch),
+          limit: 1000
+        })
+        return result.events
+          .filter((e) => e.tagName === 'branchLatestListEntry')
+          .map((e) => readString(e.data.revision))
+          .filter(Boolean)
+      }
+      let initial: Values = {}
+      if (editingView) {
+        const view = (await gateway.call('lore_repository_view_get', { repositoryPath })).value as { content: string }
+        initial = { content: view.content, revision: ui.state().workspace?.head }
+      } else if (op === 'lore_write_conflict_resolution') {
+        const text = await gateway.content(repositoryPath, String(spec.values.path))
+        initial = { expectedContent: text, content: text }
+      } else {
+        const read = async (key: string) => {
+          const result = await gateway.call('lore_repository_config_get', { repositoryPath, key })
+          return readString(
+            result.events.find((e) => e.tagName === 'repositoryConfigGet' && e.data.key === key)?.data.value
+          )
+        }
+        initial = { identity: await read('identity'), remoteUrl: await read('remote_url') }
+      }
+      values.set({ ...spec.values, ...initial })
+      return []
+    }
+  )
+  const fields = fieldsFor(op)
+  const fixed = (name: string) =>
+    spec.fixed.includes(name) || (editingView && name === 'revision') || (resetting && name === 'branch')
+  function update(name: string, value: unknown) {
+    values.set({ ...values(), [name]: value })
+    preview.set(null)
+    validation.set('')
+  }
+  function choice(name: string, items: string[]) {
+    return (
+      <View class="gap-1 flex-row" style={{ flexWrap: 'wrap' }}>
+        <Each of={items}>
+          {(item) => (
+            <Action
+              id={'option-' + item()}
+              label={
+                name === 'decision'
+                  ? word(item() === 'auto' ? 'inherit' : (item() as Word))
+                  : name === 'mode'
+                    ? word(
+                        (
+                          {
+                            info: 'scopeInfo',
+                            create: 'scopeCreate',
+                            rename: 'scopeRename',
+                            archive: 'scopeArchive'
+                          } as const
+                        )[item() as 'info']
+                      )
+                    : item()
+              }
+              active={values()[name] === item()}
+              onPress={() => update(name, item())}
+            />
+          )}
+        </Each>
+      </View>
+    )
+  }
+  const targetRequired = op === 'lore_repository_clone' || op === 'lore_repository_instance_clone'
+  const needsReview =
+    (editingView && op === 'lore_repository_view_apply') ||
+    (op === 'lore_repository_instance_clone' && !values().dryRun)
+  async function choose(name: string, folder: boolean) {
+    try {
+      const selected = folder ? await FileDialog.openFolder() : await FileDialog.openFile()
+      if (selected) update(name, selected)
+    } catch {
+      validation.set('native_choose_failed')
+    }
+  }
+  async function submit() {
+    if (
+      desk.busy() ||
+      reviewing() ||
+      invalidPreview() ||
+      preflight.loading() ||
+      preflight.error() ||
+      desk.root() !== spec.root
+    )
+      return
+    let action: ActionSpec
+    try {
+      action = formAction(op, values(), ui.state().workspace)
+      if (resetting && !preflight.value()?.includes(String(values().revision))) throw new Error()
+    } catch {
+      validation.set('native_invalid_request')
+      return
+    }
+    if (op === 'lore_file_dependency_list') {
+      desk.popup.set({
+        kind: 'graph',
+        args: action.args as import('../src/services/lore/nativeCalls').NativeCalls['lore_file_dependency_list']
+      })
+      return
+    }
+    if (needsReview && !preview()) {
+      reviewing.set(true)
+      try {
+        const before = values()
+        const result = editingView
+          ? await gateway.call('lore_repository_view_preview', {
+              repositoryPath: spec.root,
+              revision: String(before.revision),
+              content: readString(before.content)
+            })
+          : await gateway.call('lore_repository_instance_clone', {
+              ...(action.args as import('../src/services/lore/nativeCalls').NativeCalls['lore_repository_instance_clone']),
+              dryRun: true
+            })
+        if (values() === before) preview.set(result)
+      } catch (e) {
+        validation.set(failure(e))
+      } finally {
+        reviewing.set(false)
+      }
+      return
+    }
+    // 授权值只在当前输入组件中短暂持有，发起原生调用后立即清空。不得写入弹层历史。
+    if (op === 'lore_auth_login_with_token') values.set({ ...values(), token: '' })
+    desk.popup.set(null)
+    if (requiresConfirmation(action)) {
+      await desk.execute(action.command, action.args, spec.impact)
+      return
+    }
+    const result = await desk.run(action)
+    if (result && op === 'lore_revision_history' && Array.isArray((result.value as { entries?: unknown[] })?.entries)) {
+      if (!(result.value as { entries: unknown[] }).entries.length) desk.notify('noResults')
+      return
+    }
+    if (
+      result &&
+      (nativePolicy[op] === 'read' ||
+        op === 'lore_scope' ||
+        op === 'lore_repository_instance_clone' ||
+        op === 'lore_repository_verify' ||
+        op === 'lore_repository_verify_fragment')
+    ) {
+      desk.popup.set({ kind: 'result', command: op, result, server: readString(values().serverUrl) })
+    }
+  }
+  return (
+    <View class="gap-2 flex-1">
+      <If when={!!spec.root}>
+        <Text class="text-muted-foreground text-xs">{spec.root}</Text>
+      </If>
+      <If when={targetRequired}>
+        <Note text={word('folderChoice')} />
+      </If>
+      <If when={preflight.loading()}>
+        <Note text={word('loading')} />
+      </If>
+      <If when={preflight.error()}>
+        <Note text={word('unavailable')} />
+      </If>
+      <Scroll style={{ flex: 1 }} contentStyle={{ gap: 11, paddingBottom: 12 }}>
+        <Each of={fields}>
+          {(item) => (
+            <View class="gap-1">
+              <If
+                when={item().kind === 'flag'}
+                else={
+                  <View class="gap-1">
+                    <Text class="text-foreground text-xs">
+                      {field(item().name as Field) + (item().optional ? ' · ' + word('optional') : '')}
+                    </Text>
+                    <If
+                      when={fixed(item().name)}
+                      else={
+                        <If
+                          when={resetting && item().name === 'revision'}
+                          else={
+                            <If
+                              when={
+                                item().name === 'mode' ||
+                                item().name === 'decision' ||
+                                (item().name === 'scope' && op === 'lore_metadata_list')
+                              }
+                              else={
+                                <View class="gap-2 flex-row items-center">
+                                  <View class="flex-1">
+                                    <FieldInput
+                                      id={'field-' + item().name}
+                                      label={field(item().name as Field)}
+                                      placeholder={
+                                        item().kind === 'array' ? word('splitHint') : field(item().name as Field)
+                                      }
+                                      value={
+                                        Array.isArray(values()[item().name])
+                                          ? (values()[item().name] as string[]).join('\n')
+                                          : readString(values()[item().name])
+                                      }
+                                      set={(v) => update(item().name, v)}
+                                      secure={item().kind === 'password'}
+                                      multi={item().kind === 'multiline' || item().kind === 'array'}
+                                      height={item().name === 'content' ? 230 : undefined}
+                                      readOnly={targetRequired && item().name === 'destinationParent'}
+                                    />
+                                  </View>
+                                  <If when={item().kind === 'directory' || item().kind === 'file'}>
+                                    <Action
+                                      id={'choose-' + item().name}
+                                      label={word('select')}
+                                      onPress={() => void choose(item().name, item().kind === 'directory')}
+                                    />
+                                  </If>
+                                </View>
+                              }
+                            >
+                              {() =>
+                                choice(
+                                  item().name,
+                                  item().name === 'mode'
+                                    ? ['info', 'create', 'rename', 'archive']
+                                    : item().name === 'decision'
+                                      ? ['mergeable', 'unmergeable', 'auto']
+                                      : ['repository', 'branch', 'revision', 'file']
+                                )
+                              }
+                            </If>
+                          }
+                        >
+                          <Text class="text-muted-foreground text-xs">{word('chooseTarget')}</Text>
+                          <Each of={preflight.value() ?? []}>
+                            {(revision) => (
+                              <Action
+                                id={'reset-' + revision()}
+                                label={revision()}
+                                active={values().revision === revision()}
+                                onPress={() => update('revision', revision())}
+                              />
+                            )}
+                          </Each>
+                        </If>
+                      }
+                    >
+                      <Text style={{ fontSize: 13, color: token('foreground'), userSelect: 'text' }}>
+                        {describeValue(values()[item().name])}
+                      </Text>
+                    </If>
+                  </View>
+                }
+              >
+                <Check
+                  id={'field-' + item().name}
+                  label={field(item().name as Field)}
+                  active={values()[item().name] === true}
+                  disabled={fixed(item().name)}
+                  set={(flag) => update(item().name, flag)}
+                />
+              </If>
+            </View>
+          )}
+        </Each>
+        <If when={preview()}>{(result) => <ResultRows ui={ui} result={result()} command={op} />}</If>
+      </Scroll>
+      <If when={validation()}>
+        <Text style={{ fontSize: 13, color: token('destructive') }}>
+          {(validation() === 'native_invalid_request' ? word('required') : word('unavailable')) + ' · ' + validation()}
+        </Text>
+      </If>
+      <View class="gap-2 flex-row items-center">
+        <View class="flex-1" />
+        <Action id="cancel-form" label={word('cancel')} onPress={() => desk.popup.set(null)} />
+        <Action
+          id="submit-form"
+          primary
+          label={needsReview && !preview() ? word('previewFirst') : ui.command(op)}
+          disabled={!!desk.busy() || reviewing() || invalidPreview() || preflight.loading() || !!preflight.error()}
+          onPress={() => void submit()}
+        />
+      </View>
+    </View>
+  )
+}
+
+/** 设备、锁、历史、诊断和配置都保留后端真实字段。嵌套集合分组显示，敏感数据从树上排除。 */
+function ResultCard(p: { ui: UI; record: unknown }) {
+  const entries = computed(() => {
+    const rows: { key: string; text: string; level: number }[] = []
+    function walk(key: string, value: unknown, level: number) {
+      if (rows.length > 350 || /token|secret|cookie|password|credential/i.test(key)) return
+      if (value !== null && typeof value === 'object' && level < 4) {
+        if (level > 0) rows.push({ key, text: '', level })
+        for (const [child, item] of Object.entries(value)) walk(child, item, level + 1)
+        return
+      }
+      rows.push({
+        key,
+        text: typeof value === 'boolean' ? p.ui.word(value ? 'yes' : 'no') : describeValue(value),
+        level
+      })
+    }
+    walk('', p.record, 0)
+    return rows
+  })
+  function name(key: string) {
+    const result = p.ui.field(key as Field)
+    return result.startsWith('nativeFields.') ? key : result
+  }
+  return (
+    <View class="gap-1">
+      <Each of={entries()} key="index">
+        {(row) => (
+          <View class="gap-2 flex-row items-start" style={{ paddingLeft: Math.max(0, row().level - 1) * 10 }}>
+            <If when={row().key}>
+              <Text class="text-muted-foreground text-xs" style={{ width: 145 }}>
+                {name(row().key)}
+              </Text>
+            </If>
+            <Text class="text-foreground text-xs" style={{ flex: 1, userSelect: 'text' }}>
+              {row().text}
+            </Text>
+          </View>
+        )}
+      </Each>
+    </View>
+  )
+}

@@ -4,10 +4,10 @@ import type { RevisionGraphRowLayout } from '../src/shared/portable'
 
 const lanes = ['lane-0', 'lane-1', 'lane-2', 'lane-3', 'lane-4', 'lane-5', 'lane-6', 'lane-7'] as const
 // 直接消费原有 lane 的三个端点。行内交叉线由 Canvas 绘制，只有原来的 SVG 视图被替换。
-export function Graph(props: { row: RevisionGraphRowLayout; lanes: number }) {
+export function Graph(props: { row: RevisionGraphRowLayout; lanes: number; height: number }) {
   return (
     <Canvas
-      style={{ width: 62, height: 52 }}
+      style={{ width: 62, height: props.height }}
       draw={(cx) => {
         const row = props.row
         const color = (n: number) => token(lanes[n % lanes.length])
@@ -15,8 +15,8 @@ export function Graph(props: { row: RevisionGraphRowLayout; lanes: number }) {
         for (const line of row.lines) {
           const points: [number, number][] = []
           if (line.topLane !== undefined) points.push([x(line.topLane), 0])
-          if (line.nodeLane !== undefined) points.push([x(line.nodeLane), 26])
-          if (line.bottomLane !== undefined) points.push([x(line.bottomLane), 52])
+          if (line.nodeLane !== undefined) points.push([x(line.nodeLane), props.height / 2])
+          if (line.bottomLane !== undefined) points.push([x(line.bottomLane), props.height])
           if (points.length < 2) continue
           cx.beginPath()
           cx.moveTo(points[0][0], points[0][1])
@@ -30,12 +30,12 @@ export function Graph(props: { row: RevisionGraphRowLayout; lanes: number }) {
           cx.stroke()
         }
         cx.beginPath()
-        cx.arc(x(row.nodeLane), 26, row.isMerge ? 6 : 4, 0, Math.PI * 2)
+        cx.arc(x(row.nodeLane), props.height / 2, row.isMerge ? 6 : 4, 0, Math.PI * 2)
         cx.fillStyle = color(row.nodeColorIndex)
         cx.fill()
         if (row.isMerge) {
           cx.beginPath()
-          cx.arc(x(row.nodeLane), 26, 3, 0, Math.PI * 2)
+          cx.arc(x(row.nodeLane), props.height / 2, 3, 0, Math.PI * 2)
           cx.fillStyle = token('background')
           cx.fill()
         }

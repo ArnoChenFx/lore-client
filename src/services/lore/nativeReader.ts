@@ -26,7 +26,7 @@ export class ReaderError extends Error {
 }
 
 /** JSON 只用于原生模块的传输边界。错误状态始终存 code，切换语言时再选择翻译。 */
-async function receive<T>(pending: Promise<string>): Promise<T> {
+export async function receive<T>(pending: Promise<string>): Promise<T> {
   try {
     const value: unknown = JSON.parse(await pending)
     if (!value || typeof value !== 'object') throw new ReaderError('reader_incompatible')

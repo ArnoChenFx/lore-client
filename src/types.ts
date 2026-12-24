@@ -1322,8 +1322,10 @@ export interface ClientPreferences {
   activeRepositoryPath: string | null
 }
 
-/** 原生只读入口保留修订和标签的现有 DTO，不向视图暴露 Lore 事件或句柄。 */
+/** 原生工作区保留修订和标签的现有 DTO，不向视图暴露 Lore 事件或句柄。 */
 export interface NativeReaderBranch {
+  /** 首个真实分支点本身可以作为来源，不得继续使用它更早的父修订。 */
+  branchPoint?: string | null
   id: string
   name: string
   latest: string | null
@@ -1332,6 +1334,9 @@ export interface NativeReaderBranch {
   archived: boolean
 }
 export interface NativeReaderWorkspace {
+  ahead?: number
+  behind?: number
+  id?: string
   root: string
   branch: string
   head: string | null
@@ -1355,7 +1360,27 @@ export interface NativeReaderPatch {
   patch: string
   binary: boolean
 }
+export interface NativeDesktopOptions {
+  bindings: { repositoryPath: string; authUrl: string; userId: string }[]
+  openRoots: string[]
+  recentRoots: string[]
+  view: 'history' | 'browse' | 'changes' | 'tools'
+  identity: string
+  server: string
+  stageSplit: number
+  changesWidth: number
+  browserWidth: number
+  contextLines: number
+  ignoreWhitespace: boolean
+  binaryDiff: boolean
+  binaryLimit: number
+  watch: boolean
+  diffTool: string
+  mergeTool: string
+  flatHistory: boolean
+}
 export interface NativeReaderPreferences {
+  desktop?: NativeDesktopOptions | null
   language: 'zh-CN' | 'en-US' | null
   theme: 'light' | 'dark' | 'system'
   sidebar: boolean

@@ -49,11 +49,11 @@ function errorCode(error: unknown) {
   return error instanceof ReaderError ? error.code : 'reader_unavailable'
 }
 
-export function canReadPatch(change: NativeReaderChange) {
+export function canReadPatch(change: NativeReaderChange, binaryDiff = false) {
   const file = { id: change.path, path: '.', name: change.path, contentClassification: change.contentClassification }
   return (
-    shouldLoadRepositoryTextDiff(file, change.path, false) &&
-    (!change.sourcePath || shouldLoadRepositoryTextDiff(file, change.sourcePath, false))
+    shouldLoadRepositoryTextDiff(file, change.path, binaryDiff) &&
+    (!change.sourcePath || shouldLoadRepositoryTextDiff(file, change.sourcePath, binaryDiff))
   )
 }
 
@@ -138,6 +138,14 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     }
   }
 
+  /** 查询结果已经通过 Rust 历史条目校验，替换当前窗口后仍按第一父节点加载详情。 */
+  function replaceHistory(entries: LoreRevisionHistoryEntry[]) {
+    if (!state.workspace || !entries.length) return
+    ++version
+    update({ ...cleared, workspace: { ...state.workspace, entries, anchor: entries[0].revision } })
+    void selectRevision(entries[0])
+  }
+
   async function browse(anchor: string, limit = 100, force = false) {
     const workspace = state.workspace
     if (!workspace || !anchor || state.busy === 'opening') return
@@ -209,8 +217,8 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     if (state.selection === selection && (state.patch || state.busy === 'diff')) return
     const id = ++version
     update({ selection, patch: null, busy: null, error: null })
-    // 二进制或专用资产只展示真实清单元数据，不把字节交给文本差异控件。
-    if (!canReadPatch(selection)) return
+    // 二进制或专用资产由原生预览按路径读取，不把字节交给文本差异控件。
+    if (!canReadPatch(selection, state.prefs.desktop?.binaryDiff ?? true)) return
     if (selection.size > 2 * 1024 * 1024) {
       update({ error: 'reader_too_large' })
       return
@@ -226,6 +234,13 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     }
   }
 
+  /** 取消最后一项时同时让在途补丁过期，不能在空选区显示刚取消的正文。 */
+  function clearFile() {
+    if (state.busy && state.busy !== 'diff') return
+    ++version
+    update({ selection: null, patch: null, busy: null, error: null })
+  }
+
   function close() {
     ++version
     update({ ...cleared, workspace: null })
@@ -236,9 +251,11 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     open,
     close,
     browse,
+    replaceHistory,
     selectRevision,
     inspector,
     selectFile,
+    clearFile,
     configure,
     resize,
     dismiss: () => update({ error: null, prefsError: null }),

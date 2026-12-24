@@ -8,14 +8,14 @@ const PROJECT_REPOSITORY_URL: &str = "https://github.com/ArnoChenFx/lore-client"
 const PROJECT_RELEASES_URL: &str = "https://github.com/ArnoChenFx/lore-client/releases";
 
 /// 使用操作系统默认浏览器打开 Lore Client 的公开项目仓库。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn application_open_project_repository() -> Result<(), String> {
     open::that(PROJECT_REPOSITORY_URL)
         .map_err(|error| format!("Unable to open the project repository: {error}"))
 }
 
 /// 使用操作系统默认浏览器打开 Lore Client 的公开发布页。
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn application_open_project_releases() -> Result<(), String> {
     open::that(PROJECT_RELEASES_URL)
         .map_err(|error| format!("Unable to open the project releases: {error}"))

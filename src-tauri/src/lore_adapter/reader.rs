@@ -8,11 +8,8 @@ pub use super::{
 
 /// 只在第一次实际读取前配置全局并发，NSH 枚举模块、生成类型时不启动 Lore。
 fn context(root: Option<&str>) -> OperationContext {
-    static START: std::sync::Once = std::sync::Once::new();
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    START.call_once(|| {
-        let _ = lore::set_thread_limit(8);
-    });
+    crate::initialize_lore();
     OperationContext {
         request_id: format!("reader-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
         workspace_key: root.map(str::to_owned),
@@ -28,6 +25,8 @@ pub struct ReaderBranch {
     pub current: bool,
     pub remote: bool,
     pub archived: bool,
+    /// 只需要最近的分支点作为第一父链边界，避免为每个分支传输完整祖先栈。
+    pub branch_point: Option<String>,
 }
 
 /// HEAD、当前分支和历史查询的起点可以是三个不同的值。切换历史起点不检出工作区。
@@ -35,6 +34,7 @@ pub struct ReaderBranch {
 #[serde(rename_all = "camelCase")]
 pub struct ReaderWorkspace {
     pub root: String,
+    pub id: String,
     pub branch: String,
     pub head: Option<String>,
     pub anchor: Option<String>,
@@ -42,6 +42,14 @@ pub struct ReaderWorkspace {
     pub tags: Vec<LoreTag>,
     pub entries: Vec<LoreRevisionHistoryEntry>,
     pub remote_state: &'static str,
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+/// 固定版本的状态事件使用 u8，部分分支事件则是 bool。只把明确的真值视为成立，
+/// 不允许仅凭有非空字段推断已连接、已获授权或分支归属。
+fn flag(value: &Value) -> bool {
+    value.as_bool() == Some(true) || value.as_u64() == Some(1) || value.as_str() == Some("true")
 }
 
 fn revision_id(value: &Value) -> Option<String> {
@@ -98,9 +106,14 @@ fn parse_branches(events: &[Value]) -> Result<Vec<ReaderBranch>, LoreCommandErro
                 id: format!("{}:{id}", if remote { "remote" } else { "local" }),
                 name: name.to_owned(),
                 latest: revision_id(&item["latest"]),
-                current: !remote && item["isCurrent"].as_bool() == Some(true),
+                current: !remote && flag(&item["isCurrent"]),
                 remote,
-                archived: item["archived"].as_bool() == Some(true),
+                archived: flag(&item["archived"]),
+                branch_point: item["stack"].as_array().and_then(|stack| {
+                    stack
+                        .iter()
+                        .find_map(|point| revision_id(&point["revision"]))
+                }),
             })
         })
         .collect()
@@ -117,35 +130,56 @@ pub async fn open(directory: String, limit: u32) -> Result<ReaderWorkspace, Lore
     })?;
     let ctx = context(Some(&root));
     let path = root.clone();
-    let (branch, head, online, remote_state) = run_lore_task(ctx.clone(), move || {
-        let status = read_revision_status(&path)?;
-        check_status(status.status, &status.events)?;
-        let item = status
-            .events
-            .iter()
-            .find(|item| item["tagName"] == "repositoryStatusRevision")
-            .map(|event| &event["data"])
-            .ok_or_else(|| {
-                LoreCommandError::new("reader_invalid_repository", "Missing status revision")
-            })?;
-        let branch = item["branchName"].as_str().unwrap_or_default().to_owned();
-        let available = item["remoteAvailable"].as_bool() == Some(true);
-        let online = available && item["remoteAuthorized"].as_bool() == Some(true);
-        let configured = read_repository_configuration(Path::new(&path))?
-            .remote_url
-            .is_some();
-        let remote_state = if online {
-            "online"
-        } else if !configured {
-            "local"
-        } else if available || item["remoteUnauthenticated"].as_bool() == Some(true) {
-            "unauthorized"
-        } else {
-            "offline"
-        };
-        Ok((branch, revision_id(&item["revision"]), online, remote_state))
-    })
-    .await?;
+    let (repository_id, branch, head, online, remote_state, ahead, behind) =
+        run_lore_task(ctx.clone(), move || {
+            let status = read_revision_status(&path)?;
+            check_status(status.status, &status.events)?;
+            let item = status
+                .events
+                .iter()
+                .find(|item| item["tagName"] == "repositoryStatusRevision")
+                .map(|event| &event["data"])
+                .ok_or_else(|| {
+                    LoreCommandError::new("reader_invalid_repository", "Missing status revision")
+                })?;
+            let branch = item["branchName"].as_str().unwrap_or_default().to_owned();
+            let available = flag(&item["remoteAvailable"]);
+            let online = available && flag(&item["remoteAuthorized"]);
+            let configured = read_repository_configuration(Path::new(&path))?
+                .remote_url
+                .is_some();
+            let remote_state = if online {
+                "online"
+            } else if !configured {
+                "local"
+            } else if available || flag(&item["remoteUnauthenticated"]) {
+                "unauthorized"
+            } else {
+                "offline"
+            };
+            let local = item["revisionLocalNumber"].as_u64().unwrap_or_default();
+            let remote = item["revisionRemoteNumber"].as_u64().unwrap_or_default();
+            let ahead = if online && flag(&item["isLocalAhead"]) {
+                local.saturating_sub(remote).max(1)
+            } else {
+                0
+            };
+            let behind = if online && flag(&item["isRemoteAhead"]) {
+                remote.saturating_sub(local).max(1)
+            } else {
+                0
+            };
+            Ok((
+                item["repository"].as_str().unwrap_or_default().to_owned(),
+                branch,
+                revision_id(&item["revision"]),
+                online,
+                remote_state,
+                ahead,
+                behind,
+            ))
+        })
+        .await?;
     let list = branch::lore_branch_list(ctx.clone(), root.clone(), true, online).await?;
     check_status(list.status, &list.events)?;
     let branches = parse_branches(&list.events)?;
@@ -161,6 +195,7 @@ pub async fn open(directory: String, limit: u32) -> Result<ReaderWorkspace, Lore
     };
     let tags = composition::lore_tag_list(ctx, root.clone()).await?;
     Ok(ReaderWorkspace {
+        id: repository_id,
         root,
         branch,
         head,
@@ -169,6 +204,8 @@ pub async fn open(directory: String, limit: u32) -> Result<ReaderWorkspace, Lore
         tags,
         entries,
         remote_state,
+        ahead,
+        behind,
     })
 }
 
@@ -322,18 +359,44 @@ pub struct Preferences {
     pub inspector: String,
     pub tree: bool,
     pub last_root: Option<String>,
+    #[serde(default)]
+    pub desktop: Option<DesktopOptions>,
     pub sidebar_width: f64,
     pub inspector_width: f64,
     pub files_width: f64,
 }
 
+/// 宿主偏好只接受列举的非敏感字段。不要把表单、会话日志或一次性身份凭据整体序列化。
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DesktopOptions {
+    #[serde(default)]
+    pub bindings: Vec<RepositoryAuthAccountBinding>,
+    pub open_roots: Vec<String>,
+    pub recent_roots: Vec<String>,
+    pub view: String,
+    pub identity: String,
+    pub server: String,
+    pub stage_split: f64,
+    pub changes_width: f64,
+    pub browser_width: f64,
+    pub context_lines: u32,
+    pub ignore_whitespace: bool,
+    pub binary_diff: bool,
+    pub binary_limit: f64,
+    pub watch: bool,
+    pub diff_tool: String,
+    pub merge_tool: String,
+    pub flat_history: bool,
+}
+
 fn preferences_path() -> Result<PathBuf, LoreCommandError> {
+    Ok(config_directory()?.join("client-preferences.json"))
+}
+
+pub(crate) fn config_directory() -> Result<PathBuf, LoreCommandError> {
     directories::BaseDirs::new()
-        .map(|dirs| {
-            dirs.config_dir()
-                .join("com.arnochenfx.loreclient.native")
-                .join("client-preferences.json")
-        })
+        .map(|dirs| dirs.config_dir().join("com.arnochenfx.loreclient.native"))
         .ok_or_else(|| {
             LoreCommandError::new(
                 "reader_preferences_unavailable",
@@ -367,12 +430,50 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
     {
         return Err(invalid());
     }
+    if let Some(options) = &value.desktop {
+        if options.bindings.len() > 80
+            || options.bindings.iter().any(|b| {
+                !Path::new(&b.repository_path).is_absolute()
+                    || b.user_id.trim().is_empty()
+                    || b.user_id.len() > 512
+                    || b.auth_url.trim().is_empty()
+                    || b.auth_url.contains(['?', '#', '@'])
+                    || b.auth_url.len() > 2048
+            })
+            || !matches!(
+                options.view.as_str(),
+                "history" | "changes" | "browse" | "tools"
+            )
+            || options.open_roots.len() > 80
+            || options.recent_roots.len() > 80
+            || options
+                .open_roots
+                .iter()
+                .chain(&options.recent_roots)
+                .any(|s| !Path::new(s).is_absolute())
+            || !(0.10..=0.90).contains(&options.stage_split)
+            || !(0.01..=2048.0).contains(&options.binary_limit)
+            || options.context_lines > 100
+            || options.changes_width <= 0.
+            || options.browser_width <= 0.
+            || options.server.contains(['@', '?', '#'])
+            || options.server.len() > 2048
+        {
+            return Err(invalid());
+        }
+    }
     Ok(value)
 }
 
 pub async fn preferences() -> Result<Option<Preferences>, LoreCommandError> {
     run_lore_task(context(None), || match fs::read(preferences_path()?) {
-        Ok(bytes) => decode_preferences(&bytes).map(Some),
+        Ok(bytes) => {
+            let value = decode_preferences(&bytes)?;
+            if let Some(desktop) = &value.desktop {
+                sync_auth_account_bindings(&desktop.bindings)?;
+            }
+            Ok(Some(value))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(LoreCommandError::new(
             "reader_preferences_unavailable",
@@ -403,11 +504,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numeric_and_boolean_status_flags_agree() {
+        for value in [
+            serde_json::json!(1),
+            serde_json::json!(true),
+            serde_json::json!("true"),
+        ] {
+            assert!(flag(&value));
+        }
+        for value in [
+            serde_json::json!(0),
+            serde_json::json!(false),
+            serde_json::json!("false"),
+            Value::Null,
+        ] {
+            assert!(!flag(&value));
+        }
+    }
+
+    #[test]
     fn branch_projection_keeps_location_and_never_uses_zero_as_an_anchor() {
         let events = [
             serde_json::json!({"tagName":"branchListEntry","data":{"name":"main","latest":"0000","id":"x","isCurrent":true,"location":"local"}}),
             serde_json::json!({"tagName":"branchListEntry","data":{"name":"main","latest":"ab","id":"x","isCurrent":true,"location":"remote"}}),
-            serde_json::json!({"tagName":"branchListEntry","data":{"name":"old","latest":"cd","id":"y","archived":true}}),
+            serde_json::json!({"tagName":"branchListEntry","data":{"name":"old","latest":"cd","id":"y","archived":true,"stack":[{"revision":"ab"},{"revision":"12"}]}}),
         ];
         let branches = parse_branches(&events).unwrap();
         assert!(branches[0].current && branches[0].latest.is_none());
@@ -415,6 +535,8 @@ mod tests {
         assert!(branches[1].remote && !branches[1].current);
         assert_eq!(branches[2].latest.as_deref(), Some("cd"));
         assert!(branches[2].archived);
+        assert_eq!(branches[2].branch_point.as_deref(), Some("ab"));
+        assert!(branches[0].branch_point.is_none());
     }
 
     #[test]
@@ -458,4 +580,22 @@ mod tests {
             assert_eq!(check_status(status, &[]).unwrap_err().code, code);
         }
     }
+}
+
+/// 对 NSH 只开放单主选区的预览。沿用 Tauri 的不可变树、越界校验、资产白名单和栅格化。
+/// 不允许向脚本返回任意文件内容；像素与模型解码在宿主的后台线程内完成。
+#[cfg(not(feature = "tauri-host"))]
+pub async fn asset(
+    root: String,
+    path: String,
+    revision: Option<String>,
+    metadata_only: bool,
+    limit: f64,
+) -> Result<super::LoreFilePreview, LoreCommandError> {
+    let revision = revision.as_deref().map(validate_revision).transpose()?;
+    let limit = crate::asset_preview::binary_preview_limit_bytes(limit.min(2048.0))?;
+    run_heavy_lore_task(context(Some(&root)), &FILE_PREVIEW_READ_LANE, move || {
+        build_file_preview(&root, &path, revision.as_deref(), metadata_only, limit)
+    })
+    .await
 }

@@ -1,11 +1,18 @@
-import { Text, View, token } from 'nsh'
+import { Text, View, token, type ViewRef } from 'nsh'
 import { Button, Tooltip, type TreeEntry } from 'nsh/base'
 
 import type { ReaderController, ReaderState } from '../src/features/native-reader'
 import type { AppLocale } from '../src/i18n/locales/zh-CN'
+import type { Command, Gateway } from '../src/services/lore/nativeGateway'
+import type { Desk, Word, Field } from './desk'
 
 export type Label = { [K in keyof AppLocale]: AppLocale[K] extends string ? K : never }[keyof AppLocale]
 export interface UI {
+  desk: Desk
+  gateway: Gateway
+  word: (key: Word) => string
+  field: (key: Field) => string
+  command: (key: Command) => string
   state: () => ReaderState
   controller: ReaderController
   t: (key: Label) => string
@@ -22,10 +29,14 @@ export function Action(p: {
   active?: boolean
   primary?: boolean
   disabled?: boolean
+  bind?: (ref: ViewRef) => void
+  focus?: () => void
 }) {
   return (
     <Button
       testID={p.id}
+      ref={(node) => p.bind?.(node)}
+      onFocusIn={() => p.focus?.()}
       accessibilityLabel={p.hint ?? p.label}
       tooltip={<Hint text={p.hint ?? p.label} />}
       onPress={p.onPress}
@@ -152,4 +163,34 @@ export function TreeRow(p: { entry: TreeEntry; expanded: boolean; selected: bool
       </Text>
     </View>
   )
+}
+
+/** 菜单和竖向工具标签的方向键必须移动原生焦点，不能只改变高亮。
+ * 不调用 onPress，防止仅用键盘浏览时触发检出或写入操作。
+ */
+export function focusGroup(size: () => number, disabled: (index: number) => boolean = () => false) {
+  const controls = new Map<number, ViewRef>()
+  let current = -1
+  function move(key: string) {
+    const count = size()
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key) || !count) return
+    const step = key === 'ArrowUp' || key === 'End' ? -1 : 1
+    let i = key === 'Home' ? -1 : key === 'End' ? 0 : current < 0 && step < 0 ? 0 : current
+    for (let scanned = 0; scanned < count; scanned++) {
+      i = (i + step + count) % count
+      if (disabled(i)) continue
+      current = i
+      controls.get(i)?.focus()
+      return i
+    }
+  }
+  return {
+    bind: (index: number, node: ViewRef) => {
+      controls.set(index, node)
+    },
+    focus: (index: number) => {
+      current = index
+    },
+    move
+  }
 }

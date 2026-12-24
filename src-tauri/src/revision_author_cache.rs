@@ -4,6 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "tauri-host")]
 use tauri::{AppHandle, Manager};
 
 use crate::atomic_file::write_file_atomically;
@@ -97,6 +98,12 @@ fn cache_state() -> &'static Mutex<RevisionAuthorCacheState> {
     CACHE_STATE.get_or_init(|| Mutex::new(RevisionAuthorCacheState::default()))
 }
 
+#[cfg(not(feature = "tauri-host"))]
+fn cache_file_path() -> Result<PathBuf, LoreCommandError> {
+    Ok(crate::lore_adapter::reader::config_directory()?.join(CACHE_FILE_NAME))
+}
+
+#[cfg(feature = "tauri-host")]
 fn cache_file_path(app: &AppHandle) -> Result<PathBuf, LoreCommandError> {
     let directory = app.path().app_config_dir().map_err(|error| {
         LoreCommandError::new(
@@ -271,9 +278,9 @@ fn merge_cache_entries(
     Ok(changed)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn lore_revision_author_cache_get(
-    app: AppHandle,
+    #[cfg(feature = "tauri-host")] app: AppHandle,
     repository_id: String,
     user_ids: Vec<String>,
 ) -> Result<Vec<RevisionAuthorCacheHit>, LoreCommandError> {
@@ -285,7 +292,10 @@ pub fn lore_revision_author_cache_get(
         ));
     }
     let user_ids = normalize_requested_user_ids(user_ids)?;
+    #[cfg(feature = "tauri-host")]
     let path = cache_file_path(&app)?;
+    #[cfg(not(feature = "tauri-host"))]
+    let path = cache_file_path()?;
     let mut state = cache_state().lock().map_err(|_| {
         LoreCommandError::new(
             "revision_author_cache_lock_poisoned",
@@ -305,9 +315,9 @@ pub fn lore_revision_author_cache_get(
         .collect())
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-host", tauri::command)]
 pub fn lore_revision_author_cache_store(
-    app: AppHandle,
+    #[cfg(feature = "tauri-host")] app: AppHandle,
     repository_id: String,
     authors: Vec<RevisionAuthorCacheUpdate>,
 ) -> Result<(), LoreCommandError> {
@@ -315,7 +325,10 @@ pub fn lore_revision_author_cache_store(
         return Ok(());
     }
     let repository_id = repository_id.trim().to_owned();
+    #[cfg(feature = "tauri-host")]
     let path = cache_file_path(&app)?;
+    #[cfg(not(feature = "tauri-host"))]
+    let path = cache_file_path()?;
     let mut state = cache_state().lock().map_err(|_| {
         LoreCommandError::new(
             "revision_author_cache_lock_poisoned",

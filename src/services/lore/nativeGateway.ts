@@ -1,0 +1,314 @@
+import { LatestTaskQueue, changeFileOperationPaths, changeFilePath } from '../../shared/portable'
+import type { ChangeFile, ConflictSession, LoreEvent, LoreOperationResult, WorkspaceDirectoryEntry } from '../../types'
+import { collectFileDependencyGraph, parseFileDependencies } from './dependencyProjection'
+import { parseChanges, parseFileHistory, parseWorkingTreeDiffs } from './fileProjection'
+import { nativePolicy, type NativeCalls } from './nativeCalls'
+import { receive, ReaderError } from './nativeReader'
+import { readRevisionId, readString, isRecord } from './utils'
+
+/** 只有此层知道 NSH 的序列化格式。读写许可来自与 Rust 一致的固定目录，任意 UI 文案都不能变成命令。 */
+export type Command = keyof NativeCalls
+export type ActionSpec<K extends Command = Command> = { command: K; args: NativeCalls[K] }
+export type NativeEvent = {
+  name: 'operation' | 'notification' | 'authUrl' | 'authDismiss' | 'reauth'
+  payload: Record<string, unknown>
+}
+export interface AssetData {
+  size: number
+  kind: string
+  mime: string
+  state: 'available' | 'tooLarge' | 'unsupported' | 'metadataOnly'
+  image?: string
+  audio?: string
+  pages?: number
+  model?: string
+  truncated?: boolean
+  csv?: string
+  details?: unknown
+}
+export type DeviceCommand =
+  | 'application_log_info'
+  | 'application_log_open_directory'
+  | 'application_open_project_repository'
+  | 'application_open_project_releases'
+  | 'lore_revision_author_cache_get'
+  | 'lore_revision_author_cache_store'
+export interface NativeBinding {
+  device(command: string, json: string): Promise<string>
+  preview(
+    root: string,
+    path: string,
+    metadataOnly: boolean,
+    limit: number,
+    page: number,
+    revision?: string | null
+  ): Promise<string>
+  execute(request: string): Promise<string>
+  events(): string
+  modelFrame(id: string, yaw: number, pitch: number, zoom: number, side: number, wire: boolean): Promise<string>
+  releaseModel(id: string): void
+}
+
+export interface StatusSnapshot {
+  root: string
+  head: string
+  branch: string
+  changes: ChangeFile[]
+  conflict: ConflictSession | null
+  stagedRevision: string
+}
+
+export interface NativeResult {
+  events: LoreEvent[]
+  value: unknown
+}
+
+export function requiresConfirmation({ command, args }: ActionSpec): boolean {
+  if (command === 'lore_scope' && 'request' in args && args.request.action === 'info') return false
+  if (command === 'lore_repository_instance_clone' && 'dryRun' in args && args.dryRun) return false
+  if (
+    (command === 'lore_repository_verify' || command === 'lore_repository_verify_fragment') &&
+    (!('heal' in args) || !args.heal)
+  )
+    return false
+  return nativePolicy[command] === 'confirm'
+}
+
+function errorForStatus(status: number) {
+  if (status === 16) return 'auth_required'
+  if (status === 17 || status === 19) return 'reader_permission_denied'
+  if (status === 28 || status === 29) return 'reader_offline'
+  if (status === 32 || status >= 193) return 'reader_unavailable'
+  if (status === 9) return 'reader_unsupported'
+  if (status === 111) return 'no_remote'
+  if (status === 40) return 'nothing_staged'
+  if (status === 41 || status === 44) return 'native_drift'
+  if (status === 43) return 'native_conflict_active'
+  if (status === 47) return 'native_protected'
+  return 'lore_' + status
+}
+
+/** 部分旧 DTO 在 result 中嵌套底层操作结果。非零退出码在这里统一转换；不把令牌或原始身份信息带入错误记录。 */
+function resultOf(value: unknown): NativeResult {
+  // 发布分三步，有可能创建远端成功后配置或推送失败。不得把这些情况报成全部成功。
+  if (isRecord(value) && 'pushed' in value && value.pushed === false) {
+    throw new ReaderError(
+      value.configurationUpdated
+        ? 'native_publish_push'
+        : value.remoteCreated || value.remotePreexisting
+          ? 'native_publish_config'
+          : 'native_publish_create'
+    )
+  }
+  const result = isRecord(value) && isRecord(value.result) ? value.result : value
+  if (isRecord(result) && typeof result.status === 'number' && result.status !== 0)
+    throw new ReaderError(errorForStatus(result.status))
+  if (typeof result === 'number' && result !== 0) throw new ReaderError(errorForStatus(result))
+  return { value, events: isRecord(result) && Array.isArray(result.events) ? (result.events as LoreEvent[]) : [] }
+}
+let nextRequest = 0
+export function createGateway(binding: NativeBinding) {
+  const device = <T>(command: DeviceCommand, args: unknown[] = []) =>
+    receive<T>(binding.device(command, JSON.stringify(args)))
+  const flights = new Map<string, Promise<NativeResult>>()
+  const patchQueue = new LatestTaskQueue()
+  const contentsQueue = new LatestTaskQueue()
+
+  async function call<K extends Command>(
+    command: K,
+    args: NativeCalls[K],
+    confirmed = false,
+    started?: (id: string) => void
+  ): Promise<NativeResult> {
+    if (!confirmed && requiresConfirmation({ command, args })) throw new ReaderError('native_confirmation_required')
+    const action = { command, args }
+    // 只读操作允许按完整参数合并。在途表中永远不记录写操作，尤其是登录令牌。
+    const key = nativePolicy[command] === 'read' ? JSON.stringify(action) : null
+    const previous = key ? flights.get(key) : undefined
+    if (previous) return previous
+    const requestId = 'native-' + Date.now() + '-' + ++nextRequest
+    // 进度流使用真实请求号，后台读取同一仓库时不会覆盖正在执行的写入进度。
+    started?.(requestId)
+    const pending = receive<unknown>(binding.execute(JSON.stringify({ requestId, confirmed, action }))).then(resultOf)
+    if (key) flights.set(key, pending)
+    try {
+      return await pending
+    } finally {
+      if (key && flights.get(key) === pending) flights.delete(key)
+    }
+  }
+
+  async function status(root: string): Promise<StatusSnapshot> {
+    const result = await call('lore_repository_status', { repositoryPath: root })
+    const fact = result.events.find((event) => event.tagName === 'repositoryStatusRevision')?.data
+    if (!fact) throw new ReaderError('reader_invalid_repository')
+    const changes = parseChanges(result.events)
+    const stagedRevision = readRevisionId(fact.revisionStaged)
+    const needsRecovery =
+      changes.some((file) => file.conflict) || Boolean(stagedRevision && readRevisionId(fact.revisionMerged))
+    const conflict = needsRecovery
+      ? ((await call('lore_conflict_session', { repositoryPath: root })).value as ConflictSession | null)
+      : null
+    return {
+      root,
+      changes,
+      head: readRevisionId(fact.revision),
+      branch: readString(fact.branchName),
+      conflict,
+      stagedRevision
+    }
+  }
+
+  async function directory(root: string, relativePath: string) {
+    const result = await call('lore_workspace_directory_entries', { repositoryPath: root, relativePath })
+    return result.value as WorkspaceDirectoryEntry[]
+  }
+
+  function patch(root: string, file: ChangeFile, contextLines = 3, ignoreWhitespace = false) {
+    return patchQueue.run(async () => {
+      const paths = changeFileOperationPaths([file])
+      const { events } = await call('lore_workspace_diff', {
+        repositoryPath: root,
+        paths,
+        contextLines,
+        ignoreWhitespaceEol: ignoreWhitespace,
+        ignoreWhitespaceInline: ignoreWhitespace
+      })
+      const patches = parseWorkingTreeDiffs(events)
+      return (
+        patches.find((p) => p.path === changeFilePath(file)) ??
+        patches.find((p) => p.path === file.previousPath) ??
+        null
+      )
+    })
+  }
+  function content(root: string, relativePath: string, revision?: string) {
+    return contentsQueue.run(async () => {
+      const args = { repositoryPath: root, relativePath }
+      const res = revision
+        ? await call('lore_read_revision_text', { ...args, revision })
+        : await call('lore_read_workspace_text', args)
+      return res.value as string
+    })
+  }
+  async function history(root: string, path: string, revision?: string) {
+    const { events } = await call('lore_file_history', { repositoryPath: root, path, revision, length: 100 })
+    return parseFileHistory(events)
+  }
+  function drain(): NativeEvent[] {
+    const entries: unknown = JSON.parse(binding.events())
+    return Array.isArray(entries) ? (entries as NativeEvent[]) : []
+  }
+  // 同一批前后两侧必须顺序进入 Rust 的单文件通道。否则后到的请求可能淘汰前一侧。
+  let previewTail: Promise<unknown> = Promise.resolve()
+  const previews = new Map<string, { task: Promise<AssetData>; consumers: Set<() => boolean> }>()
+  function preview(
+    root: string,
+    path: string,
+    revision?: string,
+    metadataOnly = false,
+    limit = 20,
+    page = 0,
+    active: () => boolean = () => true
+  ) {
+    const key = JSON.stringify([root, path, revision, metadataOnly, limit, page])
+    const prior = previews.get(key)
+    if (prior) {
+      prior.consumers.add(active)
+      return prior.task
+    }
+    // 前后两侧共用通道，不能用“最后一笔”覆盖另一侧。排到队首时跳过已经切走的文件。
+    const consumers = new Set([active])
+    const task = previewTail
+      .then(() => {
+        if (![...consumers].some((check) => check())) throw new ReaderError('native_drift')
+        return receive<AssetData>(binding.preview(root, path, metadataOnly, limit, page, revision))
+      })
+      .then((data) => {
+        // 解析完成前若最后一个视图已卸载，将不会挂载负责释放的模型画布。
+        if (data.model && ![...consumers].some((check) => check())) {
+          binding.releaseModel(data.model)
+          throw new ReaderError('native_drift')
+        }
+        return data
+      })
+      .finally(() => previews.delete(key))
+    previewTail = task.catch(() => undefined)
+    previews.set(key, { task, consumers })
+    return task
+  }
+  // 深度和方向由共享图模型处理。宿主每次只查询一层直连边，关闭面板便停止发起后续批次。
+  function dependencies(args: NativeCalls['lore_file_dependency_list'], active: () => boolean) {
+    const { paths, recursive, reverse, tags, depthLimit, revision } = args
+    return collectFileDependencyGraph(
+      paths,
+      { rootFiles: paths, recursive, tags, depthLimit },
+      reverse,
+      revision ?? '',
+      async (batch) => {
+        if (!active()) throw new ReaderError('native_drift')
+        const { events } = await call('lore_file_dependency_list', {
+          ...args,
+          paths: batch,
+          recursive: false,
+          depthLimit: 1
+        })
+        return parseFileDependencies(events, reverse, false, 1)
+      }
+    )
+  }
+  // 相机拖动可能在一个渲染周期内产生许多位置。每个画布各保留最后一次请求，
+  // 切换文件时立刻释放句柄，后台已经生成的旧帧也不能写入新的画布。
+  function openModel(id: string, present: (frame: string | null) => void) {
+    type Camera = [yaw: number, pitch: number, zoom: number, side: number, wire: boolean]
+    let latest: Camera | null = null
+    let active = true
+    let running = false
+    async function draw() {
+      if (!active || running) return
+      running = true
+      try {
+        while (active && latest) {
+          const camera: Camera = latest
+          latest = null
+          try {
+            const image = await binding.modelFrame(id, ...camera)
+            if (active) present(image)
+          } catch {
+            if (active && !latest) present(null)
+          }
+        }
+      } finally {
+        running = false
+      }
+    }
+    return {
+      request(...camera: Camera) {
+        if (!active) return
+        latest = camera
+        if (!running) void Promise.resolve().then(draw)
+      },
+      close() {
+        if (!active) return
+        active = false
+        latest = null
+        binding.releaseModel(id)
+      }
+    }
+  }
+  return {
+    call,
+    status,
+    directory,
+    patch,
+    content,
+    history,
+    drain,
+    preview,
+    device,
+    dependencies,
+    openModel
+  }
+}
+
+export type Gateway = ReturnType<typeof createGateway>

@@ -1,7 +1,12 @@
-import { List, Text, View, computed, effect, signal, token, type ListRef } from 'nsh'
+import { List, Scroll, Text, View, computed, effect, signal, token, type ListRef } from 'nsh'
 import { Input } from 'nsh/base'
 
-import { projectRevisionHistory, calculateRevisionGraphLayout } from '../src/shared/portable'
+import { branchFor } from '../src/features/native-reader/navigation'
+import {
+  projectRevisionHistory,
+  calculateRevisionGraphLayout,
+  calculateFlatRevisionGraphLayout
+} from '../src/shared/portable'
 import { Author } from './Author'
 import { Graph } from './Graph'
 import { Action, Hint, Note, type UI } from './ui'
@@ -15,10 +20,10 @@ export function History(props: { ui: UI }) {
   const rows = computed(() => {
     const current = workspace()
     if (!current) return []
-    const labels = new Map<string, string[]>()
+    const labels = new Map<string, typeof current.tags>()
     for (const tag of current.tags) {
       const names = labels.get(tag.revision) ?? []
-      names.push(tag.name)
+      names.push(tag)
       labels.set(tag.revision, names)
     }
     return projectRevisionHistory(current.entries, { revision: current.head ?? '' }, current.branches).map(
@@ -38,14 +43,19 @@ export function History(props: { ui: UI }) {
             entry.revision,
             entry.message,
             entry.authorIdentity,
-            ...tags,
+            ...tags.map((tag) => tag.name),
             ...revision.branchPointers.map((b) => b.name)
           ].some((text) => text.toLowerCase().includes(term))
         )
       : rows()
-    const graph = calculateRevisionGraphLayout(data.map((r) => r.revision))
+    const graph = (ui.desk.options().flatHistory ? calculateFlatRevisionGraphLayout : calculateRevisionGraphLayout)(
+      data.map((r) => r.revision)
+    )
     return data.map((item, i) => ({ ...item, layout: graph.rows[i], lanes: graph.laneCount }))
   })
+  // 徽标较多时单独使用可滚动的一行，给作者、邮箱和时间保留固定位置。
+  const rowHeight = (item: ReturnType<typeof rows>[number]) =>
+    item.revision.branchPointers.length || item.tags.length ? 68 : 52
   const list = signal<ListRef | null>(null)
   effect(() => {
     const id = active()
@@ -80,6 +90,12 @@ export function History(props: { ui: UI }) {
         </Text>
         <Text class="text-muted-foreground text-xs">{ui.count('nativeRows', filtered().length)}</Text>
         <View class="flex-1" />
+        <Action
+          id="history-filter-options"
+          label="⋯"
+          hint={t('historyDisplayOptions')}
+          onPress={() => ui.desk.form('lore_revision_history', { branch: workspace()?.branch, limit: 100 })}
+        />
         <If when={(workspace()?.entries.length ?? 0) === 100 && workspace()?.anchor}>
           <Action
             id="more"
@@ -135,14 +151,29 @@ export function History(props: { ui: UI }) {
             accessibilityState={{ selected: active() === row().entry.revision }}
             tooltip={<Hint text={row().entry.message + '\n' + row().entry.authorIdentity} />}
             style={{
-              height: 52,
+              height: rowHeight(row()),
               backgroundColor: token(row().entry.revision === active() ? 'accent' : 'background'),
               paddingRight: 10
             }}
             hoverStyle={{ backgroundColor: token('hover') }}
-            onPress={() => void controller.selectRevision(row().entry)}
+            onContextMenu={() => {
+              void controller.selectRevision(row().entry)
+              ui.desk.context({ revision: row().entry })
+            }}
+            onPress={(e) => {
+              if (e.clickCount === 2) {
+                const ws = workspace()
+                if (!ws) return
+                const branch = branchFor(row().entry, ws.branches, ws.entries)
+                ui.desk.form(
+                  'lore_revision_checkout',
+                  { revision: row().entry.revision, branch },
+                  branch ? ['revision', 'branch'] : ['revision']
+                )
+              } else void controller.selectRevision(row().entry)
+            }}
           >
-            <Graph row={row().layout} lanes={row().lanes} />
+            <Graph row={row().layout} lanes={row().lanes} height={rowHeight(row())} />
             <Author identity={row().entry.authorIdentity} online={workspace()?.remoteState === 'online'} />
             <View style={{ flex: 1, gap: 4, marginLeft: 7 }}>
               <View class="gap-2 flex-row items-center">
@@ -160,35 +191,65 @@ export function History(props: { ui: UI }) {
                 </Text>
                 <Text class="text-muted-foreground text-xs">{row().revision.shortId}</Text>
               </View>
+              <If when={rowHeight(row()) > 52}>
+                <Scroll
+                  horizontal
+                  style={{ height: 16, maxHeight: 16 }}
+                  contentStyle={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}
+                >
+                  <Each of={row().revision.branchPointers}>
+                    {(b) => (
+                      <View
+                        testID={'pointer-' + b().id}
+                        onContextMenu={() => {
+                          // NSH 将次键事件交给最近的监听器。HEAD 没有对应的可移动分支。
+                          const branch = workspace()?.branches.find((item) => item.id === b().id)
+                          if (branch) ui.desk.context({ branch })
+                          else ui.desk.context({ revision: row().entry })
+                        }}
+                        tooltip={<Hint text={b().name} />}
+                      >
+                        <Text
+                          style={{
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis',
+                            fontSize: 11,
+                            maxWidth: 104,
+                            color: token(b().kind === 'local' ? 'local' : b().kind === 'remote' ? 'remote' : 'focus')
+                          }}
+                        >
+                          {b().name}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                  <Each of={row().tags}>
+                    {(tag) => (
+                      <View
+                        testID={'tag-' + tag().name}
+                        onContextMenu={() => ui.desk.context({ tag: tag() })}
+                        tooltip={<Hint text={tag().name} />}
+                      >
+                        <Text
+                          class="text-xs text-foreground"
+                          style={{ numberOfLines: 1, textOverflow: 'ellipsis', maxWidth: 95 }}
+                        >
+                          {tag().name}
+                        </Text>
+                      </View>
+                    )}
+                  </Each>
+                </Scroll>
+              </If>
               <View class="gap-2 flex-row items-center">
-                <Each of={row().revision.branchPointers}>
-                  {(b) => (
-                    <Text
-                      style={{
-                        numberOfLines: 1,
-                        textOverflow: 'ellipsis',
-                        fontSize: 11,
-                        maxWidth: 104,
-                        color: token(b().kind === 'local' ? 'local' : b().kind === 'remote' ? 'remote' : 'focus')
-                      }}
-                    >
-                      {b().name}
-                    </Text>
-                  )}
-                </Each>
-                <If when={row().tags.length > 0}>
-                  <Text
-                    class="text-xs text-foreground"
-                    style={{ numberOfLines: 1, textOverflow: 'ellipsis', maxWidth: 95 }}
-                  >
-                    {row().tags.join(' · ')}
-                  </Text>
-                </If>
                 <Text
                   class="text-muted-foreground text-xs"
                   style={{ numberOfLines: 1, textOverflow: 'ellipsis', flex: 1 }}
                 >
-                  {author(row().revision.author, row().revision.authorEmail)}
+                  {author(
+                    ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author,
+                    row().revision.authorEmail
+                  )}
                 </Text>
                 <Text class="text-muted-foreground text-xs">{time(row().entry.committedAt)}</Text>
               </View>

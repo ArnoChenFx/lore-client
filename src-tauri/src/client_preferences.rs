@@ -74,14 +74,7 @@ pub struct ExternalDiffPreference {
     pub primary: bool,
 }
 
-/// 仓库到账户的脱敏绑定；Token 只由 Lore 凭据存储持有。
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RepositoryAuthAccountBinding {
-    pub repository_path: String,
-    pub auth_url: String,
-    pub user_id: String,
-}
+pub use crate::lore_adapter::RepositoryAuthAccountBinding;
 
 /// 本地项目的客户端名称、Tab 颜色与工作区图标覆盖；不会写入 Lore 仓库配置。
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

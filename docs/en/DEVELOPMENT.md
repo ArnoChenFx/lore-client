@@ -44,7 +44,7 @@ bun run build
 bun tauri build --debug --no-bundle
 ```
 
-### Run the read-only NSH entry point
+### Run and package the NSH desktop client
 
 On Windows, install [Native Shell 0.11.0](https://github.com/longbridge/nsh/releases/tag/v0.11.0) and check `nsh --version`. Use the Bun, Rust, MSVC and Lore dependency setup above. Run `bun run dev:native` from the repository root to enter `nsh/`, build the local module and launch the application. The first build compiles both Lore and the native runtime and needs extra time and disk space.
 
@@ -53,13 +53,15 @@ bun run dev:native
 bun run check:native
 bun run test:native
 bun run test:native:windows
+bun run build:native
 ```
 
-- `nsh/App.tsx` injects the native binding into `src/services/lore/nativeReader.ts`. Views consume the DTOs in `src/types.ts` through the session controller in `src/features/native-reader/model.ts`. Import host-independent functions through `src/shared/portable` to keep React and the browser diff renderer out of the QuickJS bundle.
-- `nsh/ext/loreclient-native` depends on the `src-tauri` library with default features disabled. Its named methods expose the reads and native settings in `lore_adapter/reader.rs`. Tauri keeps the default `tauri-host` feature. Keep the `cfg_attr` boundary for new commands and leave window handles and IPC channels out of shared reads.
-- Run NSH and native module Cargo commands from `nsh/` to apply the Lore patches in `nsh/.cargo/config.toml`. NSH generates its own workspace, so changes under `.nsh/` will not persist. Debug symbols are disabled for the small binding crate to keep MSVC CodeView tables within archive limits. Check both `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --lib` and the default build.
-- The test runners have separate scopes. Root-level `bun test` excludes `nsh/test` suites. Use `nsh test --target windows` for native input, keyboard, selection and screenshot checks. The existing browser CDP scripts cover the Tauri entry point.
-- The preview stores its own settings separately from the Tauri app. See [Lore Native preview](native-reader.md) for usage and limits.
+- `nsh/App.tsx` injects the local Rust module into the history session and command services. `nativeReader.ts` exposes history, file trees, single-path comparisons and preferences. `nativeGateway.ts` handles read deduplication, confirmation rules, progress and asset queues. Share pure helpers through `src/shared/portable` to keep React and WebView dependencies out of QuickJS.
+- `nsh/ext/loreclient-native` uses the `src-tauri` library with default features disabled. The default build retains `tauri-host`. When adding an operation, update Rust’s `lore_adapter/native_calls.rs`, TypeScript’s `nativeCalls.ts` and `nativeFields.ts`, both locales and the relevant behavior tests. `src/services/nativeGateway.test.ts` checks command coverage and confirmation policy. Real repository workflows need separate testing.
+- `lore_adapter/native.rs` validates structured arguments and serializes writes by canonical repository path. Destructive actions require confirmation. The adapter still checks conflicts, paths, version guards and permissions. Keep tokens, file contents and full requests out of logs. Preview decoders may use only data that has passed the shared path and size checks.
+- Run Cargo commands for the native extension from `nsh/` to pick up the Lore patches in `.cargo/config.toml`. NSH may regenerate its `.nsh/` workspace. Windows development builds limit debug symbols in the binding and adapter to stay within MSVC archive limits. Check the default build and `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --lib` at the root. From `nsh/`, run `cargo test --locked --manifest-path ext/loreclient-native/Cargo.toml --lib`.
+- `bun test` covers shared logic. `bun run test:native:windows` exercises the native window. The existing browser interface uses `bun run test:ui` and `bun run test:visual`. Native app tests isolate preferences so they cannot restore a developer’s previous session. Use disposable repositories and an isolated `LORE_GLOBAL_PATH` for live writes.
+- Windows builds under `artifacts/native-windows/` include an application directory, a ZIP and an installer. This command does not publish files or configure an update feed. See [Lore Native](native-reader.md) for user workflows and current limits.
 
 ## Find the right place to work
 

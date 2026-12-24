@@ -6,7 +6,7 @@ import { Action, Note, TreeRow, type UI, type Label } from './ui'
 
 type Pointer = { id: string; name: string; revision: string | null; current: boolean }
 
-/** 前缀区分同名分支、标签和目录，目录不能作为修订目标。只关联真实指针，不提供检出。 */
+/** 前缀区分同名分支、标签和目录，目录不能作为修订目标。单击定位精确修订，双击只允许检出活动的本地分支。 */
 export function References(props: { ui: UI }) {
   const ui = props.ui
   const { controller, t, state } = ui
@@ -68,6 +68,16 @@ export function References(props: { ui: UI }) {
     }
     return { groups, map, expanded }
   })
+  const actions = (id: string) => {
+    const ws = workspace()
+    if (!ws) return
+    const tag = ws.tags.find((t) => 'tag:' + t.id === id)
+    const branch = ws.branches.find((b) => b.id === id)
+    if (tag || branch) {
+      selected.set(id)
+      ui.desk.context({ tag, branch })
+    }
+  }
   const navigate = (id: string) => {
     const pointer = table().map.get(id)
     if (!pointer?.revision) return
@@ -110,22 +120,34 @@ export function References(props: { ui: UI }) {
       <If when={table().groups.length === 0}>
         <Note text={t(query() ? 'nativeNoMatches' : 'nativeNoReferences')} />
       </If>
+      <If when={selected()}>
+        <View class="p-2">
+          <Action id="ref-actions" label={ui.word('actions')} onPress={() => actions(selected() ?? '')} />
+        </View>
+      </If>
       <Tree
         testID="references"
         items={table().groups}
         expanded={expanded() ?? table().expanded}
         onExpandedChange={(e) => expanded.set(e.expanded)}
         renderItem={(entry) => (
-          <TreeRow
-            entry={entry}
-            reference
-            expanded={(expanded() ?? table().expanded).includes(entry.id)}
-            selected={selected() === entry.id}
-          />
+          <View onContextMenu={() => actions(entry.id)}>
+            <TreeRow
+              entry={entry}
+              reference
+              expanded={(expanded() ?? table().expanded).includes(entry.id)}
+              selected={selected() === entry.id}
+            />
+          </View>
         )}
         selected={selected()}
         onSelectedChange={(e) => navigate(e.selected)}
-        onAction={(e) => navigate(e.id)}
+        onAction={(e) => {
+          const b = workspace()?.branches.find((b) => b.id === e.id)
+          if (b && !b.archived && !b.remote && !b.current)
+            void ui.desk.execute('lore_branch_switch', { repositoryPath: ui.desk.root(), branch: b.name })
+          else actions(e.id)
+        }}
         accessibilityLabel={t('nativeReference')}
         style={{ flex: 1 }}
         itemStyle={{ fontSize: 13, color: token('foreground') }}

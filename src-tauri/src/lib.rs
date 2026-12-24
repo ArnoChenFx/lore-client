@@ -1,18 +1,18 @@
 #[cfg(feature = "tauri-host")]
 mod app_logging;
-#[cfg(feature = "tauri-host")]
 mod application_links;
-// 只读构建不暴露完整资产预览命令，仅复用格式白名单和有界解码支撑代码。
+// 两个宿主共用预览格式白名单、读取上限及路径校验。传输方式由各自的桥接层决定。
 #[cfg_attr(not(feature = "tauri-host"), allow(dead_code))]
 mod asset_preview;
 mod atomic_file;
 #[cfg(feature = "tauri-host")]
 mod client_preferences;
-// 无 Tauri 的入口只导出受限读取门面，其他命令保留在同一个内部模块中。
+// 原生宿主只导出历史读取接口和经过白名单校验的操作入口，底层领域模块仍保持私有。
 #[cfg_attr(not(feature = "tauri-host"), allow(dead_code, unused_variables))]
 mod lore_adapter;
+#[cfg(not(feature = "tauri-host"))]
+pub use lore_adapter::native;
 pub use lore_adapter::reader;
-#[cfg(feature = "tauri-host")]
 mod revision_author_cache;
 
 /// 构建浏览器默认行为拦截插件。
@@ -63,14 +63,23 @@ fn prevent_default_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     builder.build()
 }
 
+/// 两种桌面宿主都必须在进程第一次打开 Store 前应用此设置。固定版本在首次
+/// 读取时缓存保留策略，延迟修改会使客户端在调用间仍持有锁，阻塞命令行访问。
+fn initialize_lore() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        // Tauri 在创建事件循环前调用。NSH 目前面向 Windows，其进程环境变量可由
+        // 多线程安全地更新；其他平台的嵌入式调用者应在创建宿主线程前设置此变量。
+        #[cfg(any(all(feature = "tauri-host", not(test)), windows))]
+        std::env::set_var("LORE_STORE_RETAIN", "1");
+        let _ = lore::set_thread_limit(8);
+    });
+}
+
 /// 构建并启动 Tauri 桌面应用。
 #[cfg(feature = "tauri-host")]
 pub fn run() {
-    // 限制 Lore 的全局并行度，避免桌面客户端在扫描大型仓库时占满所有逻辑核心。
-    let _ = lore::set_thread_limit(8);
-    // Store 在调用之间不持有文件锁，避免阻塞其他进程的 Lore 调用。
-    // Lore 每个进程只读取一次该变量，必须在首次 Lore 调用前设置。
-    std::env::set_var("LORE_STORE_RETAIN", "1");
+    initialize_lore();
 
     tauri::Builder::default()
         .plugin(app_logging::plugin())

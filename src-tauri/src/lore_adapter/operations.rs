@@ -173,6 +173,19 @@ pub async fn lore_revision_checkout(
     .await
 }
 
+/// 纯本地仓库没有可解析的服务端操作目标，固定 Lore 需要显式离线标记才能启动合并。
+/// 已配置远端的仓库继续沿用原始行为，权限与离线错误不能通过本地重试被掩盖。
+fn composition_globals(path: &str) -> Result<LoreGlobalArgs, LoreCommandError> {
+    let mut globals = global_args(path)?;
+    if read_repository_configuration(Path::new(path))?
+        .remote_url
+        .is_none()
+    {
+        globals.offline = 1;
+    }
+    Ok(globals)
+}
+
 /// 把指定 Revision 的变更应用到当前 Branch；无冲突时沿用源 Revision 说明自动提交。
 #[cfg_attr(feature = "tauri-host", tauri::command)]
 pub async fn lore_revision_cherry_pick(
@@ -182,7 +195,7 @@ pub async fn lore_revision_cherry_pick(
 ) -> Result<LoreOperationResult, LoreCommandError> {
     let revision = validate_revision(&revision)?;
     run_lore_task(operation_context, move || {
-        let globals = global_args(&repository_path)?;
+        let globals = composition_globals(&repository_path)?;
         run_operation("revision.cherry-pick", move |callback| {
             lore::runtime().block_on(lore::revision::cherry_pick(
                 globals,
@@ -215,7 +228,7 @@ pub async fn lore_revision_revert(
 ) -> Result<LoreOperationResult, LoreCommandError> {
     let revision = validate_revision(&revision)?;
     run_lore_task(operation_context, move || {
-        let globals = global_args(&repository_path)?;
+        let globals = composition_globals(&repository_path)?;
         run_operation("revision.revert", move |callback| {
             lore::runtime().block_on(lore::revision::revert(
                 globals,
@@ -242,7 +255,7 @@ pub async fn lore_branch_merge(
     let branch = validate_branch_name(&branch)?;
     let message = format!("Merge branch {branch}");
     run_lore_task(operation_context, move || {
-        let globals = global_args(&repository_path)?;
+        let globals = composition_globals(&repository_path)?;
         run_operation("branch.merge-start", move |callback| {
             lore::runtime().block_on(lore::branch::merge_start(
                 globals,

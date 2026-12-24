@@ -11,3 +11,12 @@ nsh-core = "=0.11.0"
 lore-client = { path = "../../../src-tauri", default-features = false }
 serde_json = "1"
 serde = "1"
+# 离线解析器只接收已通过 Lore 路径和大小检查的内存数据，不打开外部资源。
+hayro = "=0.10.0"
+base64 = "0.22.1"
+ufbx = "=0.11.8"
+gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+# 不把仓库内字体安装到操作系统，只从内存读取字形轮廓并绘制为 PNG。
+ttf-parser = "0.25"
+tiny-skia = "0.12"

@@ -87,10 +87,16 @@ use crate::asset_preview::{
     prepare_file_preview_payload, prepare_large_asset_preview_payload,
     supports_large_embedded_thumbnail, StructuredAssetPreview,
 };
-#[cfg(any(feature = "tauri-host", test))]
-use crate::asset_preview::{binary_preview_limit_bytes, DEFAULT_BINARY_PREVIEW_LIMIT_MIB};
 #[cfg(feature = "tauri-host")]
-use crate::client_preferences::RepositoryAuthAccountBinding;
+use crate::asset_preview::{binary_preview_limit_bytes, DEFAULT_BINARY_PREVIEW_LIMIT_MIB};
+/// 仓库到账户的脱敏绑定；Token 只由 Lore 凭据存储持有。
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RepositoryAuthAccountBinding {
+    pub repository_path: String,
+    pub auth_url: String,
+    pub user_id: String,
+}
 
 // Lore 适配层按领域拆分；根模块继续作为 `lib.rs` 和客户端偏好的稳定兼容门面。
 pub(crate) mod auth;
@@ -103,6 +109,9 @@ pub(crate) mod history;
 #[cfg(all(test, feature = "tauri-host"))]
 mod live_server_tests;
 pub(crate) mod maintenance;
+#[cfg(any(not(feature = "tauri-host"), test))]
+#[cfg_attr(all(test, feature = "tauri-host"), allow(dead_code))]
+pub mod native;
 mod operation_context;
 #[cfg(all(test, feature = "tauri-host"))]
 mod operation_context_tests;
@@ -179,7 +188,6 @@ fn auth_account_bindings() -> &'static Mutex<HashMap<String, BoundAuthAccount>> 
 }
 
 /** 偏好加载或保存后同步完整绑定快照，避免 Rust 与 React 各自维护长期分叉状态。 */
-#[cfg(feature = "tauri-host")]
 pub(crate) fn sync_auth_account_bindings(
     bindings: &[RepositoryAuthAccountBinding],
 ) -> Result<(), LoreCommandError> {
@@ -271,6 +279,8 @@ fn emit_operation_stream(event: LoreOperationStreamEvent) {
         );
     }
     capture_operation_stream_for_tests(&event);
+    #[cfg(not(feature = "tauri-host"))]
+    native::emit("operation", &event);
     #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit("lore://operation-stream", event);
@@ -323,6 +333,8 @@ fn emit_remote_authentication_required(operation: &'static str) {
         return;
     }
     REMOTE_AUTH_SIGNAL_LAST_MS.store(now_ms, Ordering::Relaxed);
+    #[cfg(not(feature = "tauri-host"))]
+    native::emit("reauth", &serde_json::json!({"operation":operation}));
     #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit(
@@ -369,6 +381,8 @@ fn emit_auth_url(
         user_code: data.user_code.to_string(),
     };
     capture_auth_url_for_tests(&event);
+    #[cfg(not(feature = "tauri-host"))]
+    native::emit("authUrl", &event);
     #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit("lore://auth-url", event);
@@ -387,6 +401,8 @@ fn emit_auth_url_dismiss(operation_id: &str) {
         operation_id: operation_id.to_owned(),
     };
     capture_auth_url_dismiss_for_tests(&event);
+    #[cfg(not(feature = "tauri-host"))]
+    native::emit("authDismiss", &event);
     #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit("lore://auth-url-dismiss", event);
@@ -432,6 +448,14 @@ pub(crate) fn take_captured_auth_url_dismiss() -> Vec<Value> {
 }
 
 fn emit_repository_notification(repository_path: &str, event: Value) {
+    #[cfg(not(feature = "tauri-host"))]
+    native::emit(
+        "notification",
+        &LoreRepositoryNotificationEvent {
+            repository_path: repository_path.to_owned(),
+            event,
+        },
+    );
     #[cfg(feature = "tauri-host")]
     if let Some(app_handle) = EVENT_APP_HANDLE.get() {
         let _ = app_handle.emit(

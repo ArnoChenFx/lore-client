@@ -69,6 +69,20 @@ async function fixture(overrides: Partial<ReaderApi> = {}) {
 }
 
 describe('native repository reader', () => {
+  it('drops a late text patch after the last file is deselected', async () => {
+    const patch = deferred<NativeReaderPatch>()
+    const { app, read } = await fixture({
+      diff: async (_, __, path) => (path === 'slow.ini' ? patch.promise : { path, patch: '', binary: false })
+    })
+    await app.open('repo', 100)
+    const pending = app.selectFile({ ...text, path: 'slow.ini' })
+    app.clearFile()
+    patch.resolve({ path: 'slow.ini', patch: 'obsolete', binary: false })
+    await pending
+    expect(read().selection).toBeNull()
+    expect(read().patch).toBeNull()
+    expect(read().busy).toBeNull()
+  })
   it('starts with a hidden sidebar and compares the exact first parent without checking out', async () => {
     const changes = mock(async (_root: string, _target: string, _parent?: string) => [text])
     const { app, read } = await fixture({ changes })
