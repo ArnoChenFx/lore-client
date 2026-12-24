@@ -2233,7 +2233,7 @@ async function auditLightThemeComponents(cdp) {
     return {
       editable: !remote.readOnly,
       hasDeviceHint:
-        remote.closest(".auth-account-manager__login")?.textContent?.includes("登录不依赖本地仓库") ?? false,
+        remote.closest(".auth-account-manager__login")?.querySelector(".auth-account-manager__remote-hint")?.textContent?.includes("无需打开本地仓库即可登录") ?? false,
       browserSignInAligned:
         Math.abs(remoteRect.top - browserSignInButtonRect.top) <= 1 &&
         Math.abs(remoteRect.bottom - browserSignInButtonRect.bottom) <= 1,

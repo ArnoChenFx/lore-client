@@ -36,19 +36,47 @@ Select the overview icon in the sidebar or use the **Branch** menu to open **Bra
 
 ![Local changes, staging and the selected file comparison](../img/lore-native-changes-en.png)
 
-## Workspace and tools
+## Repository settings
 
-Choose **Repository → Settings** to open the repository tools. This window includes configuration, view rules, branch and revision queries, locks, dependencies, layers and links, instances, shared storage, diagnostics and accounts. Trace reverse dependencies or select a graph node to filter direct connections. Preview the files a view change will materialize or remove before applying it. Instance cloning supports a dry run.
+Open **Repository → Settings** and choose a section on the left. In **Configuration**, edit the author name, email address and server root URL for the current repository. Check the destination and changes before saving. Canceling the confirmation keeps your draft.
 
-In **Client Settings → Integrations**, choose **Detect external tools** to look for supported editors on your system path. Select separate tools for comparing and merging, or enter executable paths. Detection does not launch any program.
+Preview which files a selective sync view will download or remove before applying it. **Dependencies** supports reverse lookups and filtering by graph node. Layers, links, locks, branch collaboration, revision recovery and metadata have separate sections. **Advanced diagnostics** offers a dry run for instance cloning. Run a read-only check on the same path before repairing a file.
+
+![Commit identity, server address and publishing destination for a repository](../img/lore-native-repository-settings-en.png)
+
+## Client settings
+
+Open the settings icon at the top right. **General** controls the theme, language, branch sidebar and binary preview limit. The default commit identity supplies an author name and email when the repository has no identity of its own. General preferences, identity and external tool settings save automatically.
 
 ![General settings in the native app](../img/lore-native-settings-en.png)
+
+### Accounts
+
+The welcome screen and status bar both open **Client Settings → Accounts**. Choose **+** in the left pane, enter a server root URL and sign in through a browser or with a one-time token. The token field clears as soon as the request is sent. You can sign in before opening a repository.
+
+Multiple grants for the same user on one authentication service appear under a single account. Identical user IDs on different services remain separate. Select an account to inspect resources, domains and expiry. On the **Repositories** tab, pick an account for each open repository or restore automatic selection. Signing out affects the selected account. **Clear all** at the bottom removes all local Lore credentials and requires separate confirmation.
+
+![Example accounts and their consolidated resource grants](../img/lore-native-accounts-en.png)
+
+### Integrations
+
+Merge and diff tools have independent lists. Select a preset or add a custom tool. Enter an absolute executable path or a command name, then enter one argument per line. A diff template needs `{before}` and `{after}`. A merge template needs `{base}`, `{local}`, `{remote}` and `{merged}`. The last placeholder points to the workspace file.
+
+Selecting an entry opens its editor. Choose **Set as primary** to change its priority. Detection locates executables without launching them. The screenshot shows sample detection results. Your results depend on the installed programs.
+
+![External tools, executable path and argument template](../img/lore-native-integrations-en.png)
+
+### Storage and maintenance
+
+**Storage** lists shared stores and their disk usage. Request instance details when loading the registry if you need to find linked instances. Creating a store or changing the automatic-use policy requires confirmation. **Maintenance** lets you restore the workspace layout, open the log directory, check the installed version and visit the project releases.
+
+## Keyboard shortcuts
 
 Ctrl+O opens a repository, Ctrl+P opens the command palette, Ctrl+F searches, Ctrl+R refreshes and Ctrl+W closes the current repository. Ctrl+1, Ctrl+2 and Ctrl+3 switch to Browse, History and Changes. Esc closes a dialog.
 
 ## Settings and limits
 
-- Theme, language, repository sessions, panel sizes, default identity, tool paths and nonsecret account bindings are stored in `%APPDATA%\com.arnochenfx.loreclient.native\client-preferences.json`. Lore Native leaves Tauri preferences untouched. One-time tokens stay out of preferences and activity history. Both apps can access the same Lore accounts and repositories on the machine.
+- Theme, language, repository sessions, panel sizes, default identity, external tool settings and nonsecret account bindings are stored in `%APPDATA%\com.arnochenfx.loreclient.native\client-preferences.json`. Lore Native leaves Tauri preferences untouched. One-time tokens stay out of preferences and activity history. Both apps can access the same Lore accounts and repositories on the machine.
 - With binary previews disabled, binary assets display size metadata. CSV and SVG can use text diffs. Revision text comparisons allow up to 2 MiB per side and a 4 MiB patch. PDF pages render on demand. Audio starts only when you press Play.
 - Solid and wireframe views show static geometry and base colors for up to 8,000 triangles. glTF and GLB previews can display up to four embedded base-color textures. External textures and animations do not load. Some compressed textures have only metadata. Use the existing desktop client for full material inspection.
 - The existing desktop client remains the default. The native Windows package is built separately and has no signed automatic update feed yet. Check the project releases for available builds.

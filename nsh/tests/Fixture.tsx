@@ -89,10 +89,59 @@ const gateway = createGateway({
   modelFrame: reject,
   releaseModel: () => {},
   execute: async (q) => {
-    const { command } = JSON.parse(q).action
+    const { command, args } = JSON.parse(q).action
     if (command === 'lore_runtime_info')
       return JSON.stringify({ Ok: { libraryVersion: '0.16.1', sourceRevision: 'b878bc10' } })
-    if (command === 'lore_auth_list') return JSON.stringify({ Ok: { events: [], status: 0 } })
+    const result = (events: unknown[] = []) => JSON.stringify({ Ok: { status: 0, events } })
+    if (command === 'lore_detect_external_tools') return JSON.stringify({ Ok: [] })
+    if (
+      [
+        'lore_auth_list',
+        'lore_layer_list',
+        'lore_link_list',
+        'lore_lock_file_query',
+        'lore_branch_protection_info',
+        'lore_metadata_list'
+      ].includes(command)
+    )
+      return result()
+    if (command === 'lore_repository_config_get')
+      return result([{ tagName: 'repositoryConfigGet', data: { key: args.key, value: '' } }])
+    if (command === 'lore_repository_view_get')
+      return JSON.stringify({
+        Ok: {
+          path: '.lore/view',
+          content: '',
+          exists: false,
+          valid: true,
+          diagnostics: [],
+          ruleCount: 0,
+          inclusionCount: 0,
+          exclusionCount: 0
+        }
+      })
+    if (command === 'lore_repository_view_preview')
+      return JSON.stringify({
+        Ok: {
+          revision: args.revision,
+          valid: true,
+          includedFiles: 4,
+          materializeFiles: 0,
+          dematerializeFiles: 0,
+          materializeBytes: 0,
+          impactFiles: []
+        }
+      })
+    if (command === 'lore_branch_info')
+      return result([{ tagName: 'branchInfo', data: { name: args.branch, latest: repo.revision } }])
+    if (command === 'lore_branch_latest_list')
+      return result([{ tagName: 'branchLatestListEntry', data: { branch: args.branch, revision: repo.revision } }])
+    if (command === 'lore_repository_verify' && args.heal === false) return result()
+    if (command === 'lore_file_dependency_list')
+      return result([
+        { tagName: 'fileDependencyListFile', data: { path: args.paths[0] } },
+        { tagName: 'fileDependencyListFileEnd', data: {} }
+      ])
     return reject()
   }
 })

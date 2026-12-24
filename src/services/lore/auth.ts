@@ -3,11 +3,12 @@ import { isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { UnlistenFn } from '@tauri-apps/api/event'
 
-import type { OperationContext, LoreAuthIdentity, LoreEvent, LoreOperationResult } from '../../types'
+import type { OperationContext, LoreAuthIdentity, LoreOperationResult } from '../../types'
 import { invokeLogged } from '../logging'
 import { createOperationContext, withOperationRequest } from '../operationRequests'
+import { resolveAuthIdentities } from './authProjection'
 import { runOperation } from './core'
-import { readNumber, readString } from './utils'
+export { parseAuthIdentities } from './authProjection'
 
 /** Rust 侧检测到凭据缺失/失效的远端操作失败时广播的负载。 */
 export interface RemoteAuthenticationRequiredEvent {
@@ -77,47 +78,10 @@ export async function subscribeAuthUrlDismiss(listener: (event: LoreAuthUrlDismi
 export async function listAuthIdentities(operationContext?: OperationContext): Promise<LoreAuthIdentity[]> {
   return withOperationRequest(operationContext ?? createOperationContext(null), async (requestContext) => {
     const result = await runOperation('lore_auth_list', {}, requestContext)
-    const identities = parseAuthIdentities(result.events)
-    const identitiesByAuthUrl = new Map<string, Set<string>>()
-    for (const identity of identities) {
-      const userIds = identitiesByAuthUrl.get(identity.authUrl) ?? new Set<string>()
-      userIds.add(identity.userId)
-      identitiesByAuthUrl.set(identity.authUrl, userIds)
-    }
-
-    const resolvedNames = new Map<string, string>()
-    await Promise.all(
-      [...identitiesByAuthUrl].map(async ([authUrl, userIds]) => {
-        try {
-          const userInfo = await runOperation(
-            'lore_auth_local_user_info',
-            {
-              authUrl,
-              userIds: [...userIds]
-            },
-            requestContext
-          )
-          for (const event of userInfo.events) {
-            if (event.tagName !== 'authUserInfo') continue
-            const userId = readString(event.data.id)
-            const displayName = readString(event.data.name)
-            if (userId && displayName && displayName !== userId) {
-              resolvedNames.set(authIdentityKey(authUrl, userId), displayName)
-            }
-          }
-        } catch {
-          /*
-           * 名称解析不能改变账户可用性。失败详情已经由底层操作流记录；这里保留账户 ID，
-           * 让退出登录、仓库绑定和重新认证仍然可用。
-           */
-        }
-      })
-    )
-
-    return identities.map((identity) => ({
-      ...identity,
-      displayName: resolvedNames.get(authIdentityKey(identity.authUrl, identity.userId))
-    }))
+    return resolveAuthIdentities(result.events, async (authUrl, userIds) => {
+      const info = await runOperation('lore_auth_local_user_info', { authUrl, userIds }, requestContext)
+      return info.events
+    })
   })
 }
 
@@ -202,30 +166,4 @@ export async function setRepositoryAuthAccountBinding(
     },
     operationContext
   )
-}
-
-/** Auth 服务之间的 userId 不保证全局唯一，显示名缓存必须同时包含认证端点。 */
-function authIdentityKey(authUrl: string, userId: string): string {
-  return `${authUrl}\u0000${userId}`
-}
-
-export function parseAuthIdentities(events: LoreEvent[]): LoreAuthIdentity[] {
-  return events
-    .filter((event) => event.tagName === 'authIdentity')
-    .map((event) => {
-      const userId = readString(event.data.userId)
-      const expires = readNumber(event.data.expires)
-      return {
-        authUrl: readString(event.data.authUrl),
-        resource: readString(event.data.resource),
-        userId,
-        authorizedDomains: readString(event.data.authorizedDomains)
-          .split(',')
-          .map((domain) => domain.trim())
-          .filter(Boolean),
-        expiresAt: expires > 0 ? expires : undefined,
-        displayName: undefined
-      }
-    })
-    .filter((identity) => identity.authUrl.length > 0 && identity.userId.length > 0)
 }

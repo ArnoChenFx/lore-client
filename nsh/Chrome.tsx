@@ -680,7 +680,7 @@ export function StatusBar(p: { ui: UI; pending: string }) {
               } as const
             )[remote()]
           ),
-          () => desk.popup.set({ kind: 'accounts' })
+          () => desk.popup.set({ kind: 'settings', page: 'accounts' })
         )}
       </If>
       {cell(

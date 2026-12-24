@@ -4006,7 +4006,7 @@ async function runFullSuite(context) {
       editable: input instanceof HTMLInputElement && !input.readOnly,
       value: input instanceof HTMLInputElement ? input.value : "",
       hasDeviceHint:
-        input?.closest(".auth-account-manager__login")?.textContent?.includes("登录不依赖本地仓库") ??
+        input?.closest(".auth-account-manager__login")?.querySelector(".auth-account-manager__remote-hint")?.textContent?.includes("无需打开本地仓库即可登录") ??
         false,
       hasTwoPaneLayout:
         manager instanceof HTMLElement &&

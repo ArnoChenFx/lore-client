@@ -1377,6 +1377,9 @@ export interface NativeDesktopOptions {
   watch: boolean
   diffTool: string
   mergeTool: string
+  /** 缺失表示尚未迁移单一路径；空数组表示用户已经移除所有工具。 */
+  externalDiffTools?: ExternalDiffToolPreference[]
+  externalMergeTools?: ExternalMergeToolPreference[]
   flatHistory: boolean
   /** 中栏独立记忆宽度，空值随窗口和工具栏自动对齐。历史列显隐不影响查询。 */
   primaryWidth?: number | null

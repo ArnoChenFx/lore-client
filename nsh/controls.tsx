@@ -17,6 +17,10 @@ export function FieldInput(p: {
   embedded?: boolean
   readOnly?: boolean
   submit?: () => void
+  blur?: () => void
+  disabled?: boolean
+  maxLength?: number
+  mono?: boolean
 }) {
   return (
     <Input
@@ -25,13 +29,18 @@ export function FieldInput(p: {
       value={p.value}
       onChange={(e) => p.set(e.value)}
       onSubmit={() => p.submit?.()}
+      onBlur={() => p.blur?.()}
+      maxLength={p.maxLength}
+      disabled={p.disabled}
       placeholder={p.placeholder ?? p.label}
       masked={p.secure ?? false}
       readonly={p.readOnly ?? false}
       multiline={p.multi ?? false}
       autoCorrect={false}
       style={{
-        fontSize: 13,
+        fontSize: p.mono ? 11 : 12,
+        fontFamily: p.mono ? 'monospace' : undefined,
+        opacity: p.disabled ? 0.6 : 1,
         paddingHorizontal: 9,
         paddingVertical: 5,
         height: p.height ?? (p.multi ? 78 : 32),
@@ -48,6 +57,7 @@ export function FieldInput(p: {
 }
 
 export function Check(p: {
+  hiddenLabel?: boolean
   id: string
   active: boolean
   label: string
@@ -78,7 +88,9 @@ export function Check(p: {
       >
         <Text style={{ fontSize: 11, color: token('primary-foreground') }}>{p.active ? '✓' : ''}</Text>
       </View>
-      <Text class="text-foreground text-xs">{p.label}</Text>
+      <If when={!p.hiddenLabel}>
+        <Text class="text-foreground text-xs">{p.label}</Text>
+      </If>
     </Button>
   )
 }

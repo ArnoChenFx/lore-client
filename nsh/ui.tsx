@@ -5,6 +5,7 @@ import type { ReaderController, ReaderState } from '../src/features/native-reade
 import type { AppLocale } from '../src/i18n/locales/zh-CN'
 import type { Command, Gateway } from '../src/services/lore/nativeGateway'
 import type { Desk, Word, Field } from './desk'
+import { Icon, type Glyph } from './Glyph'
 
 export type Label = { [K in keyof AppLocale]: AppLocale[K] extends string ? K : never }[keyof AppLocale]
 export interface UI {
@@ -17,11 +18,14 @@ export interface UI {
   controller: ReaderController
   t: (key: Label) => string
   justNow: () => string
+  publishHint: (branch: string) => string
+  storageText: (key: 'sharedStoreSummary' | 'sharedStoreUsage', count: number, size: string) => string
   count: (
     name: 'nativeFileCount' | 'nativeRows' | 'minutesAgo' | 'hoursAgo' | 'daysAgo' | 'visiblePointerCount',
     count: number
   ) => string
   language: () => string
+  errorText: () => string
 }
 
 /** NSH 控件由其原生宿主处理焦点、键盘和辅助功能。使用同一套可随系统主题变化的令牌。 */
@@ -33,6 +37,8 @@ export function Action(p: {
   active?: boolean
   compact?: boolean
   primary?: boolean
+  danger?: boolean
+  glyph?: Glyph
   disabled?: boolean
   bind?: (ref: ViewRef) => void
   focus?: () => void
@@ -48,20 +54,30 @@ export function Action(p: {
       disabled={p.disabled ?? false}
       selected={p.active ?? false}
       style={{
+        flexDirection: 'row',
+        gap: p.glyph ? 6 : 0,
         paddingHorizontal: p.compact ? 8 : 10,
         height: p.compact ? 23 : 28,
         borderWidth: 1,
         borderRadius: 3,
         alignItems: 'center',
         justifyContent: 'center',
-        borderColor: token(p.primary ? 'primary' : 'border'),
-        backgroundColor: token(p.primary ? 'primary' : p.active ? 'accent' : 'secondary'),
+        borderColor: token(p.danger ? 'destructive' : p.primary ? 'primary' : 'border'),
+        backgroundColor: token(p.danger ? 'red' : p.primary ? 'primary' : p.active ? 'accent' : 'secondary'),
         opacity: p.disabled ? 0.55 : 1
       }}
       focusVisibleStyle={{ borderColor: token('focus') }}
-      hoverStyle={{ borderColor: token('focus'), backgroundColor: token(p.primary ? 'primaryHover' : 'hover') }}
+      hoverStyle={{
+        borderColor: token(p.danger ? 'destructive' : 'focus'),
+        backgroundColor: token(p.danger ? 'red' : p.primary ? 'primaryHover' : 'hover')
+      }}
       activeStyle={{ borderColor: token('focus'), backgroundColor: token(p.primary ? 'primaryHover' : 'press') }}
     >
+      <If when={p.glyph}>
+        {(glyph) => (
+          <Icon name={glyph()} size={13} tone={p.danger ? 'destructive' : p.primary ? 'primary-foreground' : 'soft'} />
+        )}
+      </If>
       <Text
         style={{
           fontSize: 12,
@@ -69,7 +85,7 @@ export function Action(p: {
           numberOfLines: 1,
           textOverflow: 'ellipsis',
           maxWidth: p.id === 'recent' ? 490 : p.id === 'current-branch' || p.id === 'switch-repository' ? 180 : 270,
-          color: token(p.primary ? 'primary-foreground' : 'foreground')
+          color: token(p.danger ? 'destructive' : p.primary ? 'primary-foreground' : 'foreground')
         }}
       >
         {p.label}

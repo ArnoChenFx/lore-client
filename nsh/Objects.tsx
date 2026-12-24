@@ -1,7 +1,6 @@
 import { Clipboard, Scroll, Text, View } from 'nsh'
 import { FileDialog } from 'nsh/desktop'
 
-import { nativeExternalTool } from '../src/features/native-reader/externalTools'
 import { branchFor } from '../src/features/native-reader/navigation'
 import type { Command } from '../src/services/lore/nativeGateway'
 import { changeFilePath, changeFileOperationPaths } from '../src/shared/portable'
@@ -125,7 +124,8 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
   }
   if (path) {
     const base = desk.status()?.head ?? ws.head
-    const configured = desk.options()
+    const merges = desk.externalTools('merge'),
+      diffs = desk.externalTools('diff')
     copy('copy-path', word('copyPath'), selected.join('\n'))
     // 只定位仍存在于该修订树的路径，不将已删除路径替换成碰巧排在第一位的文件。
     if (revision && state().prefs.inspector === 'changes') {
@@ -169,20 +169,21 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
           ['path'],
           conflict.kind === 'unknown'
         )
-        if (configured.mergeTool && conflict.incomingRevision)
-          add(
-            'merge-external',
-            command('lore_open_external_merge'),
-            () =>
-              void desk.execute('lore_open_external_merge', {
-                ...repo,
-                path,
-                currentRevision: conflict.currentRevision,
-                incomingRevision: conflict.incomingRevision!,
-                tool: nativeExternalTool('merge', configured.mergeTool, word('external')),
-                labels: { local: word('mine'), remote: word('theirs'), base: word('before'), merged: word('after') }
-              })
-          )
+        if (conflict.incomingRevision)
+          for (const [index, tool] of merges.entries())
+            add(
+              index === 0 ? 'merge-external' : 'merge-external-' + tool.id,
+              command('lore_open_external_merge') + ' · ' + tool.name,
+              () =>
+                void desk.execute('lore_open_external_merge', {
+                  ...repo,
+                  path,
+                  currentRevision: conflict.currentRevision,
+                  incomingRevision: conflict.incomingRevision!,
+                  tool,
+                  labels: { local: word('mine'), remote: word('theirs'), base: word('before'), merged: word('after') }
+                })
+            )
       }
     }
     add('history-file', word('historyForFile'), () => desk.popup.set({ kind: 'log', path }))
@@ -232,15 +233,15 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
             desk.error.set(failure(e))
           }
         })
-      if (configured.diffTool) {
+      for (const [index, tool] of diffs.entries()) {
         const parent = revision ? revision.parentIds[0] : base
         add(
-          'external',
-          command('lore_open_external_diff'),
+          index === 0 ? 'external' : 'external-' + tool.id,
+          command('lore_open_external_diff') + ' · ' + tool.name,
           () =>
             void desk.execute('lore_open_external_diff', {
               ...repo,
-              tool: nativeExternalTool('diff', configured.diffTool, word('external')),
+              tool,
               before: {
                 kind:
                   !parent || file?.status === 'added' || (revision && change?.action === 'add') ? 'empty' : 'revision',

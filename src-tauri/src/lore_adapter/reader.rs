@@ -366,6 +366,57 @@ pub struct Preferences {
     pub files_width: f64,
 }
 
+/// 外部 Diff 工具及其无 Shell 参数模板。
+///
+/// 参数数组会逐项传给 `std::process::Command`；偏好层只限制大小，模板完整性在实际
+/// 启动时校验，使用户编辑中间态不会导致整个偏好文件保存失败。
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExternalDiffPreference {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub executable: String,
+    pub arguments: Vec<String>,
+    pub primary: bool,
+}
+
+impl Default for ExternalDiffPreference {
+    fn default() -> Self {
+        Self {
+            id: "diff-none".to_owned(),
+            kind: "none".to_owned(),
+            name: String::new(),
+            executable: String::new(),
+            arguments: vec!["{before}".to_owned(), "{after}".to_owned()],
+            primary: false,
+        }
+    }
+}
+
+/// 两种宿主保存相同的参数数组。允许尚在编辑的空名称、空模板，执行前仍由适配层
+/// 检查必填占位符。不允许超长字段、嵌入 NUL 或在同一组保留多个主工具。
+pub(crate) fn valid_tool_group(tools: &[ExternalDiffPreference]) -> bool {
+    tools.len() <= 32
+        && tools.iter().filter(|t| t.primary).count() <= 1
+        && tools.iter().all(|t| {
+            matches!(
+                t.kind.as_str(),
+                "none" | "vscode" | "cursor" | "beyondCompare" | "p4merge" | "meld" | "custom"
+            ) && !t.id.is_empty()
+                && t.id.len() <= 128
+                && !t.id.contains('\0')
+                && t.name.len() <= 128
+                && !t.name.contains('\0')
+                && t.executable.len() <= 4096
+                && !t.executable.contains('\0')
+                && t.arguments.len() <= 64
+                && t.arguments
+                    .iter()
+                    .all(|arg| arg.len() <= 4096 && !arg.contains('\0'))
+        })
+}
+
 /// 宿主偏好只接受列举的非敏感字段。不要把表单、会话日志或一次性身份凭据整体序列化。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -387,6 +438,11 @@ pub struct DesktopOptions {
     pub watch: bool,
     pub diff_tool: String,
     pub merge_tool: String,
+    // 缺失时迁移旧路径或启用预设。显式空数组表示用户已移除整组工具，重启不能重新添加。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_diff_tools: Option<Vec<ExternalDiffPreference>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_merge_tools: Option<Vec<ExternalDiffPreference>>,
     pub flat_history: bool,
     // 旧的原生偏好只记录检查器宽度。首次使用紧凑布局时从窗口宽度求中栏默认值，
     // 只有用户实际调整了分隔线才保存固定值。None 表示继续随窗口自适应。
@@ -443,7 +499,15 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
         return Err(invalid());
     }
     if let Some(options) = &value.desktop {
-        if options.bindings.len() > 80
+        if options
+            .external_diff_tools
+            .as_deref()
+            .is_some_and(|tools| !valid_tool_group(tools))
+            || options
+                .external_merge_tools
+                .as_deref()
+                .is_some_and(|tools| !valid_tool_group(tools))
+            || options.bindings.len() > 80
             || options.bindings.iter().any(|b| {
                 !Path::new(&b.repository_path).is_absolute()
                     || b.user_id.trim().is_empty()
@@ -552,6 +616,29 @@ mod tests {
         assert!(branches[2].archived);
         assert_eq!(branches[2].branch_point.as_deref(), Some("ab"));
         assert!(branches[0].branch_point.is_none());
+    }
+
+    #[test]
+    fn native_tool_groups_keep_argv_and_reject_duplicate_primaries_or_extra_fields() {
+        let tool = ExternalDiffPreference {
+            id: "diff-editor".into(),
+            name: "Example Editor".into(),
+            kind: "custom".into(),
+            executable: "Example Editor.exe".into(),
+            arguments: vec!["--diff".into(), "{before}".into(), "{after}".into()],
+            primary: true,
+        };
+        assert!(valid_tool_group(&[]));
+        assert!(valid_tool_group(std::slice::from_ref(&tool)));
+        assert!(!valid_tool_group(&[tool.clone(), tool.clone()]));
+        let mut encoded = serde_json::to_value(&tool).unwrap();
+        let restored: ExternalDiffPreference = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(restored.arguments, tool.arguments);
+        encoded["token"] = serde_json::json!("must not persist");
+        assert!(serde_json::from_value::<ExternalDiffPreference>(encoded).is_err());
+        let mut invalid = tool;
+        invalid.arguments.push(String::from("x\0y"));
+        assert!(!valid_tool_group(&[invalid]));
     }
 
     #[test]

@@ -1,5 +1,11 @@
-import { LatestTaskQueue, changeFileOperationPaths, changeFilePath } from '../../shared/portable'
+import {
+  consolidateAuthIdentities,
+  LatestTaskQueue,
+  changeFileOperationPaths,
+  changeFilePath
+} from '../../shared/portable'
 import type { ChangeFile, ConflictSession, LoreEvent, LoreOperationResult, WorkspaceDirectoryEntry } from '../../types'
+import { resolveAuthIdentities } from './authProjection'
 import { collectFileDependencyGraph, parseFileDependencies } from './dependencyProjection'
 import { parseChanges, parseFileHistory, parseWorkingTreeDiffs } from './fileProjection'
 import { nativePolicy, type NativeCalls } from './nativeCalls'
@@ -136,6 +142,15 @@ export function createGateway(binding: NativeBinding) {
     } finally {
       if (key && flights.get(key) === pending) flights.delete(key)
     }
+  }
+
+  async function accounts() {
+    const result = await call('lore_auth_list', {})
+    const identities = await resolveAuthIdentities(result.events, async (authUrl, userIds) => {
+      const info = await call('lore_auth_local_user_info', { authUrl, userIds })
+      return info.events
+    })
+    return consolidateAuthIdentities(identities)
   }
 
   async function status(root: string): Promise<StatusSnapshot> {
@@ -298,6 +313,7 @@ export function createGateway(binding: NativeBinding) {
   }
   return {
     call,
+    accounts,
     status,
     directory,
     patch,

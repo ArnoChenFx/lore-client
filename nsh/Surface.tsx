@@ -1,52 +1,9 @@
-import {
-  Canvas,
-  Path2D,
-  View,
-  Text,
-  Scroll,
-  Overlay,
-  signal,
-  computed,
-  cleanup,
-  type ViewRef,
-  type Tokens,
-  token
-} from 'nsh'
+import { View, Text, Scroll, Overlay, signal, computed, cleanup, type ViewRef, token } from 'nsh'
 import { Input } from 'nsh/base'
 
-import { paths } from './iconPaths'
+import { Icon, type Tone, type Glyph } from './Glyph'
+export { Icon, type Tone, type Glyph } from './Glyph'
 import { Hint, focusGroup, type UI } from './ui'
-
-export type Tone = { [K in keyof Tokens]: Tokens[K] extends string ? K : never }[keyof Tokens]
-export type Glyph = keyof typeof paths
-
-/** 使用与浏览器客户端同源的 24 点轮廓。画布随主题重绘，路径对象只在首次使用时构建。 */
-const contours = new Map<Glyph, Path2D[]>()
-export function Icon(p: { name: Glyph; size?: number; tone?: Tone }) {
-  const size = () => p.size ?? 14
-  return (
-    <Canvas
-      style={{ width: size(), height: size(), flexShrink: 0 }}
-      draw={(ctx) => {
-        const name = p.name
-        let line = contours.get(name)
-        if (!line) {
-          line = paths[name].map((segment) => new Path2D(segment))
-          contours.set(name, line)
-        }
-        const ratio = size() / 24
-        ctx.save()
-        ctx.scale(ratio, ratio)
-        ctx.lineCap = 'round'
-        ctx.lineJoin = 'round'
-        ctx.lineWidth = 1.8
-        ctx.strokeStyle = token(p.tone ?? 'soft')
-        for (const part of line) ctx.stroke(part)
-        ctx.restore()
-      }}
-    />
-  )
-}
 
 /** 无边框的工具栏按钮，不参与基础表单的蓝边框样式。 */
 export function Tool(p: {
@@ -217,9 +174,10 @@ export function RailButton(p: {
       <Icon name={p.icon} tone={p.active ? 'brand' : 'muted-foreground'} size={15} />
       <Text
         style={{
-          fontSize: 12,
+          fontSize: 11,
           flex: 1,
-          numberOfLines: 1,
+          lineHeight: 14,
+          numberOfLines: 2,
           color: token(p.active ? 'foreground' : 'soft'),
           fontWeight: p.active ? '600' : '400'
         }}

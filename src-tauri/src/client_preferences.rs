@@ -59,21 +59,7 @@ impl Default for WorkspaceLayoutPreference {
     }
 }
 
-/// 外部 Diff 工具及其无 Shell 参数模板。
-///
-/// 参数数组会逐项传给 `std::process::Command`；偏好层只限制大小，模板完整性在实际
-/// 启动时校验，使用户编辑中间态不会导致整个偏好文件保存失败。
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct ExternalDiffPreference {
-    pub id: String,
-    pub kind: String,
-    pub name: String,
-    pub executable: String,
-    pub arguments: Vec<String>,
-    pub primary: bool,
-}
-
+pub use crate::lore_adapter::reader::ExternalDiffPreference;
 pub use crate::lore_adapter::RepositoryAuthAccountBinding;
 
 /// 本地项目的客户端名称、Tab 颜色与工作区图标覆盖；不会写入 Lore 仓库配置。
@@ -96,19 +82,6 @@ pub struct RepositoryCollapsedDirectories {
     pub repository_path: String,
     pub unstaged: Vec<String>,
     pub staged: Vec<String>,
-}
-
-impl Default for ExternalDiffPreference {
-    fn default() -> Self {
-        Self {
-            id: "diff-none".to_owned(),
-            kind: "none".to_owned(),
-            name: String::new(),
-            executable: String::new(),
-            arguments: vec!["{before}".to_owned(), "{after}".to_owned()],
-            primary: false,
-        }
-    }
 }
 
 fn default_external_tools(mode: &str) -> Vec<ExternalDiffPreference> {
@@ -503,42 +476,9 @@ fn validate_preferences(preferences: &ClientPreferences) -> Result<(), LoreComma
         && matches!(preferences.diff.diff_style.as_str(), "unified" | "split");
     let valid_binary_preview_limit =
         binary_preview_limit_bytes(preferences.binary_preview_limit_mib).is_ok();
-    let valid_external_tool = |tool: &ExternalDiffPreference| {
-        matches!(
-            tool.kind.as_str(),
-            "none" | "vscode" | "cursor" | "beyondCompare" | "p4merge" | "meld" | "custom"
-        ) && !tool.id.is_empty()
-            && tool.id.len() <= 128
-            && tool.name.len() <= 128
-            && tool.executable.len() <= 4096
-            && tool.arguments.len() <= 64
-            && tool
-                .arguments
-                .iter()
-                .all(|argument| argument.len() <= 4096 && !argument.contains('\0'))
-    };
-    let valid_external_diff = preferences.external_diff_tools.len() <= 32
-        && preferences.external_merge_tools.len() <= 32
-        && preferences
-            .external_diff_tools
-            .iter()
-            .all(valid_external_tool)
-        && preferences
-            .external_merge_tools
-            .iter()
-            .all(valid_external_tool)
-        && preferences
-            .external_diff_tools
-            .iter()
-            .filter(|tool| tool.primary)
-            .count()
-            <= 1
-        && preferences
-            .external_merge_tools
-            .iter()
-            .filter(|tool| tool.primary)
-            .count()
-            <= 1;
+    let valid_external_diff =
+        crate::lore_adapter::reader::valid_tool_group(&preferences.external_diff_tools)
+            && crate::lore_adapter::reader::valid_tool_group(&preferences.external_merge_tools);
     let valid_identity = preferences.default_identity.len() <= 512
         && !preferences.default_identity.contains(['\r', '\n']);
     let valid_auth_bindings = preferences.auth_account_bindings.len() <= 256

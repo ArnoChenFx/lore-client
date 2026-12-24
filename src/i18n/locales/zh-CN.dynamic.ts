@@ -246,7 +246,7 @@ const zhCNDynamic = {
     nativeIntegrationSuffix: '{{label}} · 原生接入',
     nameRepositorySuffix: '{{name}}（仓库）',
     nameClientDefaultSuffix: '{{name}}（客户端默认）',
-    publishSameIdHint: '在服务器创建同 ID 项目，保存上述配置，并 Push 当前分支{{branch}}。',
+    publishSameIdHint: '在服务器上创建相同 ID 的仓库，保存上述配置并推送当前分支 {{branch}}。',
     initializedAndScanned: '{{name}} 已初始化并扫描 {{count}} 个本地更改',
     nameWithLocalChanges: '{{name}} · {{count}} 个本地更改',
     initializedButFirstReadFailed: '仓库已初始化，但首次读取失败：{{message}}',

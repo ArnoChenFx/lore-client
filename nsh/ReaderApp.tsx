@@ -66,6 +66,9 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     word,
     field,
     command,
+    errorText: () => errorText(),
+    publishHint: (branch) => tr.t('status.publishSameIdHint', { lng: language(), branch }),
+    storageText: (key, count, size) => tr.t('status.' + key, { lng: language(), count, size }),
     justNow: () => tr.t('status.justNow', { lng: language() }),
     count: (name, count) => tr.t('status.' + name, { lng: language(), count })
   }
@@ -100,6 +103,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   void controller.start().then(() => {
     if (!mounted) return
     setColorScheme(state().prefs.theme)
+    desk.detectTools()
     const last = state().prefs.lastRoot
     if (last && options().openRoots.includes(last)) void open(last)
   })
@@ -136,7 +140,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   const disable = () => !!busy() || state().busy === 'opening'
   const navigate = (key: string, modifier: boolean) => {
     if (key === 'Escape') {
-      if (desk.popup()) desk.popup.set(null)
+      if (desk.popup()) desk.closePanel()
       else if (switching()) switching.set(false)
       else dismiss()
       return
@@ -324,7 +328,11 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                 onPress={() => desk.form('lore_repository_initialize', { directoryPath: path() })}
               />
               <Action id="clone" label={word('clone')} onPress={() => desk.form('lore_repository_clone')} />
-              <Action id="accounts" label={word('accounts')} onPress={() => desk.popup.set({ kind: 'accounts' })} />
+              <Action
+                id="accounts"
+                label={word('accounts')}
+                onPress={() => desk.popup.set({ kind: 'settings', page: 'accounts' })}
+              />
               <If when={root()}>
                 <Action
                   id="cancel-switch"

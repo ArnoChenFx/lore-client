@@ -2,7 +2,13 @@ import { KeyRound, LoaderCircle, LogIn, LogOut, Plus, RefreshCw, ShieldAlert, Tr
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { repositoryPathKey } from '../../../shared/lib'
+import {
+  repositoryPathKey,
+  authIdentityKey,
+  consolidateAuthIdentities,
+  sortRepositoriesForAccountBinding
+} from '../../../shared/lib'
+export { authIdentityKey, consolidateAuthIdentities, sortRepositoriesForAccountBinding } from '../../../shared/lib'
 import { ControlInput, IconButton, SelectInput, TextButton, TextInput } from '../../../shared/ui'
 import type { LoreAuthIdentity, Repository, RepositoryAuthAccountBinding } from '../../../types'
 
@@ -18,60 +24,6 @@ export interface AuthAccountsPanelProps {
   onLogout: (identity: LoreAuthIdentity) => Promise<boolean>
   onClear: () => Promise<boolean>
   onBindingChange: (repository: Repository, identity?: LoreAuthIdentity) => Promise<boolean>
-}
-
-export function authIdentityKey(identity: Pick<LoreAuthIdentity, 'authUrl' | 'userId'>): string {
-  return `${encodeURIComponent(identity.authUrl)}|${encodeURIComponent(identity.userId)}`
-}
-
-/** 把 Lore 的认证条目和多个资源授权合并为一个可选择的设备账户。 */
-export function consolidateAuthIdentities(identities: LoreAuthIdentity[]): LoreAuthIdentity[] {
-  const accounts = new Map<string, LoreAuthIdentity>()
-  for (const identity of identities) {
-    const key = authIdentityKey(identity)
-    const current = accounts.get(key)
-    if (!current) {
-      accounts.set(key, {
-        ...identity,
-        authorizedDomains: [...identity.authorizedDomains]
-      })
-      continue
-    }
-    accounts.set(key, {
-      ...current,
-      displayName: current.displayName || identity.displayName,
-      resource: [current.resource, identity.resource].filter(Boolean).join(', '),
-      authorizedDomains: [...new Set([...current.authorizedDomains, ...identity.authorizedDomains])],
-      expiresAt: Math.max(current.expiresAt ?? 0, identity.expiresAt ?? 0) || undefined
-    })
-  }
-  return [...accounts.values()].sort((left, right) =>
-    (left.displayName || left.userId).localeCompare(right.displayName || right.userId)
-  )
-}
-
-/**
- * 为账户绑定页生成稳定的仓库顺序。
- *
- * 仓库快照的输入顺序会随打开、刷新和异步完成时机变化，因此这里复制后排序，既不
- * 修改上层会话数组，也通过路径与 ID 为同名仓库提供确定的平局规则。
- */
-export function sortRepositoriesForAccountBinding<T extends Pick<Repository, 'id' | 'name' | 'path'>>(
-  repositories: readonly T[]
-): T[] {
-  return [...repositories].sort((left, right) => {
-    const fields: Array<[string, string]> = [
-      [left.name.toLocaleLowerCase('en-US'), right.name.toLocaleLowerCase('en-US')],
-      [left.name, right.name],
-      [left.path.toLocaleLowerCase('en-US'), right.path.toLocaleLowerCase('en-US')],
-      [left.path, right.path],
-      [left.id, right.id]
-    ]
-    for (const [leftField, rightField] of fields) {
-      if (leftField !== rightField) return leftField < rightField ? -1 : 1
-    }
-    return 0
-  })
 }
 
 /** 设备级账户中心：JWT 留在 Lore Token Store，界面只管理脱敏账户与仓库绑定。 */

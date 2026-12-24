@@ -1,7 +1,6 @@
 import {
   appInfo,
   Image,
-  setColorScheme,
   reduceMotion,
   keymap,
   cleanup,
@@ -15,23 +14,19 @@ import {
   type ListRef
 } from 'nsh'
 import { Dialog, Input } from 'nsh/base'
-import { FileDialog } from 'nsh/desktop'
 import { promptForUpdate } from 'nsh/updater'
 
-import { candidates, discoveredTools } from '../src/features/native-reader/externalTools'
 import type { Command } from '../src/services/lore/nativeGateway'
-import { readString } from '../src/services/lore/utils'
-import type { AvailableExternalTool } from '../src/types'
 import icon from './assets/lore.png'
-import { Check, FieldInput } from './controls'
 import { DependencyView } from './DependencyView'
-import type { Field, Word, Popup } from './desk'
+import type { Word, Popup } from './desk'
 import { Details, FormPanel, ResultRows } from './Forms'
 import { FileLog, ObjectActions } from './Objects'
 import { useRead } from './Preview'
-import { Tool, RailButton, Icon, Filter, type Glyph } from './Surface'
-import { Action, Note, type UI, focusGroup } from './ui'
-import { resetLayout } from './Workspace'
+import { ClientSettings } from './settings/ClientSettings'
+import { RepositorySettings } from './settings/RepositorySettings'
+import { Tool, Icon, type Glyph } from './Surface'
+import { Action, Note, type UI } from './ui'
 
 /** 只列有实际入口的工具。依赖所选对象和工作区快照的操作必须从相应上下文启动。 */
 const groups = [
@@ -102,20 +97,6 @@ const groups = [
       'lore_sync',
       'lore_push'
     ]
-  ],
-  [
-    'accounts',
-    [
-      'lore_auth_list',
-      'lore_auth_login_interactive',
-      'lore_auth_login_with_token',
-      'lore_auth_user_info',
-      'lore_auth_local_user_info',
-      'lore_auth_repository_local_user_info',
-      'lore_auth_repository_binding_set',
-      'lore_auth_logout',
-      'lore_auth_clear'
-    ]
   ]
 ] as const satisfies readonly (readonly [Word, readonly Command[]])[]
 
@@ -138,7 +119,7 @@ function commandDefaults(ui: UI, op: Command) {
 }
 function launch(ui: UI, op: Command) {
   if (op === 'lore_auth_list') {
-    ui.desk.popup.set({ kind: 'accounts' })
+    ui.desk.popup.set({ kind: 'settings', page: 'accounts' })
     return
   }
   ui.desk.form(op, commandDefaults(ui, op))
@@ -155,611 +136,8 @@ const toolIcons = {
   metadataTools: 'database',
   instances: 'activity',
   maintenance: 'shield-check',
-  server: 'server',
-  accounts: 'key-round'
+  server: 'server'
 } satisfies Record<(typeof groups)[number][0], Glyph>
-
-export function ToolsView(p: { ui: UI }) {
-  const { word, command, desk, t } = p.ui
-  const index = signal(0),
-    query = signal('')
-  const selected = signal<Command>('lore_repository_config_update')
-  const tabs = focusGroup(() => groups.length)
-  const filtered = computed<readonly Command[]>(() => {
-    const term = query().toLowerCase().trim()
-    return term
-      ? groups.flatMap(([, items]) => [...items]).filter((op) => command(op).toLowerCase().includes(term))
-      : groups[index()][1]
-  })
-  function go(i: number) {
-    index.set(i)
-    query.set('')
-    selected.set(groups[i][1][0])
-  }
-  const title = (i: number) => (i === 0 ? t('configuration') : i === 6 ? t('branchCollaboration') : word(groups[i][0]))
-  return (
-    <View class="flex-1 flex-row">
-      <View
-        role="tablist"
-        style={{
-          width: 190,
-          paddingHorizontal: 8,
-          paddingVertical: 10,
-          gap: 2,
-          backgroundColor: token('subtle'),
-          borderRightWidth: 1,
-          borderColor: token('border')
-        }}
-        captureKeys={['ArrowDown', 'ArrowUp', 'Home', 'End']}
-        onKeyDown={(e) => {
-          const next = tabs.move(e.key)
-          if (next !== undefined) go(next)
-        }}
-      >
-        <Each of={groups}>
-          {(group, i) => (
-            <RailButton
-              id={'tools-' + group()[0]}
-              label={title(i())}
-              icon={toolIcons[group()[0]]}
-              active={index() === i()}
-              bind={(r) => tabs.bind(i(), r)}
-              focus={() => tabs.focus(i())}
-              press={() => go(i())}
-            />
-          )}
-        </Each>
-      </View>
-      <View class="flex-1" style={{ padding: 14, gap: 10 }}>
-        <View
-          class="gap-3 p-3 flex-row items-center"
-          style={{
-            height: 56,
-            backgroundColor: token('background'),
-            borderWidth: 1,
-            borderColor: token('border'),
-            borderRadius: 4
-          }}
-        >
-          <Icon name={toolIcons[groups[index()][0]]} size={17} />
-          <View style={{ flex: 1.4 }}>
-            <Text class="text-foreground font-semibold text-sm">
-              {index() === 4 ? t('fileDependencyGraph') : title(index())}
-            </Text>
-            <Text
-              style={{
-                fontSize: 10,
-                numberOfLines: 1,
-                color: token('muted-foreground'),
-                textOverflow: 'ellipsis-start'
-              }}
-            >
-              {desk.root()}
-            </Text>
-          </View>
-          <Filter
-            ui={p.ui}
-            id="tools-search"
-            label={word('toolsSearch')}
-            value={query()}
-            change={(s) => {
-              query.set(s)
-              if (filtered().length) selected.set(filtered()[0])
-            }}
-          />
-        </View>
-        <View class="gap-3 flex-1 flex-row">
-          <Scroll style={{ width: 216 }} contentStyle={{ gap: 5 }}>
-            <Each of={filtered()}>
-              {(op) => (
-                <View
-                  role="button"
-                  focusable
-                  testID={'tool-' + op()}
-                  accessibilityLabel={command(op())}
-                  onPress={() => selected.set(op())}
-                  class="gap-1 px-2 flex-row items-center"
-                  style={{
-                    height: 36,
-                    borderRadius: 3,
-                    borderWidth: 1,
-                    borderColor: token('border'),
-                    backgroundColor: token(selected() === op() ? 'accent' : 'background')
-                  }}
-                  hoverStyle={{ backgroundColor: token('hover') }}
-                  focusVisibleStyle={{ borderColor: token('focus') }}
-                >
-                  <Text style={{ fontSize: 12, numberOfLines: 1, flex: 1, color: token('foreground') }}>
-                    {command(op())}
-                  </Text>
-                  <Icon name="chevron-right" tone="muted-foreground" size={12} />
-                </View>
-              )}
-            </Each>
-            <If when={!filtered().length}>
-              <Note text={word('noResults')} />
-            </If>
-          </Scroll>
-          <View
-            class="gap-2 p-3 flex-1"
-            style={{
-              backgroundColor: token('background'),
-              borderRadius: 4,
-              borderColor: token('border'),
-              borderWidth: 1
-            }}
-          >
-            <Each of={filtered().includes(selected()) ? [selected()] : []} key={(item) => item}>
-              {(item) => (
-                <View class="gap-3 flex-1">
-                  <Text class="text-foreground text-sm font-semibold">{command(item())}</Text>
-                  <If
-                    when={item() === 'lore_auth_list'}
-                    else={<FormPanel ui={p.ui} form={desk.makeForm(item(), commandDefaults(p.ui, item()))} />}
-                  >
-                    <Accounts ui={p.ui} />
-                  </If>
-                </View>
-              )}
-            </Each>
-          </View>
-        </View>
-      </View>
-    </View>
-  )
-}
-function Settings(p: { ui: UI }) {
-  const { desk, word, field } = p.ui
-  const value = signal({ ...desk.options() })
-  // 只有用户主动请求时才扫描 PATH。两个工具共享探测结果，但分别采用比较和合并参数模板。
-  const requested = signal(0)
-  const detected = useRead(
-    () => requested() || null,
-    async () => {
-      const response = await p.ui.gateway.call('lore_detect_external_tools', { tools: candidates })
-      return discoveredTools(response.value as AvailableExternalTool[])
-    }
-  )
-  const sidebar = signal(p.ui.state().prefs.sidebar)
-  const limit = signal(String(value().binaryLimit)),
-    lines = signal(String(value().contextLines))
-  const invalid = () =>
-    !Number.isFinite(Number(limit())) ||
-    Number(limit()) < 0.01 ||
-    Number(limit()) > 2048 ||
-    !Number.isInteger(Number(lines())) ||
-    Number(lines()) < 0 ||
-    Number(lines()) > 100 ||
-    !/^lore:\/\/[^@/?#\s]+$/.test(value().server)
-  function set(key: 'identity' | 'diffTool' | 'mergeTool' | 'server', text: string) {
-    value.update((v) => ({ ...v, [key]: text }))
-  }
-  function label(key: 'identity' | 'diffTool' | 'mergeTool' | 'server'): Field {
-    return key === 'server' ? 'serverUrl' : key === 'identity' ? 'defaultIdentity' : key
-  }
-  async function pick(key: 'diffTool' | 'mergeTool') {
-    const path = await FileDialog.openFile()
-    if (path) set(key, path)
-  }
-  const { t, controller, state } = p.ui
-  const pages = ['general', 'accounts', 'identity', 'integrations', 'storage', 'maintenance'] as const
-  type Section = (typeof pages)[number]
-  const selected = signal<Section>('general')
-  const labels = {
-    general: 'clientSettingsGeneral',
-    accounts: 'accounts',
-    identity: 'defaultCommitIdentity',
-    integrations: 'clientSettingsIntegrations',
-    storage: 'clientSettingsStorage',
-    maintenance: 'maintenance'
-  } as const
-  const captions = {
-    general: 'clientSettingsGeneralDescription',
-    accounts: 'optionsAccountsDescription',
-    identity: 'clientSettingsIdentityDescription',
-    integrations: 'clientSettingsIntegrationsDescription',
-    storage: 'clientSettingsStorageDescription',
-    maintenance: 'clientSettingsMaintenanceDescription'
-  } as const
-  const icons = {
-    general: 'sliders-horizontal',
-    accounts: 'key-round',
-    identity: 'user-round',
-    integrations: 'git-compare-arrows',
-    storage: 'database',
-    maintenance: 'settings'
-  } satisfies Record<Section, Glyph>
-  const group = focusGroup(() => pages.length)
-  function textFields(fields: readonly ('identity' | 'server' | 'diffTool' | 'mergeTool')[]) {
-    return (
-      <View class="gap-3">
-        <Each of={fields}>
-          {(key) => (
-            <View class="gap-1">
-              <Text class="text-foreground text-xs">{field(label(key()))}</Text>
-              <View class="gap-2 flex-row items-center">
-                <View class="flex-1">
-                  <FieldInput
-                    id={'setting-' + key()}
-                    label={field(label(key()))}
-                    value={value()[key()]}
-                    set={(v) => set(key(), v)}
-                  />
-                </View>
-                <If when={key() === 'diffTool' || key() === 'mergeTool'}>
-                  <Action
-                    id={'pick-' + key()}
-                    label={word('selectFile')}
-                    onPress={() => void pick(key() as 'diffTool' | 'mergeTool')}
-                  />
-                </If>
-              </View>
-            </View>
-          )}
-        </Each>
-      </View>
-    )
-  }
-  // 主题与语言直接作用于整个窗口。保存时只覆盖当前编辑的字段，避免还原已移动的分隔线和账户绑定。
-  function choose(id: string, icon: Glyph, caption: string, active: boolean, run: () => void) {
-    return (
-      <View
-        testID={id}
-        role="button"
-        focusable
-        accessibilityLabel={caption}
-        accessibilityState={{ selected: active }}
-        onPress={run}
-        class="px-3 gap-2 flex-1 flex-row items-center"
-        style={{
-          height: 52,
-          borderWidth: 1,
-          borderRadius: 4,
-          borderColor: token(active ? 'lineStrong' : 'border'),
-          backgroundColor: token(active ? 'accent' : 'background')
-        }}
-        hoverStyle={{ backgroundColor: token('hover') }}
-        focusVisibleStyle={{ borderColor: token('focus') }}
-      >
-        <Icon name={icon} size={16} />
-        <Text class="text-foreground text-xs">{caption}</Text>
-      </View>
-    )
-  }
-  function heading(label: string) {
-    return (
-      <View class="gap-2 flex-row items-center" style={{ marginTop: 8 }}>
-        <Text class="text-xs font-semibold" style={{ color: token('soft') }}>
-          {label}
-        </Text>
-        <View class="flex-1" style={{ height: 1, backgroundColor: token('border') }} />
-      </View>
-    )
-  }
-  return (
-    <View class="flex-1 flex-row">
-      <View
-        role="tablist"
-        style={{
-          width: 190,
-          padding: 9,
-          gap: 2,
-          backgroundColor: token('subtle'),
-          borderRightWidth: 1,
-          borderColor: token('border')
-        }}
-        captureKeys={['ArrowDown', 'ArrowUp', 'Home', 'End']}
-        onKeyDown={(e) => {
-          const next = group.move(e.key)
-          if (next !== undefined) selected.set(pages[next])
-        }}
-      >
-        <Each of={pages}>
-          {(page, i) => (
-            <RailButton
-              id={'settings-' + page()}
-              icon={icons[page()]}
-              label={t(labels[page()])}
-              active={selected() === page()}
-              bind={(node) => group.bind(i(), node)}
-              focus={() => group.focus(i())}
-              press={() => selected.set(page())}
-            />
-          )}
-        </Each>
-      </View>
-      <View class="flex-1" style={{ paddingHorizontal: 66, paddingTop: 20, paddingBottom: 14, gap: 12 }}>
-        <View
-          class="gap-3 flex-row items-center"
-          style={{ borderBottomWidth: 1, borderColor: token('border'), paddingBottom: 14 }}
-        >
-          <View
-            class="items-center justify-center"
-            style={{
-              width: 36,
-              height: 36,
-              borderWidth: 1,
-              borderColor: token('border'),
-              borderRadius: 5,
-              backgroundColor: token('background')
-            }}
-          >
-            <Icon name={icons[selected()]} size={17} />
-          </View>
-          <View class="gap-1 flex-1">
-            <Text class="text-foreground font-semibold" style={{ fontSize: 14 }}>
-              {t(labels[selected()])}
-            </Text>
-            <Text style={{ fontSize: 11, color: token('muted-foreground') }}>{t(captions[selected()])}</Text>
-          </View>
-        </View>
-        <If
-          when={selected() === 'accounts'}
-          else={
-            <Scroll style={{ flex: 1 }} contentStyle={{ gap: 11 }}>
-              <If when={selected() === 'general'}>
-                {heading(t('appearance'))}
-                <View class="gap-2 flex-row">
-                  <Each of={['system', 'dark', 'light'] as const}>
-                    {(theme) =>
-                      choose(
-                        'appearance-' + theme(),
-                        theme() === 'system' ? 'monitor' : theme() === 'dark' ? 'moon' : 'sun',
-                        word(theme() === 'system' ? 'auto' : theme() === 'dark' ? 'themeDark' : 'themeLight'),
-                        state().prefs.theme === theme(),
-                        () => {
-                          setColorScheme(theme())
-                          controller.configure({ theme: theme() })
-                        }
-                      )
-                    }
-                  </Each>
-                </View>
-                <Check
-                  id="setting-sidebar"
-                  label={t('showBranchSidebar')}
-                  active={sidebar()}
-                  set={(show) => sidebar.set(show)}
-                />
-                {heading(t('interfaceLanguage'))}
-                <View class="gap-2 flex-row">
-                  <Each of={['zh-CN', 'en-US'] as const}>
-                    {(lang) =>
-                      choose(
-                        'language-' + lang(),
-                        'globe',
-                        t(lang() === 'zh-CN' ? 'simplifiedChinese' : 'englishLanguageName'),
-                        p.ui.language() === lang(),
-                        () => controller.configure({ language: lang() })
-                      )
-                    }
-                  </Each>
-                </View>
-                {heading(t('binaryPreview'))}
-                <View class="gap-2 flex-row items-center">
-                  <View class="gap-1 flex-1">
-                    <Text class="text-foreground text-xs font-semibold">{t('binaryPreviewLimit')}</Text>
-                    <Text style={{ fontSize: 11, lineHeight: 16, color: token('muted-foreground') }}>
-                      {word('limitHelp')}
-                    </Text>
-                  </View>
-                  <View style={{ width: 76 }}>
-                    <FieldInput
-                      id="setting-limit"
-                      label={field('binaryLimit')}
-                      value={limit()}
-                      set={(v) => limit.set(v)}
-                    />
-                  </View>
-                  <Text class="text-muted-foreground text-xs">MiB</Text>
-                </View>
-                <Each of={['binaryDiff', 'ignoreWhitespace', 'watch', 'flatHistory'] as const}>
-                  {(key) => (
-                    <Check
-                      id={'setting-' + key()}
-                      label={
-                        key() === 'flatHistory'
-                          ? t('revisionLaneFlat')
-                          : field(key() === 'ignoreWhitespace' ? 'ignoreWhitespaceInline' : (key() as Field))
-                      }
-                      active={value()[key()]}
-                      set={(flag) => value.update((v) => ({ ...v, [key()]: flag }))}
-                    />
-                  )}
-                </Each>
-                <View class="gap-2 flex-row items-center">
-                  <Text class="text-foreground text-xs flex-1">{field('contextLines')}</Text>
-                  <View style={{ width: 96 }}>
-                    <FieldInput
-                      id="setting-context"
-                      label={field('contextLines')}
-                      value={lines()}
-                      set={(s) => lines.set(s)}
-                    />
-                  </View>
-                </View>
-              </If>
-              <If when={selected() === 'identity'}>{textFields(['identity', 'server'])}</If>
-              <If when={selected() === 'integrations'}>
-                {textFields(['diffTool', 'mergeTool'])}
-                <View class="gap-1">
-                  <Action
-                    id="detect-tools"
-                    label={p.ui.command('lore_detect_external_tools')}
-                    disabled={detected.loading()}
-                    onPress={() => requested.update((n) => n + 1)}
-                  />
-                  <If when={detected.loading()}>
-                    <Note text={word('loading')} />
-                  </If>
-                  <If when={detected.error()}>
-                    <Note text={word('unavailable')} />
-                  </If>
-                  <If when={detected.value()?.length === 0}>
-                    <Note text={p.ui.t('externalToolUnavailable')} />
-                  </If>
-                  <Each of={detected.value() ?? []} key={(tool) => tool.path}>
-                    {(tool) => (
-                      <View class="gap-2 flex-row items-center">
-                        <Text class="text-foreground text-xs flex-1">{tool().name}</Text>
-                        <Each of={['diffTool', 'mergeTool'] as const}>
-                          {(mode) => (
-                            <Action
-                              id={mode() + '-' + tool().name}
-                              label={field(mode())}
-                              hint={tool().path}
-                              active={value()[mode()] === tool().path}
-                              onPress={() => set(mode(), tool().path)}
-                            />
-                          )}
-                        </Each>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </If>
-              <If when={selected() === 'storage'}>
-                <Each
-                  of={
-                    [
-                      'lore_shared_store_info',
-                      'lore_shared_store_list',
-                      'lore_shared_store_create',
-                      'lore_shared_store_set_use_automatically'
-                    ] as const
-                  }
-                >
-                  {(op) => <Action id={'storage-' + op()} label={p.ui.command(op())} onPress={() => desk.form(op())} />}
-                </Each>
-              </If>
-              <If when={selected() === 'maintenance'}>
-                <Action
-                  id="about-preferences"
-                  label={t('aboutLoreClient')}
-                  onPress={() => desk.popup.set({ kind: 'about' })}
-                />
-                <Action id="reset-layout" label={t('restoreDefaultPaneWidths')} onPress={() => resetLayout(p.ui)} />
-              </If>
-            </Scroll>
-          }
-        >
-          <Accounts ui={p.ui} />
-        </If>
-        <View
-          class="gap-2 flex-row items-center"
-          style={{ borderTopWidth: 1, borderColor: token('border'), paddingTop: 10 }}
-        >
-          <If when={invalid()}>
-            <Text style={{ fontSize: 11, color: token('destructive') }}>{word('invalidRequest')}</Text>
-          </If>
-          <View class="flex-1" />
-          <Action
-            id="save-settings"
-            primary
-            label={word('save')}
-            disabled={invalid()}
-            onPress={() => {
-              const { identity, server, diffTool, mergeTool, watch, flatHistory, ignoreWhitespace, binaryDiff } =
-                value()
-              controller.configure({ sidebar: sidebar() })
-              desk.save({
-                identity,
-                server,
-                diffTool,
-                mergeTool,
-                watch,
-                flatHistory,
-                ignoreWhitespace,
-                binaryDiff,
-                binaryLimit: Number(limit()),
-                contextLines: Number(lines())
-              })
-              void desk.watch()
-              desk.popup.set(null)
-              if (desk.root()) void desk.refresh()
-            }}
-          />
-        </View>
-      </View>
-    </View>
-  )
-}
-
-function Accounts(p: { ui: UI }) {
-  const { desk, word, command, gateway } = p.ui
-  const accounts = useRead(
-    () => desk.epoch(),
-    async () => {
-      const { events } = await gateway.call('lore_auth_list', {})
-      return events
-        .filter((e) => e.tagName === 'authIdentity')
-        .map((e) => ({ userId: readString(e.data.userId), authUrl: readString(e.data.authUrl) }))
-        .filter((v) => v.userId && v.authUrl)
-    }
-  )
-  return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ gap: 10 }}>
-      <View class="gap-2 flex-row">
-        <Each of={['lore_auth_login_interactive', 'lore_auth_login_with_token'] as const}>
-          {(op) => <Action id={op()} label={command(op())} onPress={() => desk.form(op())} />}
-        </Each>
-        <Action
-          id="clear-auth"
-          label={command('lore_auth_clear')}
-          onPress={() => void desk.execute('lore_auth_clear', {})}
-        />
-      </View>
-      <If when={desk.options().bindings.some((binding) => binding.repositoryPath === desk.root())}>
-        <Action
-          id="clear-binding"
-          label={word('clearBinding')}
-          onPress={() => {
-            desk.popup.set(null)
-            void desk.execute('lore_auth_repository_binding_set', {
-              repositoryPath: desk.root(),
-              authUrl: null,
-              userId: null
-            })
-          }}
-        />
-      </If>
-      <If when={accounts.loading()}>
-        <Note text={word('loading')} />
-      </If>
-      <If when={accounts.error()}>
-        <Note text={word('unavailable')} />
-      </If>
-      <If when={accounts.value()?.length === 0}>
-        <Note text={word('noAccount')} />
-      </If>
-      <Each of={accounts.value() ?? []}>
-        {(account) => (
-          <View class="gap-2 border-border py-3 border-b">
-            <Text class="text-foreground text-sm">{account().userId}</Text>
-            <Text class="text-muted-foreground text-xs">{account().authUrl}</Text>
-            <View class="gap-2 flex-row">
-              <If when={desk.root()}>
-                <Action
-                  id="bind"
-                  label={command('lore_auth_repository_binding_set')}
-                  onPress={() => {
-                    desk.popup.set(null)
-                    void desk.execute('lore_auth_repository_binding_set', { repositoryPath: desk.root(), ...account() })
-                  }}
-                />
-              </If>
-              <Action
-                id="logout"
-                label={command('lore_auth_logout')}
-                onPress={() => void desk.execute('lore_auth_logout', account())}
-              />
-            </View>
-          </View>
-        )}
-      </Each>
-    </Scroll>
-  )
-}
 
 function Search(p: { ui: UI; mode: 'commands' | 'search' | 'projects' }) {
   const { desk, word, t, command, state, controller } = p.ui
@@ -794,6 +172,9 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' | 'projects' }) {
         add('refresh-cw', t('refresh'), ws.root, () => void desk.refresh())
       }
       add('folder-open', t('openAnotherRepository'), word('repositories'), () => desk.showingPicker.set(true))
+      add('key-round', t('manageLoreAccounts'), t('clientSettings'), () =>
+        desk.popup.set({ kind: 'settings', page: 'accounts' })
+      )
       add('sliders-horizontal', t('clientSettings'), t('client'), () => desk.popup.set({ kind: 'settings' }))
       add('bell', t('operationHistory'), t('client'), () => desk.popup.set({ kind: 'activity' }))
       if (ws)
@@ -961,13 +342,12 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' | 'projects' }) {
 function Body(p: { ui: UI; panel: Popup }) {
   const { desk, command, word } = p.ui
   const panel = p.panel
-  if (panel.kind === 'tools') return <ToolsView ui={p.ui} />
+  if (panel.kind === 'tools') return <RepositorySettings ui={p.ui} initial={panel.initial} />
   if (panel.kind === 'graph') return <DependencyView ui={p.ui} args={panel.args} />
   if (panel.kind === 'about') return <About ui={p.ui} />
   if (panel.kind === 'form') return <FormPanel ui={p.ui} form={panel.form} />
   if (panel.kind === 'references') return <ObjectActions ui={p.ui} target={panel.target} />
-  if (panel.kind === 'settings') return <Settings ui={p.ui} />
-  if (panel.kind === 'accounts') return <Accounts ui={p.ui} />
+  if (panel.kind === 'settings') return <ClientSettings ui={p.ui} initial={panel.page} />
   if (panel.kind === 'log') return <FileLog ui={p.ui} path={panel.path} />
   if (panel.kind === 'search' || panel.kind === 'commands' || panel.kind === 'projects')
     return <Search ui={p.ui} mode={panel.kind} />
@@ -1017,10 +397,11 @@ function Body(p: { ui: UI; panel: Popup }) {
         </Scroll>
         <View class="gap-2 flex-row items-center">
           <View class="flex-1" />
-          <Action id="cancel" label={word('cancel')} onPress={() => desk.popup.set(null)} />
+          <Action id="cancel" label={word('cancel')} onPress={desk.closePanel} />
           <Action
             id="confirm"
-            primary
+            primary={panel.action.command !== 'lore_auth_clear'}
+            danger={panel.action.command === 'lore_auth_clear'}
             label={word('confirm')}
             disabled={!!desk.busy()}
             onPress={() => {
@@ -1038,8 +419,16 @@ export function Panels(p: { ui: UI }) {
   const searchPanel = (panel: Popup) => panel.kind === 'commands' || panel.kind === 'search'
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
   const wide = (kind: Popup['kind']) => kind === 'settings' || kind === 'tools'
+  // 原生对话框栈只允许最上方接收输入。保留下层的组件实例，取消确认才不会丢失草稿、选区和滚动位置。
+  const panels = computed(() => {
+    const top = desk.popup()
+    if (!top) return []
+    return top.kind === 'confirm' && top.parent ? [top.parent, top] : [top]
+  })
   function title(panel: Popup) {
     switch (panel.kind) {
+      case 'tools':
+        return p.ui.t('repositorySettings')
       case 'graph':
         return p.ui.t('dependencyGraphCanvas')
       case 'form':
@@ -1062,7 +451,7 @@ export function Panels(p: { ui: UI }) {
   }
   return (
     <View style={{ width: 0, height: 0 }}>
-      <Each of={desk.popup() ? [desk.popup()!] : []}>
+      <Each of={panels()}>
         {(panel) => (
           <If
             when={pointerPanel(panel())}
@@ -1072,7 +461,7 @@ export function Panels(p: { ui: UI }) {
                 animation={reduceMotion() ? 'none' : 'fade'}
                 closeOnEscape
                 closeOnBackdropPress
-                onCancel={() => desk.popup.set(null)}
+                onCancel={desk.closePanel}
                 accessibilityLabel={title(panel())}
                 style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
                 backdropStyle={{ backgroundColor: token('overlay'), backdropFilter: 'blur(4px)' }}
@@ -1091,21 +480,21 @@ export function Panels(p: { ui: UI }) {
                         ? 920
                         : panel().kind === 'tools'
                           ? Math.min(960, desk.width() - 64)
-                          : wide(panel().kind)
-                            ? Math.min(980, desk.width() - 80)
-                            : panel().kind === 'graph'
-                              ? 948
-                              : panel().kind === 'references'
-                                ? 370
-                                : 630,
+                          : panel().kind === 'graph'
+                            ? 948
+                            : panel().kind === 'references'
+                              ? 370
+                              : 630,
                     height: searchPanel(panel())
                       ? 494
-                      : wide(panel().kind)
-                        ? '90%'
-                        : panel().kind === 'graph'
-                          ? 608
-                          : 534,
-                    maxHeight: panel().kind === 'settings' ? 670 : panel().kind === 'tools' ? 700 : 800
+                      : panel().kind === 'settings'
+                        ? 670
+                        : panel().kind === 'tools'
+                          ? '93.5%'
+                          : panel().kind === 'graph'
+                            ? 608
+                            : 534,
+                    maxHeight: panel().kind === 'settings' ? '95%' : panel().kind === 'tools' ? 700 : 800
                   }}
                 >
                   <If when={!searchPanel(panel())}>
@@ -1130,20 +519,20 @@ export function Panels(p: { ui: UI }) {
                             borderColor: token('lineStrong')
                           }}
                         >
-                          <Icon name={panel().kind === 'settings' ? 'sliders-horizontal' : 'boxes'} size={18} />
+                          <Icon name={panel().kind === 'settings' ? 'sliders-horizontal' : 'database'} size={18} />
                         </View>
                       </If>
                       <View class="flex-1">
                         <If when={wide(panel().kind)}>
                           <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
-                            {panel().kind === 'settings' ? p.ui.t('client').toUpperCase() : desk.root()}
+                            {panel().kind === 'settings' ? p.ui.word('clientMark') : p.ui.word('toolMark')}
                           </Text>
                         </If>
                         <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
                           {title(panel())}
                         </Text>
                       </View>
-                      <Tool id="close-panel" icon="x" label={p.ui.t('close')} onPress={() => desk.popup.set(null)} />
+                      <Tool id="close-panel" icon="x" label={p.ui.t('close')} onPress={desk.closePanel} />
                     </View>
                   </If>
                   <View

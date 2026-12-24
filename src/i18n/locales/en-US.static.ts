@@ -275,6 +275,27 @@ const enUSStatic = {
     url: 'URL'
   },
   nativeUi: {
+    forceEdgeImpact:
+      'Cycle detection is disabled. Check the source and target before adding an edge that may create a cycle.',
+    fileObject: 'File',
+    invalidToolName: 'Name not saved. Tool names are limited to 128 bytes.',
+    invalidToolPath: 'Path not saved. Executable paths are limited to 4,096 bytes.',
+    invalidTemplate: 'Enter one argument per line, up to 64 lines and 4,096 bytes per line.',
+    configLookup: 'Reading repository settings…',
+    healImpact: 'Repair may replace repository data. Check that the target still matches the last verified path.',
+    viewExample: '# Exclude everything\\n**\\n# Include one subtree\\n!Content/Maps/',
+    viewDirty: 'Commit or clear local changes before applying view rules.',
+    sourceFacts: 'From the current Lore repository.',
+    toolMark: 'LORE REPOSITORY',
+    diagnosticBusy: 'Checking the repository…',
+    noDetails: 'No records to display.',
+    clientMark: 'CLIENT',
+    logoutImpact: 'Sign out of this account on the selected authentication service and remove its repository bindings.',
+    storeReadError: 'Unable to read shared storage. Refresh and try again.',
+    storeCreateImpact:
+      'Create shared storage for this server and make it the default. Existing repositories will not be moved.',
+    storePolicyImpact:
+      'Change the shared storage policy for new repositories. Existing repositories will not be moved.',
     viewRules: 'Selective sync',
     metadataTools: 'Metadata',
     limitHelp: 'Set how much data to preview per file. Larger files display size metadata only. Minimum 0.01 MiB.',
@@ -841,7 +862,7 @@ const enUSStatic = {
   clientSettingsGeneralDescription: 'Theme, sidebar, interface language, and preview limits',
   clientSettingsIdentityDescription: 'Default author details for new revisions',
   clientSettingsIntegrations: 'Integrations',
-  clientSettingsIntegrationsDescription: 'Configure desktop tools that compare files outside Lore.',
+  clientSettingsIntegrationsDescription: 'Choose external tools for comparing and merging files.',
   clientSettingsMaintenanceDescription: 'Updates and workspace defaults',
   clientSettingsStorage: 'Storage',
   clientSettingsStorageDescription: 'Shared content stores and local usage',
@@ -993,7 +1014,7 @@ const enUSStatic = {
   externalDiffPlaceholderHint: 'Optional title placeholders: {beforeLabel}, {afterLabel}. Arguments never use a Shell.',
   externalDiffTool: 'External Diff tool',
   externalDiffToolDescription:
-    'Existing local files are passed directly; revisions and missing versions use controlled temporary files.',
+    'Existing local files open directly. Revisions and missing versions use temporary files.',
   externalDiffToolName: 'Tool name',
   externalDiffTools: 'External Diff Tools',
   externalMerge: 'External Merge',
@@ -1002,7 +1023,7 @@ const enUSStatic = {
   externalMergeRequiresIncomingRevision:
     'The current conflict has no verifiable incoming revision for a four-way merge.',
   externalMergeToolDescription:
-    'BASE, LOCAL, and REMOTE are materialized from real revisions; MERGED uses the workspace file and preserves tool output.',
+    'BASE, LOCAL, and REMOTE use temporary files from the corresponding revisions. MERGED writes directly to the workspace file.',
   externalMergeTools: 'External Merge Tools',
   externalToolAvailable: 'Available',
   externalToolConfigurationIncomplete: 'The name, command, or required argument placeholders are incomplete.',

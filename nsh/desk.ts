@@ -3,6 +3,7 @@ import { createHash } from 'crypto'
 import { computed, signal } from 'nsh'
 
 import type { ReaderState, ReaderController } from '../src/features/native-reader'
+import { toolsToDetect, launchableTools, type ToolMode } from '../src/features/native-reader/externalTools'
 import type { AppLocale } from '../src/i18n/locales/zh-CN'
 import { nativePolicy, type NativeCalls } from '../src/services/lore/nativeCalls'
 import {
@@ -16,6 +17,7 @@ import {
 import { ReaderError } from '../src/services/lore/nativeReader'
 import { readString } from '../src/services/lore/utils'
 import { changeFileOperationPaths, changeFilePath } from '../src/shared/portable'
+import type { AvailableExternalTool } from '../src/types'
 import type {
   NativeDesktopOptions as Options,
   ChangeFile,
@@ -43,16 +45,28 @@ export interface Form {
   root: string
   preview?: NativeResult
 }
+export type SettingsPage = 'general' | 'accounts' | 'identity' | 'integrations' | 'storage' | 'maintenance'
+type SettingsPanel = { kind: 'settings'; page?: SettingsPage } | { kind: 'tools'; initial?: number }
 export type Popup =
+  | SettingsPanel
   | { kind: 'graph'; args: NativeCalls['lore_file_dependency_list'] }
   | { kind: 'form'; form: Form }
   | { kind: 'references'; target: Target; point?: { x: number; y: number } }
   | { kind: 'result'; command: Command; result: NativeResult; server?: string }
   | {
-      kind: 'tools' | 'settings' | 'activity' | 'search' | 'commands' | 'accounts' | 'about' | 'projects'
+      kind: 'activity' | 'search' | 'commands' | 'about' | 'projects'
     }
   | { kind: 'log'; path: string }
-  | { kind: 'confirm'; action: ActionSpec; impact: Word; root: string; pushBranch?: string }
+  | {
+      kind: 'confirm'
+      action: ActionSpec
+      impact: Word
+      root: string
+      pushBranch?: string
+      returnPage?: SettingsPage
+      returnTool?: number
+      parent?: SettingsPanel
+    }
 export const defaults: Options = {
   bindings: [],
   recentRoots: [],
@@ -116,6 +130,35 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   const root = computed(() => state().workspace?.root ?? '')
   const options = computed(() => state().prefs.desktop ?? defaults)
   const status = signal<StatusSnapshot | null>(null)
+  // 外部程序只按已配置模板探测，命中记录限于本次进程，不写入偏好。切换配置时废弃旧结果。
+  const detectedTools = signal<AvailableExternalTool[]>([])
+  const detecting = signal(false)
+  const detectionError = signal(false)
+  let detectionTimer: ReturnType<typeof setTimeout> | undefined
+  let toolTicket = 0
+  function detectTools(delay = 0) {
+    const ticket = ++toolTicket
+    if (detectionTimer) clearTimeout(detectionTimer)
+    detecting.set(true)
+    detectionError.set(false)
+    detectedTools.set([])
+    detectionTimer = setTimeout(async () => {
+      try {
+        const tools = toolsToDetect(options())
+        const results = tools.length
+          ? ((await gateway.call('lore_detect_external_tools', { tools })).value as AvailableExternalTool[])
+          : []
+        if (!disposed && ticket === toolTicket) detectedTools.set(results)
+      } catch {
+        if (!disposed && ticket === toolTicket) detectionError.set(true)
+      } finally {
+        if (!disposed && ticket === toolTicket) detecting.set(false)
+      }
+    }, delay)
+  }
+  function externalTools(mode: ToolMode) {
+    return launchableTools(options(), mode, detectedTools())
+  }
   const authorNames = signal(new Map<string, string>())
   let authorTicket = 0
   // 缓存以仓库和当前绑定账户为作用域，不能使用当前提交身份回填历史作者。
@@ -169,6 +212,10 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   }
   const tab = signal<Options['view']>('history')
   const popup = signal<Popup | null>(null)
+  const toolIndex = signal(0)
+  // 全局错误保留在工作区。只有在当前面板发起的操作失败时才在弹层内部同步展示错误。
+  const failedPanel = signal<Popup | null>(null)
+  const panelError = () => popup() !== null && popup() === failedPanel() && !!error()
   const error = signal('')
   const busy = signal<Command | null>(null)
   const loading = signal(false)
@@ -383,7 +430,14 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   async function run(action: ActionSpec, confirmed = false, owner = root()) {
     if (busy()) return
     const { command, args } = action
-    if ('repositoryPath' in args && args.repositoryPath !== root()) {
+    // 账户页可以在不切换当前仓库的情况下绑定另一个已打开的仓库。其他写入仍限于当前根目录。
+    const bindingTarget =
+      command === 'lore_auth_repository_binding_set' && 'repositoryPath' in args ? args.repositoryPath : undefined
+    if (
+      'repositoryPath' in args &&
+      args.repositoryPath !== root() &&
+      !(bindingTarget && options().openRoots.includes(bindingTarget))
+    ) {
       error.set('native_drift')
       return
     }
@@ -424,12 +478,12 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         drafts.delete(owner)
         committed.update((count) => count + 1)
       }
-      if (command === 'lore_auth_repository_binding_set' && 'authUrl' in args && 'userId' in args) {
-        const bindings = options().bindings.filter((item) => item.repositoryPath !== owner)
+      if (bindingTarget && 'authUrl' in args && 'userId' in args) {
+        const bindings = options().bindings.filter((item) => item.repositoryPath !== bindingTarget)
         if (args.authUrl && args.userId)
-          bindings.push({ repositoryPath: owner, userId: args.userId, authUrl: args.authUrl })
+          bindings.push({ repositoryPath: bindingTarget, userId: args.userId, authUrl: args.authUrl })
         save({ bindings })
-        authorNames.set(new Map())
+        if (bindingTarget === owner) authorNames.set(new Map())
       }
       if (command === 'lore_auth_login_interactive' || command === 'lore_auth_login_with_token') {
         // 登录可能改变自动选择的账户。已缓存的仓库上下文须重新建立，才能使本次登录生效。
@@ -484,6 +538,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         owner &&
         root() === owner &&
         'repositoryPath' in args &&
+        args.repositoryPath === owner &&
         ![
           'lore_open_workspace',
           'lore_open_workspace_file',
@@ -529,7 +584,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       if (mutates) {
         track(command, 'failed', owner, start, code)
         // 多步骤操作可能部分成功，失败也要重新向后端获取事实。
-        if (owner && root() === owner && 'repositoryPath' in args) {
+        if (owner && root() === owner && 'repositoryPath' in args && args.repositoryPath === owner) {
           const latest = await refresh()
           if (!prior && latest?.conflict) {
             activate('changes')
@@ -546,13 +601,30 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       progress.set('')
     }
   }
+  /** 只为设置页保留确认下方的原表单。保存的是面板入口引用，表单和输入内容始终留在组件内存中。
+   * 取消时原样恢复，确认后销毁表单并重新读数据，不把草稿写入持久化偏好。 */
+  function confirmSettings(request: Extract<Popup, { kind: 'confirm' }>) {
+    const parent = popup()
+    popup.set(parent?.kind === 'settings' || parent?.kind === 'tools' ? { ...request, parent } : request)
+  }
   async function execute<K extends Command>(command: K, args: NativeCalls[K], impact?: Word) {
     const action = { command, args }
     if (requiresConfirmation(action)) {
-      popup.set({ kind: 'confirm', action, root: root(), impact: impact ?? noteFor(command) })
+      const parent = popup()
+      confirmSettings({
+        kind: 'confirm',
+        action,
+        root: root(),
+        impact: impact ?? noteFor(command),
+        returnTool: parent?.kind === 'tools' ? toolIndex() : undefined
+      })
       return
     }
-    return run(action)
+    const panel = popup()
+    const result = await run(action)
+    if (panel && (panel.kind === 'settings' || panel.kind === 'tools') && popup() === panel)
+      failedPanel.set(error() ? panel : null)
+    return result
   }
   function stage(files: ChangeFile[], staged: boolean) {
     if (!files.length || busy() || status()?.conflict || status()?.root !== root()) return
@@ -566,11 +638,21 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     }
     return execute(staged ? 'lore_unstage' : 'lore_stage', { repositoryPath: root(), paths })
   }
+  /** 取消二次确认时回到用户发起操作的分类，避免把整个设置窗口一并关闭。 */
+  function closePanel() {
+    const panel = popup()
+    popup.set(panel?.kind === 'confirm' && panel.root === root() ? (panel.parent ?? null) : null)
+  }
   /** 提交与推送是两次独立的写入。提交后重新检查当前仓库、分支与冲突，再展示推送确认。
    * 取消第二个确认不会撤销已创建的本地修订，失败也不会覆盖第一个操作的记录。 */
   async function confirm(panel: Extract<Popup, { kind: 'confirm' }>) {
     popup.set(null)
     const result = await run(panel.action, true, panel.root)
+    if (panel.returnTool !== undefined && !disposed && !popup() && root() === panel.root)
+      popup.set({ kind: 'tools', initial: panel.returnTool })
+    if (panel.returnPage && !disposed && !popup() && root() === panel.root)
+      popup.set({ kind: 'settings', page: panel.returnPage })
+    if (error() && (panel.returnTool !== undefined || panel.returnPage)) failedPanel.set(popup())
     if (!result || error() || state().error || panel.action.command !== 'lore_commit' || !panel.pushBranch) return
     if (root() !== panel.root || status()?.branch !== panel.pushBranch || status()?.conflict || disposed || popup())
       return
@@ -581,12 +663,20 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     ++sequence
     clearInterval(timer)
     clearInterval(minute)
+    if (detectionTimer) clearTimeout(detectionTimer)
     if (noticeTimer) clearTimeout(noticeTimer)
     if (refreshTimer) clearTimeout(refreshTimer)
     flushLayout()
     void watch()
   }
   return {
+    detectedTools,
+    detecting,
+    detectionError,
+    detectTools,
+    externalTools,
+    panelError,
+    confirmSettings,
     width,
     now,
     root,
@@ -599,6 +689,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     overview,
     showOverview,
     popup,
+    toolIndex,
     error,
     notice,
     busy,
@@ -623,6 +714,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     makeForm,
     execute,
     confirm,
+    closePanel,
     context,
     run,
     stage,
