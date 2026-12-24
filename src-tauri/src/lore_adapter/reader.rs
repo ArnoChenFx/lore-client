@@ -456,6 +456,18 @@ pub struct DesktopOptions {
     pub hide_time: bool,
     #[serde(default)]
     pub local_tree: Option<bool>,
+    #[serde(default)]
+    pub repository_tab_customizations: Vec<RepositoryTabCustomization>,
+}
+
+/// NSH 与 Tauri 共用的项目标签展示覆盖。它只改变客户端显示，不能改写 Lore 仓库。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RepositoryTabCustomization {
+    pub repository_path: String,
+    pub name: Option<String>,
+    pub color: Option<String>,
+    pub icon: Option<String>,
 }
 
 fn preferences_path() -> Result<PathBuf, LoreCommandError> {

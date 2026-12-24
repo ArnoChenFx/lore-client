@@ -89,3 +89,13 @@ test('renders populated repository tools and keeps long values inside their colu
   await press('verify-repo')
   await waitContains('healedStagedState')
 })
+
+test('loads the remote repository directory inside the browser form', async () => {
+  const app = await open('./tests/Populated.tsx', { width: 1280, height: 720 })
+  await app.waitFor('id:history')
+  await app.press('id:server')
+  await app.waitFor('id:field-serverUrl')
+  await app.waitFor('text:meridian-world')
+  expect(app.texts().join(' ')).toContain('solstice-tools')
+  expect(app.count('id:remote-meridian-world')).toBe(1)
+})

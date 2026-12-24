@@ -61,7 +61,7 @@ test('switches between anchored pickers and toggles the pinned tree', async () =
 })
 
 test('dismisses search and the command palette from the focused keyboard', async () => {
-  const app = await open('./tests/Parity.tsx', { width: 1280, height: 720 })
+  const app = await open('./tests/Parity.tsx', { width: 1280, height: 720, platform: 'windows' })
   await app.waitFor('id:history')
   await app.press('id:commands')
   await app.type('id:query', 'meridian')
@@ -112,6 +112,20 @@ test('closes each picker on a repeated trigger or outside press without changing
   }
   await app.waitFor('id:text-diff')
 })
+
+test('restores repository tab context actions and persists its display color', async () => {
+  const app = await open('./tests/Parity.tsx', { width: 1280, height: 720, platform: 'windows' })
+  await app.waitFor('id:current-branch')
+  await app.press('id:switch-repository')
+  await app.waitFor('id:repo-meridian-world')
+  await app.rightClick('id:repo-meridian-world')
+  await app.waitFor('id:repository-tab-menu')
+  expect(app.count('id:tab-close')).toBe(1)
+  expect(app.count('id:tab-close-others')).toBe(1)
+  expect(app.count('id:tab-rename')).toBe(1)
+  await app.press('id:repository-tab-color-78a4ff')
+  expect(app.count('id:repository-tab-menu')).toBe(0)
+})
 test('hides the inspector and restores the selected patch and diff layout', async () => {
   const app = await open('./tests/Parity.tsx', { width: 1280, height: 720 })
   await app.waitFor('id:diff-options')
@@ -126,4 +140,17 @@ test('hides the inspector and restores the selected patch and diff layout', asyn
   await app.press('id:column-author')
   await app.waitFor('id:history-heading')
   expect(app.texts('id:history-heading')).not.toContain('作者')
+})
+
+test('closes command and settings dialogs when the backdrop is pressed', async () => {
+  const app = await open('./tests/Parity.tsx', { width: 1280, height: 720 })
+  await app.waitFor('id:history')
+  await app.press('id:commands')
+  await app.waitFor('id:query')
+  await app.press('id:dialog-dismiss-surface', { position: { x: 5, y: 5 } })
+  expect(app.count('id:query')).toBe(0)
+  await app.press('id:settings')
+  await app.waitFor('id:settings-general')
+  await app.press('id:dialog-dismiss-surface', { position: { x: 5, y: 5 } })
+  expect(app.count('id:settings-general')).toBe(0)
 })

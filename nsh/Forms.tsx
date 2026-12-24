@@ -150,6 +150,7 @@ export function FormPanel(p: { ui: UI; form: Form }) {
   )
   const validation = signal('')
   const reviewing = signal(false)
+  const remoteRequest = signal(0)
   const editingView = op === 'lore_repository_view_apply' || op === 'lore_repository_view_preview'
   const resetting = op === 'lore_branch_reset'
   const preflight = useRead(
@@ -188,6 +189,20 @@ export function FormPanel(p: { ui: UI; form: Form }) {
       }
       values.set({ ...spec.values, ...initial })
       return []
+    }
+  )
+  // 服务器浏览器打开后立即读取目录，切换地址或点击刷新才重新请求。
+  // 结果留在当前弹层内，避免先关闭表单再打开一个没有输入上下文的结果页。
+  const remoteList = useRead(
+    () => {
+      if (op !== 'lore_repository_list') return null
+      const serverUrl = readString(values().serverUrl).trim()
+      if (!serverUrl) return null
+      return JSON.stringify([serverUrl, readString(values().userId).trim() || null, remoteRequest()])
+    },
+    async (key) => {
+      const [serverUrl, userId] = JSON.parse(key) as [string, string | null, number]
+      return gateway.call('lore_repository_list', { serverUrl, userId })
     }
   )
   const fields = fieldsFor(op)
@@ -257,6 +272,10 @@ export function FormPanel(p: { ui: UI; form: Form }) {
       if (resetting && !preflight.value()?.includes(String(values().revision))) throw new Error()
     } catch {
       validation.set('native_invalid_request')
+      return
+    }
+    if (op === 'lore_repository_list') {
+      remoteRequest.update((n) => n + 1)
       return
     }
     if (op === 'lore_file_dependency_list') {
@@ -424,6 +443,17 @@ export function FormPanel(p: { ui: UI; form: Form }) {
             </View>
           )}
         </Each>
+        <If when={op === 'lore_repository_list'}>
+          <If when={remoteList.loading()}>
+            <Note text={word('loading')} />
+          </If>
+          <If when={remoteList.error()}>
+            <Note text={word('unavailable')} />
+          </If>
+          <If when={remoteList.value()}>
+            {(result) => <ResultRows ui={ui} result={result()} command={op} server={readString(values().serverUrl)} />}
+          </If>
+        </If>
         <If when={preview()}>{(result) => <ResultRows ui={ui} result={result()} command={op} />}</If>
       </Scroll>
       <If when={validation()}>
@@ -437,7 +467,13 @@ export function FormPanel(p: { ui: UI; form: Form }) {
         <Action
           id="submit-form"
           primary
-          label={needsReview && !preview() ? word('previewFirst') : ui.command(op)}
+          label={
+            op === 'lore_repository_list'
+              ? word('refresh')
+              : needsReview && !preview()
+                ? word('previewFirst')
+                : ui.command(op)
+          }
           disabled={!!desk.busy() || reviewing() || invalidPreview() || preflight.loading() || !!preflight.error()}
           onPress={() => void submit()}
         />

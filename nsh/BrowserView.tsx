@@ -44,18 +44,22 @@ export function BrowserView(p: { ui: UI }) {
   cleanup(() => {
     ++generation
   })
-  async function read(path: string, version = generation) {
-    if (version !== generation || loading().has(path)) return
+  async function read(path: string, version = generation, publish = true): Promise<WorkspaceDirectoryEntry[] | null> {
+    if (version !== generation || loading().has(path)) return null
     loading.set(new Set(loading()).add(path))
     try {
       const entries = await gateway.directory(desk.root(), path)
-      if (generation !== version) return
-      directories.set(new Map(directories()).set(path, entries))
+      if (generation !== version) return null
+      // 刷新时由调用方暂存所有层级，最后一次性替换快照。这样展开目录不会
+      // 在根目录、第一层和第二层返回之间连续重排可见列表。
+      if (publish) directories.set(new Map(directories()).set(path, entries))
       const next = new Set(errors())
       next.delete(path)
       errors.set(next)
+      return entries
     } catch {
       if (generation === version) errors.set(new Set(errors()).add(path))
+      return null
     } finally {
       if (generation === version) {
         const next = new Set(loading())
@@ -74,25 +78,24 @@ export function BrowserView(p: { ui: UI }) {
       const old = directories()
       loading.set(new Set())
       errors.set(new Set())
-      await read('', version)
-      if (version !== generation || errors().has('')) return
-      const kept = new Map<string, WorkspaceDirectoryEntry[]>([['', directories().get('') ?? []]])
+      const rootEntries = await read('', version, false)
+      if (version !== generation || !rootEntries || errors().has('')) return
+      const kept = new Map<string, WorkspaceDirectoryEntry[]>([['', rootEntries]])
       for (const path of open) {
         if (version !== generation) return
         const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
         if (!kept.get(parent)?.some((child) => child.kind === 'directory' && child.path === path)) continue
-        await read(path, version)
+        const entries = await read(path, version, false)
         if (version !== generation) return
-        const entries = directories().get(path)
         if (entries && !errors().has(path)) kept.set(path, entries)
       }
       // 刷新时仍被选中的文件即使位于折叠目录，也要重新获取其父目录的数据。
       const current = selectedPath()
       const parent = current.includes('/') ? current.slice(0, current.lastIndexOf('/')) : ''
       if (current && old.has(parent) && !kept.has(parent)) {
-        await read(parent, version)
+        const entries = await read(parent, version, false)
         if (version !== generation) return
-        if (!errors().has(parent)) kept.set(parent, directories().get(parent) ?? [])
+        if (entries && !errors().has(parent)) kept.set(parent, entries)
       }
       if (version === generation) {
         // 展开请求可能发生在刷新期间，保留这次刷新开始后用户打开的新目录。

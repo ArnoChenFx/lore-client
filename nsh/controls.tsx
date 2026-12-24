@@ -77,6 +77,9 @@ export function Check(p: {
       disabled={!!p.disabled}
       class="gap-2 flex-row items-center"
       style={{ height: 29, opacity: p.disabled ? 0.55 : 1 }}
+      hoverStyle={{ backgroundColor: token('hover') }}
+      focusVisibleStyle={{ backgroundColor: token('chosen') }}
+      activeStyle={{ backgroundColor: token('press') }}
     >
       <View
         class="items-center justify-center"

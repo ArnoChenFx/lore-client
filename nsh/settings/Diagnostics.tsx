@@ -153,7 +153,7 @@ export function Diagnostics(p: { ui: UI }) {
         <Caption text={t('advancedDiagnostics')} strong />
         <Caption muted text={t('advancedDiagnosticsDescription')} />
       </View>
-      <View class="gap-3 flex-row">
+      <View class="gap-3 flex-row" style={{ minWidth: 0 }}>
         <Box grow title={t('repositoryStateVerification')} icon="file-search">
           <Caption text={t('repositoryRelativePathOptional')} />
           <FieldInput
@@ -236,9 +236,9 @@ export function Diagnostics(p: { ui: UI }) {
       </View>
       <View class="gap-3 flex-row">
         <Box grow title={t('repositoryStateDump')} icon="file-code">
-          <View class="gap-2 flex-row">
-            <View class="gap-1 flex-1">
-              <Caption text={t('revision')} />
+          <View class="gap-2 flex-row" style={{ minWidth: 0 }}>
+            <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+              <Caption text={t('revision')} lines={1} />
               <FieldInput
                 id="dump-revision"
                 label={t('revision')}
@@ -247,8 +247,8 @@ export function Diagnostics(p: { ui: UI }) {
                 set={(v) => dumpRevision.set(v)}
               />
             </View>
-            <View class="gap-1 flex-1">
-              <Caption text={t('repositoryRelativePathOptional')} />
+            <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+              <Caption text={t('repositoryRelativePathOptional')} lines={1} />
               <FieldInput
                 id="dump-path"
                 label={t('repositoryRelativePathOptional')}

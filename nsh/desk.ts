@@ -84,7 +84,8 @@ export const defaults: Options = {
   flatHistory: true,
   diffTool: '',
   mergeTool: '',
-  watch: false
+  watch: false,
+  repositoryTabCustomizations: []
 }
 
 export function failure(error: unknown) {

@@ -106,6 +106,12 @@ mountSample(true, {
           totalSizeBytes: stores.reduce((sum, row) => sum + row.sizeBytes, 0),
           stores
         })
+      case 'lore_repository_list':
+        return events(
+          event('repositoryListEntry', { id: 'remote-meridian', name: 'meridian-world' }),
+          event('repositoryListEntry', { id: 'remote-solstice', name: 'solstice-tools' }),
+          event('repositoryListEntry', { id: 'remote-atlas', name: 'atlas-materials' })
+        )
       case 'lore_shared_store_list':
         return ok({
           instancesRequested: args.includeInstances,

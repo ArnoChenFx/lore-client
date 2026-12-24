@@ -1,8 +1,10 @@
 import { View, Text, Scroll, Overlay, signal, computed, token, setColorScheme, colorScheme, type ViewRef } from 'nsh'
+import { Input } from 'nsh/base'
 import { currentWindow } from 'nsh/desktop'
 
 import { pathName, rail } from '../src/features/native-reader/layout'
 import { reorderProjects } from '../src/features/native-reader/navigation'
+import { isRepositoryAccentColor, REPOSITORY_TAB_COLOR_MATRIX, repositoryAccentFromIndex } from '../src/shared/portable'
 import { useRead } from './Preview'
 import { References } from './References'
 import { Count, Filter, Icon, Menu, Tool, type MenuItem, type Glyph } from './Surface'
@@ -25,10 +27,51 @@ export function changeLanguage(ui: UI) {
 function Projects(p: { ui: UI; close: () => void; add: () => void }) {
   const { desk, word, t } = p.ui
   const filter = signal('')
+  const menuPath = signal<string | null>(null)
+  const menuPoint = signal<{ x: number; y: number } | null>(null)
+  const renamePath = signal<string | null>(null)
+  const renameValue = signal('')
+  const menuSelection = computed(() => {
+    const path = menuPath(),
+      point = menuPoint()
+    return path && point ? { path, point } : null
+  })
   const roots = computed(() =>
     desk.options().openRoots.filter((path) => path.toLowerCase().includes(filter().trim().toLowerCase()))
   )
+  const customization = (path: string) =>
+    (desk.options().repositoryTabCustomizations ?? []).find((item) => item.repositoryPath === path)
+  const displayName = (path: string) => customization(path)?.name || pathName(path)
+  const displayColor = (path: string, index: number) => {
+    const selected = customization(path)?.color
+    return isRepositoryAccentColor(selected) ? selected : repositoryAccentFromIndex(index)
+  }
+  function saveCustomization(path: string, patch: { name?: string | null; color?: string | null }) {
+    const current = desk.options().repositoryTabCustomizations ?? []
+    const existing = current.find((item) => item.repositoryPath === path)
+    const name = patch.name === undefined ? existing?.name : patch.name?.trim().slice(0, 80) || undefined
+    const color =
+      patch.color === undefined ? existing?.color : isRepositoryAccentColor(patch.color) ? patch.color : undefined
+    const next = current.filter((item) => item.repositoryPath !== path)
+    if (name || color) next.push({ repositoryPath: path, name, color })
+    desk.save({ repositoryTabCustomizations: next })
+  }
+  function closeMenu() {
+    menuPath.set(null)
+    menuPoint.set(null)
+    renamePath.set(null)
+  }
+  function rename(path: string) {
+    renamePath.set(path)
+    renameValue.set(displayName(path))
+    menuPath.set(path)
+  }
+  function finishRename(path: string) {
+    saveCustomization(path, { name: renameValue() })
+    closeMenu()
+  }
   const choose = (path: string) => {
+    closeMenu()
     p.close()
     if (path !== desk.root()) void desk.open(path)
   }
@@ -95,8 +138,12 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
               testID={'repo-' + path()}
               role="button"
               focusable
-              accessibilityLabel={path()}
+              accessibilityLabel={displayName(path())}
               onPress={() => choose(path())}
+              onContextMenu={(e) => {
+                menuPath.set(path())
+                menuPoint.set(e.pagePosition)
+              }}
               dragValue={path()}
               canDrop={(source) =>
                 typeof source === 'string' && source !== path() && desk.options().openRoots.includes(source)
@@ -124,13 +171,13 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
                   width: 7,
                   height: 7,
                   borderRadius: 4,
-                  backgroundColor: token((['primary', 'local', 'chart-2', 'remote', 'tag'] as const)[index() % 5])
+                  backgroundColor: displayColor(path(), index())
                 }}
               />
               <Icon name="boxes" />
               <View class="flex-1">
                 <Text style={{ color: token('foreground'), fontSize: 13, fontWeight: '600', numberOfLines: 1 }}>
-                  {pathName(path())}
+                  {displayName(path())}
                 </Text>
                 <Text
                   style={{
@@ -160,10 +207,174 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
             </View>
           )}
         </Each>
-        <If when={!roots().length}>
-          <Text class="p-3 text-muted-foreground text-xs">{t('nativeNoMatches')}</Text>
-        </If>
       </Scroll>
+      <If when={!roots().length}>
+        <Text class="p-3 text-muted-foreground text-xs">{t('nativeNoMatches')}</Text>
+      </If>
+      <If when={menuSelection()}>
+        {(selection) => {
+          const path = selection().path
+          const custom = customization(path)
+          const items: MenuItem[] = [
+            {
+              id: 'tab-close',
+              label: t('closeRepositoryTab'),
+              icon: 'x',
+              run: () => {
+                closeMenu()
+                p.close()
+                void desk.closeTab(path)
+              }
+            },
+            {
+              id: 'tab-close-others',
+              label: t('closeOtherRepositoryTabs'),
+              icon: 'files',
+              disabled: roots().length <= 1,
+              run: () => {
+                closeMenu()
+                p.close()
+                desk.save({ openRoots: [path] })
+                if (desk.root() !== path) void desk.open(path)
+              }
+            },
+            {
+              id: 'tab-close-all',
+              label: t('closeAllRepositoryTabs'),
+              icon: 'x',
+              separate: true,
+              run: () => {
+                closeMenu()
+                p.close()
+                void desk.closeTab(desk.root())
+              }
+            },
+            {
+              id: 'tab-rename',
+              label: t('renameRepositoryTab'),
+              icon: 'pencil',
+              separate: true,
+              run: () => rename(path)
+            }
+          ]
+          if (custom?.name) {
+            items.push({
+              id: 'tab-restore-name',
+              label: t('restoreRepositoryTabName'),
+              icon: 'history',
+              run: () => {
+                saveCustomization(path, { name: null })
+                closeMenu()
+              }
+            })
+          }
+          return (
+            <Menu
+              anchor={selection().point}
+              id="repository-tab-menu"
+              width={260}
+              close={closeMenu}
+              items={items}
+              keyboard
+            >
+              <View style={{ padding: 8, borderTopWidth: 1, borderColor: token('border') }}>
+                <Text style={{ fontSize: 11, color: token('muted-foreground'), marginBottom: 6 }}>
+                  {t('repositoryTabColor')}
+                </Text>
+                <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
+                  <Each of={REPOSITORY_TAB_COLOR_MATRIX.flat()} key={(color) => color}>
+                    {(color) => (
+                      <View
+                        role="button"
+                        focusable
+                        testID={'repository-tab-color-' + color().slice(1)}
+                        accessibilityLabel={color()}
+                        style={{
+                          width: 22,
+                          height: 22,
+                          borderRadius: 11,
+                          backgroundColor: color(),
+                          borderWidth: 2,
+                          borderColor: custom?.color === color() ? token('foreground') : 'transparent'
+                        }}
+                        hoverStyle={{ borderColor: token('foreground') }}
+                        focusVisibleStyle={{ borderColor: token('focus') }}
+                        onPress={() => {
+                          saveCustomization(path, { color: color() })
+                          closeMenu()
+                        }}
+                      />
+                    )}
+                  </Each>
+                </View>
+                <View
+                  role="button"
+                  focusable
+                  testID="repository-tab-color-auto"
+                  accessibilityLabel={t('automaticRepositoryTabColor')}
+                  class="gap-2 flex-row items-center"
+                  style={{ height: 30, marginTop: 7, borderTopWidth: 1, borderColor: token('border') }}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                  onPress={() => {
+                    saveCustomization(path, { color: null })
+                    closeMenu()
+                  }}
+                >
+                  <Icon name="history" size={14} />
+                  <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+                    {t('automaticRepositoryTabColor')}
+                  </Text>
+                  <If when={!custom?.color}>
+                    <Icon name="check" tone="brand" size={14} />
+                  </If>
+                </View>
+                <If when={renamePath() === path}>
+                  <View class="gap-2" style={{ paddingTop: 7, borderTopWidth: 1, borderColor: token('border') }}>
+                    <Input
+                      testID="repository-tab-rename"
+                      value={renameValue()}
+                      accessibilityLabel={t('renameRepositoryTab')}
+                      autoCorrect={false}
+                      style={{
+                        height: 30,
+                        paddingHorizontal: 8,
+                        borderWidth: 1,
+                        borderRadius: 3,
+                        borderColor: token('border'),
+                        color: token('foreground'),
+                        backgroundColor: token('input'),
+                        fontSize: 12
+                      }}
+                      focusStyle={{ borderColor: token('focus') }}
+                      hoverStyle={{ borderColor: token('focus') }}
+                      onChange={(e) => renameValue.set(e.value)}
+                      onSubmit={() => finishRename(path)}
+                    />
+                    <View
+                      role="button"
+                      focusable
+                      accessibilityLabel={word('save')}
+                      class="items-center justify-center"
+                      style={{
+                        height: 28,
+                        borderWidth: 1,
+                        borderRadius: 3,
+                        borderColor: token('focus'),
+                        backgroundColor: token('primary')
+                      }}
+                      hoverStyle={{ backgroundColor: token('primaryHover') }}
+                      onPress={() => finishRename(path)}
+                    >
+                      <Text style={{ fontSize: 12, color: token('primary-foreground') }}>{word('save')}</Text>
+                    </View>
+                  </View>
+                </If>
+              </View>
+            </Menu>
+          )
+        }}
+      </If>
     </View>
   )
 }

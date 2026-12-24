@@ -1387,6 +1387,8 @@ export interface NativeDesktopOptions {
   hideAuthor?: boolean
   hideTime?: boolean
   localTree?: boolean | null
+  /** NSH 项目选择器中的显示覆盖，路径与 Tauri 共用同一稳定身份。 */
+  repositoryTabCustomizations?: RepositoryTabCustomization[]
 }
 export interface NativeReaderPreferences {
   desktop?: NativeDesktopOptions | null

@@ -148,6 +148,7 @@ export function Split(p: { ui: UI; left: () => ReturnType<typeof View>; right: (
         minSize={320}
         fixed={!desk.options().inspectorCollapsed}
         size={desk.options().inspectorCollapsed ? undefined : preferred()}
+        class="border-border border-r"
         onResize={(e) => {
           if (!desk.options().inspectorCollapsed) desk.resize({ primaryWidth: e.size })
         }}

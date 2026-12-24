@@ -418,7 +418,7 @@ export function Panels(p: { ui: UI }) {
   const { desk, word, command } = p.ui
   const searchPanel = (panel: Popup) => panel.kind === 'commands' || panel.kind === 'search'
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
-  const wide = (kind: Popup['kind']) => kind === 'settings' || kind === 'tools'
+  const wide = (kind: Popup['kind']) => kind === 'settings' || kind === 'tools' || kind === 'about'
   // 原生对话框栈只允许最上方接收输入。保留下层的组件实例，取消确认才不会丢失草稿、选区和滚动位置。
   const panels = computed(() => {
     const top = desk.popup()
@@ -462,86 +462,109 @@ export function Panels(p: { ui: UI }) {
                 closeOnEscape
                 closeOnBackdropPress
                 onCancel={desk.closePanel}
+                onOpenChange={(event) => {
+                  if (!event.open) desk.closePanel()
+                }}
+                backdropTestID="dialog-backdrop"
                 accessibilityLabel={title(panel())}
                 style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
                 backdropStyle={{ backgroundColor: token('overlay'), backdropFilter: 'blur(4px)' }}
               >
                 <View
-                  testID="dialog-body"
-                  style={{
-                    backgroundColor: token('sheet'),
-                    borderWidth: 1,
-                    borderColor: token('lineStrong'),
-                    borderRadius: 7,
-                    overflow: 'hidden',
-                    width: searchPanel(panel())
-                      ? 560
-                      : panel().kind === 'settings'
-                        ? 920
-                        : panel().kind === 'tools'
-                          ? Math.min(960, desk.width() - 64)
-                          : panel().kind === 'graph'
-                            ? 948
-                            : panel().kind === 'references'
-                              ? 370
-                              : 630,
-                    height: searchPanel(panel())
-                      ? 494
-                      : panel().kind === 'settings'
-                        ? 670
-                        : panel().kind === 'tools'
-                          ? '93.5%'
-                          : panel().kind === 'graph'
-                            ? 608
-                            : 534,
-                    maxHeight: panel().kind === 'settings' ? '95%' : panel().kind === 'tools' ? 700 : 800
-                  }}
+                  style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
                 >
-                  <If when={!searchPanel(panel())}>
-                    <View
-                      class="gap-3 flex-row items-center"
-                      style={{
-                        height: wide(panel().kind) ? 64 : 48,
-                        paddingHorizontal: 14,
-                        borderBottomWidth: 1,
-                        borderColor: token('border')
-                      }}
-                    >
-                      <If when={wide(panel().kind)}>
-                        <View
-                          class="items-center justify-center"
-                          style={{
-                            height: 36,
-                            width: 36,
-                            borderRadius: 5,
-                            backgroundColor: token('secondary'),
-                            borderWidth: 1,
-                            borderColor: token('lineStrong')
-                          }}
-                        >
-                          <Icon name={panel().kind === 'settings' ? 'sliders-horizontal' : 'database'} size={18} />
-                        </View>
-                      </If>
-                      <View class="flex-1">
-                        <If when={wide(panel().kind)}>
-                          <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
-                            {panel().kind === 'settings' ? p.ui.word('clientMark') : p.ui.word('toolMark')}
-                          </Text>
-                        </If>
-                        <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
-                          {title(panel())}
-                        </Text>
-                      </View>
-                      <Tool id="close-panel" icon="x" label={p.ui.t('close')} onPress={desk.closePanel} />
-                    </View>
-                  </If>
                   <View
+                    testID="dialog-dismiss-surface"
+                    style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
+                    onPress={desk.closePanel}
+                  />
+                  <View
+                    testID="dialog-body"
                     style={{
-                      flex: 1,
-                      padding: panel().kind === 'settings' || panel().kind === 'tools' || searchPanel(panel()) ? 0 : 16
+                      backgroundColor: token('sheet'),
+                      borderWidth: 1,
+                      borderColor: token('lineStrong'),
+                      borderRadius: 7,
+                      overflow: 'hidden',
+                      width: searchPanel(panel())
+                        ? 560
+                        : panel().kind === 'settings'
+                          ? 920
+                          : panel().kind === 'tools'
+                            ? Math.min(960, desk.width() - 64)
+                            : panel().kind === 'graph'
+                              ? 948
+                              : panel().kind === 'references'
+                                ? 370
+                                : 630,
+                      height: searchPanel(panel())
+                        ? 494
+                        : panel().kind === 'settings'
+                          ? 670
+                          : panel().kind === 'tools'
+                            ? '93.5%'
+                            : panel().kind === 'graph'
+                              ? 608
+                              : 534,
+                      maxHeight: panel().kind === 'settings' ? '95%' : panel().kind === 'tools' ? 700 : 800
                     }}
                   >
-                    <Body ui={p.ui} panel={panel()} />
+                    <If when={!searchPanel(panel())}>
+                      <View
+                        class="gap-3 flex-row items-center"
+                        style={{
+                          height: wide(panel().kind) ? 64 : 48,
+                          paddingHorizontal: 14,
+                          borderBottomWidth: 1,
+                          borderColor: token('border')
+                        }}
+                      >
+                        <If when={wide(panel().kind)}>
+                          <View
+                            class="items-center justify-center"
+                            style={{
+                              height: 36,
+                              width: 36,
+                              borderRadius: 5,
+                              backgroundColor: token('secondary'),
+                              borderWidth: 1,
+                              borderColor: token('lineStrong')
+                            }}
+                          >
+                            <Icon
+                              name={
+                                panel().kind === 'settings'
+                                  ? 'sliders-horizontal'
+                                  : panel().kind === 'tools'
+                                    ? 'database'
+                                    : 'circle-question-mark'
+                              }
+                              size={18}
+                            />
+                          </View>
+                        </If>
+                        <View class="flex-1">
+                          <If when={wide(panel().kind)}>
+                            <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
+                              {panel().kind === 'settings' ? p.ui.word('clientMark') : p.ui.word('toolMark')}
+                            </Text>
+                          </If>
+                          <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
+                            {title(panel())}
+                          </Text>
+                        </View>
+                        <Tool id="close-panel" icon="x" label={p.ui.t('close')} onPress={desk.closePanel} />
+                      </View>
+                    </If>
+                    <View
+                      style={{
+                        flex: 1,
+                        padding:
+                          panel().kind === 'settings' || panel().kind === 'tools' || searchPanel(panel()) ? 0 : 16
+                      }}
+                    >
+                      <Body ui={p.ui} panel={panel()} />
+                    </View>
                   </View>
                 </View>
               </Dialog>
@@ -575,7 +598,7 @@ export function Panels(p: { ui: UI }) {
 }
 
 function About(p: { ui: UI }) {
-  const { word, gateway, desk } = p.ui
+  const { word, t, gateway, desk } = p.ui
   const info = useRead(
     () => true,
     async () => ({
@@ -601,27 +624,83 @@ function About(p: { ui: UI }) {
     }
   }
   return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ gap: 14 }}>
-      <Image src={icon} style={{ width: 56, height: 56 }} />
-      <Text class="text-foreground text-xl font-semibold">{appInfo().name + '  ' + appInfo().version}</Text>
-      <If when={info.value()}>
-        {(data) => (
-          <View class="gap-2">
-            <Text class="text-foreground text-sm">
-              {'Lore ' + data().runtime.libraryVersion + ' · ' + data().runtime.sourceRevision.slice(0, 12)}
-            </Text>
-            <Text class="text-muted-foreground text-xs" style={{ userSelect: 'text' }}>
-              {data().logs.directory}
-            </Text>
-          </View>
-        )}
-      </If>
-      <View class="gap-2 flex-row">
-        <Action id="project" label={word('project')} onPress={() => void link('application_open_project_repository')} />
-        <Action id="releases" label={word('releases')} onPress={() => void link('application_open_project_releases')} />
-        <Action id="logs" label={word('logs')} onPress={() => void link('application_log_open_directory')} />
+    <Scroll style={{ flex: 1 }} contentStyle={{ padding: 24, gap: 16 }}>
+      <View
+        class="gap-3 flex-row items-center"
+        style={{ paddingBottom: 14, borderBottomWidth: 1, borderColor: token('border') }}
+      >
+        <Image src={icon} style={{ width: 64, height: 64 }} />
+        <View class="gap-1 flex-1">
+          <Text class="text-foreground font-semibold" style={{ fontSize: 18 }}>
+            {appInfo().name}
+          </Text>
+          <Text class="text-muted-foreground text-xs">{appInfo().version}</Text>
+          <Text class="text-muted-foreground text-xs">{t('nativeDesktopClientLoreVersion_58a8')}</Text>
+        </View>
+      </View>
+      <View class="gap-2" style={{ padding: 12, borderWidth: 1, borderColor: token('border'), borderRadius: 4 }}>
+        <Text class="text-foreground text-sm font-semibold">{t('applicationVersion')}</Text>
+        <View class="gap-2 flex-row">
+          <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
+            {t('applicationVersion')}
+          </Text>
+          <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+            {appInfo().version}
+          </Text>
+        </View>
+        <If when={info.value()}>
+          {(data) => (
+            <>
+              <View class="gap-2 flex-row">
+                <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
+                  Lore Core
+                </Text>
+                <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+                  {data().runtime.libraryVersion}
+                </Text>
+              </View>
+              <View class="gap-2 flex-row">
+                <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
+                  {t('sourceRevision')}
+                </Text>
+                <Text class="text-foreground text-xs" style={{ flex: 1, fontFamily: 'monospace' }}>
+                  {data().runtime.sourceRevision.slice(0, 12)}
+                </Text>
+              </View>
+              <View class="gap-2 flex-row">
+                <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
+                  {word('logs')}
+                </Text>
+                <Text class="text-foreground text-xs" style={{ flex: 1, userSelect: 'text' }}>
+                  {data().logs.directory}
+                </Text>
+              </View>
+            </>
+          )}
+        </If>
+      </View>
+      <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
+        <Action
+          id="project"
+          glyph="code"
+          label={word('project')}
+          onPress={() => void link('application_open_project_repository')}
+        />
+        <Action
+          id="releases"
+          glyph="external-link"
+          label={word('releases')}
+          onPress={() => void link('application_open_project_releases')}
+        />
+        <Action
+          id="logs"
+          glyph="folder-open"
+          label={word('logs')}
+          onPress={() => void link('application_log_open_directory')}
+        />
         <Action
           id="updates"
+          glyph="refresh-cw"
           label={word('update')}
           onPress={() => void promptForUpdate().catch(() => failed.set(true))}
         />

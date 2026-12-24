@@ -84,8 +84,8 @@ export function Recovery(p: { ui: UI }) {
       <View class="gap-2 flex-row">
         <View style={{ width: 296 }}>
           <Box>
-            <View class="gap-2 flex-row items-end">
-              <View class="gap-1 flex-1">
+            <View class="gap-2 flex-row items-end" style={{ minWidth: 0 }}>
+              <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
                 <Caption text={t('revisionNumber')} />
                 <FieldInput
                   id="find-number"
@@ -107,12 +107,12 @@ export function Recovery(p: { ui: UI }) {
           </Box>
         </View>
         <Box grow>
-          <View class="gap-2 flex-row items-end">
-            <View class="gap-1 flex-1">
+          <View class="gap-2 flex-row items-end" style={{ minWidth: 0 }}>
+            <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
               <Caption text={t('metadataKey')} />
               <FieldInput id="find-key" label={t('metadataKey')} value={key()} set={(v) => key.set(v)} placeholder="" />
             </View>
-            <View class="gap-1 flex-1">
+            <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
               <Caption text={t('metadataValueOptional')} />
               <FieldInput
                 id="find-value"

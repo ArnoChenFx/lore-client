@@ -206,6 +206,7 @@ export function Menu(p: {
   switchMenu?: (direction: number) => void
   width?: number
   keyboard?: boolean
+  children?: ReturnType<typeof View>
 }) {
   const items = computed(() => p.items)
   const group = focusGroup(
@@ -300,6 +301,7 @@ export function Menu(p: {
               </View>
             )}
           </Each>
+          {p.children}
         </Scroll>
       </View>
     </Overlay>

@@ -86,6 +86,7 @@ export function Choice(p: {
         borderColor: token('lineStrong'),
         backgroundColor: token('sheet')
       }}
+      itemClass="hover:bg-accent focus:bg-chosen"
       itemStyle={{ fontSize: 12, color: token('foreground'), padding: 7 }}
       trigger={
         <View class="px-2 gap-1 flex-row items-center" style={{ height: 30 }} tooltip={<Hint text={title()} />}>

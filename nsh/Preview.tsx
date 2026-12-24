@@ -39,11 +39,31 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
   const side = signal(0)
   const frame = signal('')
   const unavailable = signal(false)
+  // 原生 Canvas 在收到新的 data URL 后会异步加载图片。先预取再替换当前帧，
+  // 保留上一帧直到新帧可绘制，避免相机拖动时出现空白闪烁。
+  let frameTicket = 0
+  let mounted = true
   const model = p.ui.gateway.openModel(id, (image) => {
-    if (image !== null) frame.set(image)
-    unavailable.set(image === null)
+    const ticket = ++frameTicket
+    if (image === null) {
+      unavailable.set(true)
+      return
+    }
+    void Image.prefetch(image)
+      .then(() => {
+        if (!mounted || ticket !== frameTicket) return
+        frame.set(image)
+        unavailable.set(false)
+      })
+      .catch(() => {
+        if (mounted && ticket === frameTicket) unavailable.set(true)
+      })
   })
-  cleanup(() => model.close())
+  cleanup(() => {
+    mounted = false
+    ++frameTicket
+    model.close()
+  })
   const yaw = signal(0.6),
     pitch = signal(0.38),
     zoom = signal(1)
@@ -234,6 +254,7 @@ export interface Side {
 }
 function Pane(p: { ui: UI; side: Side; label?: string; report: (bytes: number | undefined) => void }) {
   const page = signal(0)
+  const displayed = signal<AssetData | null>(null)
   const source = computed(() => {
     const { root, options, epoch } = p.ui.desk
     const o = options()
@@ -257,27 +278,32 @@ function Pane(p: { ui: UI; side: Side; label?: string; report: (bytes: number | 
       return value
     }
   )
+  // 刷新或翻页期间继续保留上一份已完成内容。请求失败时也保留最后一帧，
+  // 只有初次加载才显示占位，避免文件状态变化让预览区域整块闪烁。
+  effect(() => {
+    const value = request.value()
+    if (value) displayed.set(value)
+  })
+  const data = () => displayed()
   return (
     <View class="border-border flex-1 border-r">
       <View class="bg-card gap-1 px-2 flex-row items-center" style={{ height: 34 }}>
         <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1 }}>
-          {p.label ?? request.value()?.mime ?? p.ui.word('loading')}
+          {p.label ?? data()?.mime ?? p.ui.word('loading')}
         </Text>
-        <If when={request.value()}>
-          {(data) => <Text class="text-muted-foreground text-xs">{formatBytes(data().size)}</Text>}
-        </If>
+        <If when={data()}>{(data) => <Text class="text-muted-foreground text-xs">{formatBytes(data().size)}</Text>}</If>
       </View>
-      <If when={request.loading()}>
+      <If when={request.loading() && !data()}>
         <Note text={p.ui.t('loading')} />
       </If>
-      <If when={request.error()}>
+      <If when={request.error() && !data()}>
         <Note text={p.ui.word('unavailable')} />
       </If>
-      <If when={request.value()}>
-        {(data) => (
+      <If when={data()}>
+        {(value) => (
           <View class="flex-1">
-            <AssetBody ui={p.ui} data={data()} />
-            <If when={(data().pages ?? 1) > 1}>
+            <AssetBody ui={p.ui} data={value()} />
+            <If when={(value().pages ?? 1) > 1}>
               <View class="gap-1 px-2 py-1 flex-row items-center">
                 <Action
                   id="previous-page"
@@ -286,12 +312,12 @@ function Pane(p: { ui: UI; side: Side; label?: string; report: (bytes: number | 
                   disabled={page() === 0}
                   onPress={() => page.update((n) => Math.max(0, n - 1))}
                 />
-                <Text class="text-foreground text-xs">{page() + 1 + ' / ' + data().pages}</Text>
+                <Text class="text-foreground text-xs">{page() + 1 + ' / ' + value().pages}</Text>
                 <Action
                   id="next-page"
                   label="›"
                   hint={p.ui.word('next')}
-                  disabled={page() + 1 >= (data().pages ?? 1)}
+                  disabled={page() + 1 >= (value().pages ?? 1)}
                   onPress={() => page.update((n) => n + 1)}
                 />
               </View>
@@ -304,8 +330,9 @@ function Pane(p: { ui: UI; side: Side; label?: string; report: (bytes: number | 
 }
 
 export function AssetComparison(p: { ui: UI; before?: Side; after?: Side; standalone?: boolean }) {
-  // 按路径与两端不可变修订重建页码、旋转和加载状态，避免文件 A 的页码落在文件 B 上。
-  const id = computed(() => JSON.stringify([p.ui.desk.root(), p.before, p.after, p.ui.desk.epoch()]))
+  // 只有文件或不可变修订变化时才重建 Pane。工作区刷新由 Pane 内部重新读取，
+  // 保留已显示的预览内容，避免文件状态变化时卸载整个预览区域。
+  const id = computed(() => JSON.stringify([p.ui.desk.root(), p.before, p.after]))
   return (
     <Each of={[id()]}>
       {() => {

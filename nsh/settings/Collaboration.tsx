@@ -87,9 +87,9 @@ export function Dependencies(p: { ui: UI }) {
             set={(v) => roots.set(v)}
             placeholder={t('dependencyRootFilesPlaceholder')}
           />
-          <View class="gap-2 flex-row">
-            <View class="gap-1 flex-1">
-              <Caption text={t('dependencyTagsOptional')} />
+          <View class="gap-2 flex-row" style={{ minWidth: 0 }}>
+            <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+              <Caption text={t('dependencyTagsOptional')} lines={1} />
               <FieldInput
                 id="dependency-filter"
                 label={t('dependencyTagsOptional')}
@@ -99,8 +99,8 @@ export function Dependencies(p: { ui: UI }) {
                 mono
               />
             </View>
-            <View style={{ width: 86, gap: 4 }}>
-              <Caption text={t('dependencyDepthLimit')} />
+            <View style={{ width: 104, flexShrink: 0, gap: 4 }}>
+              <Caption text={t('dependencyDepthLimit')} lines={1} />
               <FieldInput
                 id="dependency-depth"
                 label={t('dependencyDepthLimit')}
