@@ -1,10 +1,9 @@
 import i18next from 'i18next'
-import { Image, Scroll, Text, View, cleanup, computed, locale, setColorScheme, signal, token, colorScheme } from 'nsh'
+import { Image, Text, View, cleanup, computed, locale, setColorScheme, signal, token } from 'nsh'
 import { Input, ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { FileDialog } from 'nsh/desktop'
 
 import { createReader, initialReaderState } from '../src/features/native-reader'
-import { reorderProjects } from '../src/features/native-reader/navigation'
 import en from '../src/i18n/locales/en-US'
 import zh from '../src/i18n/locales/zh-CN'
 import type { Gateway, Command } from '../src/services/lore/nativeGateway'
@@ -12,12 +11,16 @@ import type { ReaderApi } from '../src/services/lore/nativeReader'
 import type icon from './assets/lore.png'
 import { BrowserView } from './BrowserView'
 import { ChangesView } from './ChangesView'
+import { Chrome, StatusBar } from './Chrome'
 import { createDesk, type Field, type Word } from './desk'
 import { History } from './History'
 import { Inspector } from './Inspector'
-import { ToolsView, Panels } from './Panels'
+import { Panels } from './Panels'
+import { ReferenceOverview } from './ReferenceOverview'
 import { References } from './References'
+import { Icon, Tool } from './Surface'
 import { Action, reason, type UI, type Label } from './ui'
+import { Split } from './Workspace'
 
 /** 每个宿主拥有自己的 i18next 实例，只引入资源和纯逻辑，不导入 React Provider。 */
 function translations() {
@@ -63,16 +66,22 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     word,
     field,
     command,
+    justNow: () => tr.t('status.justNow', { lng: language() }),
     count: (name, count) => tr.t('status.' + name, { lng: language(), count })
   }
   const path = signal('')
   const switching = desk.showingPicker
   const { root, options, tab, busy } = desk
   const showWelcome = () => !root() || switching()
-  const labels = (key: string) => key.split(/[\\/]/).filter(Boolean).at(-1) ?? key
   const open = async (directory: string) => {
     await desk.open(directory)
-    if (!switching()) path.set('')
+    if (!state().error && !switching()) path.set('')
+    else if (state().error === 'reader_unmanaged') {
+      // 只对探测结果明确为普通目录的路径给出初始化表单，不自动执行写入。
+      path.set(directory)
+      controller.dismiss()
+      desk.form('lore_repository_initialize', { directoryPath: directory })
+    }
   }
   async function choose() {
     try {
@@ -160,277 +169,161 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
         return
     }
   }
-  // 只有本窗口中仍然打开的路径才是拖放目标。快捷键沿用同一顺序更新逻辑。
-  const moveProject = (source: unknown, target: string, after: boolean) => {
-    if (disable()) return
-    const roots = options().openRoots
-    const next = reorderProjects(roots, source, target, after)
-    if (next !== roots) desk.save({ openRoots: next })
-  }
-  const tabs = ['browse', 'history', 'changes', 'tools'] as const
   const errorVisible = () => !!error() || !!desk.notice()
   return (
     <View
       class="bg-background flex-1"
+      onLayout={(e) => desk.width.set(e.bounds.size.width)}
+      style={{ borderWidth: 1, borderColor: token('border') }}
       onKeyDown={(e) => {
         if (!e.isComposing) navigate(e.key, e.modifiers.control || e.modifiers.platform)
       }}
     >
-      <View class="bg-card border-border px-3 gap-2 flex-row items-center border-b" style={{ height: 48 }}>
-        <Image src={props.icon} style={{ width: 24, height: 24 }} />
-        <Text class="text-foreground font-semibold" style={{ fontSize: 14 }}>
-          Lore Native
-        </Text>
-        <If when={!showWelcome()}>
-          <Action
-            id="switch-repository"
-            label={labels(root())}
-            hint={root()}
-            onPress={() => desk.popup.set({ kind: 'projects' })}
-            disabled={disable()}
-          />
-          <If when={!state().prefs.sidebar || tab() !== 'history'}>
-            <Action
-              id="current-branch"
-              label={state().workspace?.branch || t('noAttachedBranch')}
-              hint={t('nativeNavigate')}
-              onPress={() => {
-                controller.configure({ sidebar: true })
-                desk.activate('history')
-              }}
-            />
-          </If>
-          <Action id="refresh" label={t('refresh')} disabled={disable()} onPress={() => void desk.refresh()} />
-          <Action
-            id="sync"
-            label={command('lore_sync') + (state().workspace?.behind ? ' ↓' + state().workspace?.behind : '')}
-            disabled={disable() || !!desk.status()?.conflict}
-            onPress={() => desk.form('lore_sync')}
-          />
-          <Action
-            id="push"
-            label={command('lore_push') + (state().workspace?.ahead ? ' ↑' + state().workspace?.ahead : '')}
-            disabled={disable()}
-            onPress={() => desk.form('lore_push')}
-          />
-        </If>
-        <View class="flex-1" />
-        <Action id="search" label={word('search')} onPress={() => desk.popup.set({ kind: 'search' })} />
-        <Action id="activity" label={word('operations')} onPress={() => desk.popup.set({ kind: 'activity' })} />
-        <Action id="settings" label={word('openConfig')} onPress={() => desk.popup.set({ kind: 'settings' })} />
-        <Action
-          id="language"
-          label={t(language() === 'zh-CN' ? 'englishLanguageName' : 'simplifiedChinese')}
-          hint={t('nativeLanguage')}
-          disabled={!state().ready}
-          onPress={() => controller.configure({ language: language() === 'zh-CN' ? 'en-US' : 'zh-CN' })}
-        />
-        <Action
-          id="theme"
-          label={t(colorScheme() === 'dark' ? 'light' : 'dark')}
-          hint={t('nativeNextTheme')}
-          disabled={!state().ready}
-          onPress={() => {
-            const theme = colorScheme() === 'dark' ? 'light' : 'dark'
-            setColorScheme(theme)
-            controller.configure({ theme })
-          }}
-        />
-      </View>
-      <If when={options().openRoots.length > 0}>
-        <View class="border-border gap-2 px-3 flex-row items-center border-b" style={{ height: 39 }}>
-          <Scroll horizontal style={{ flex: 1 }} contentStyle={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
-            <Each of={options().openRoots}>
-              {(item) => (
-                <View
-                  class="gap-1 data-drag-over:bg-accent flex-row"
-                  testID={'tab-' + item()}
-                  dragValue={item()}
-                  canDrop={(value) =>
-                    typeof value === 'string' && value !== item() && options().openRoots.includes(value)
-                  }
-                  onDrop={(e) => moveProject(e.value, item(), e.x >= e.width / 2)}
-                  onKeyDown={(e) => {
-                    if (!e.modifiers.alt || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return
-                    const roots = options().openRoots
-                    const next = e.key === 'ArrowRight'
-                    const target = roots[roots.indexOf(item()) + (next ? 1 : -1)]
-                    if (target) moveProject(item(), target, next)
-                  }}
-                >
-                  <Action
-                    id={'repo-' + item()}
-                    label={labels(item())}
-                    hint={item()}
-                    active={item() === root()}
-                    disabled={disable()}
-                    onPress={() => {
-                      if (item() === root()) switching.set(false)
-                      else void open(item())
-                    }}
-                  />
-                  <Action
-                    id={'close-' + item()}
-                    label="×"
-                    hint={word('closeTab')}
-                    disabled={disable()}
-                    onPress={() => void desk.closeTab(item())}
-                  />
-                </View>
-              )}
-            </Each>
-          </Scroll>
-          <Action
-            id="add-repository"
-            label="＋"
-            hint={word('newTab')}
-            disabled={disable()}
-            onPress={() => {
-              dismiss()
-              switching.set(true)
-            }}
-          />
-        </View>
-      </If>
-      <If when={!showWelcome()}>
-        <View class="border-border px-3 gap-2 flex-row items-center border-b" style={{ height: 43 }}>
-          <Each of={tabs}>
-            {(item) => (
-              <Action
-                id={'view-' + item()}
-                active={tab() === item()}
-                label={
-                  word(item()) +
-                  (item() === 'changes' && desk.status()?.changes.length ? ' · ' + desk.status()!.changes.length : '')
-                }
-                onPress={() => desk.activate(item())}
-              />
-            )}
-          </Each>
-          <View class="flex-1" />
-          <If when={tab() === 'history'}>
-            <Action
-              id="all-branches"
-              label={word('allBranches')}
-              onPress={() => desk.popup.set({ kind: 'allBranches' })}
-            />
-            <Action id="all-tags" label={word('allTags')} onPress={() => desk.popup.set({ kind: 'allTags' })} />
-            <Action
-              id="sidebar"
-              label={state().prefs.sidebar ? t('hideBranchSidebar') : t('showBranchSidebar')}
-              onPress={() => controller.configure({ sidebar: !state().prefs.sidebar })}
-            />
-          </If>
-          <Action id="commands" label={word('commands')} onPress={() => desk.popup.set({ kind: 'commands' })} />
-          <Action
-            id="repo-settings"
-            label={word('config')}
-            onPress={() => desk.form('lore_repository_config_update')}
-          />
-        </View>
-      </If>
-      <If when={errorVisible()}>
-        <View class="border-border gap-2 px-4 py-2 flex-row items-center border-b">
-          <Text style={{ flex: 1, fontSize: 13, color: token(error() ? 'destructive' : 'foreground') }}>
-            {error() ? errorText() : word(desk.notice() ?? 'done')}
-          </Text>
-          <Action id="dismiss" label={t('close')} onPress={dismiss} />
-        </View>
-      </If>
+      <Chrome ui={ui} welcome={showWelcome()} choose={() => void choose()} />
       {/* 仓库标识变化时重建目录、草稿与选区。同一仓库刷新只更新事实，不丢掉正在输入的内容。 */}
       <If
         when={showWelcome()}
         else={
           <Each of={[root()]} key={(path) => path}>
             {() => (
-              <View class="flex-1">
-                <If when={tab() === 'history'}>
-                  <ResizablePanelGroup
-                    style={{ flex: 1 }}
-                    handleThumbStyle={{ display: 'none' }}
-                    handleAccessibilityLabel={t('resizeTheInspector')}
-                  >
-                    <ResizablePanel
-                      visible={state().prefs.sidebar}
-                      fixed
-                      size={state().prefs.sidebarWidth}
-                      minSize={170}
-                      maxSize={400}
-                      onResize={(e) => controller.resize({ sidebarWidth: e.size })}
-                    >
-                      <If when={state().prefs.sidebar}>
-                        <References ui={ui} />
-                      </If>
-                    </ResizablePanel>
-                    <ResizablePanel minSize={345}>
-                      <History ui={ui} />
-                    </ResizablePanel>
-                    <ResizablePanel
-                      fixed
-                      minSize={488}
-                      size={state().prefs.inspectorWidth}
-                      onResize={(e) => controller.resize({ inspectorWidth: e.size })}
-                    >
-                      <Inspector ui={ui} />
-                    </ResizablePanel>
-                  </ResizablePanelGroup>
-                </If>
-                <If when={tab() === 'changes'}>
-                  <ChangesView ui={ui} />
-                </If>
-                <If when={tab() === 'browse'}>
-                  <BrowserView ui={ui} />
-                </If>
-                <If when={tab() === 'tools'}>
-                  <ToolsView ui={ui} />
-                </If>
-              </View>
+              <ResizablePanelGroup
+                style={{ flex: 1 }}
+                handleThumbStyle={{ display: 'none' }}
+                handleAccessibilityLabel={t('resizeTheSidebar')}
+              >
+                <ResizablePanel
+                  visible={state().prefs.sidebar}
+                  fixed
+                  size={state().prefs.sidebarWidth}
+                  minSize={190}
+                  maxSize={390}
+                  onResize={(e) => controller.resize({ sidebarWidth: e.size })}
+                >
+                  <If when={state().prefs.sidebar}>
+                    <References ui={ui} />
+                  </If>
+                </ResizablePanel>
+                <ResizablePanel minSize={670}>
+                  <If when={tab() === 'history'}>
+                    <Split
+                      ui={ui}
+                      left={() => (
+                        <View class="flex-1">
+                          <If when={desk.overview()} else={<History ui={ui} />}>
+                            {(tab) => <ReferenceOverview ui={ui} tags={tab() === 'allTags'} />}
+                          </If>
+                        </View>
+                      )}
+                      right={() => <Inspector ui={ui} />}
+                    />
+                  </If>
+                  <If when={tab() === 'changes'}>
+                    <ChangesView ui={ui} />
+                  </If>
+                  <If when={tab() === 'browse'}>
+                    <BrowserView ui={ui} />
+                  </If>
+                </ResizablePanel>
+              </ResizablePanelGroup>
             )}
           </Each>
         }
       >
-        <View class="flex-1 items-center justify-center">
-          <View style={{ width: 620, gap: 15 }}>
-            <Image src={props.icon} style={{ width: 52, height: 52 }} />
-            <Text class="text-foreground font-semibold" style={{ fontSize: 23 }}>
-              {t('nativeBrowseTitle')}
+        <View class="flex-1 items-center justify-center" testID="welcome">
+          <View class="items-center" style={{ width: 600, gap: 10 }}>
+            <Image src={props.icon} style={{ width: 96, height: 96, marginBottom: 9 }} />
+            <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
+              {t('loreWorkspace')}
             </Text>
-            <Text class="text-muted-foreground text-sm">{word('caption')}</Text>
-            <Input
-              testID="repo-path"
-              value={path()}
-              placeholder={t('nativeFolderPrompt')}
-              accessibilityLabel={t('nativeFolderPrompt')}
-              style={{
-                height: 38,
-                fontSize: 14,
-                borderWidth: 1,
-                paddingHorizontal: 10,
-                borderRadius: 5,
-                borderColor: token('border'),
-                color: token('foreground'),
-                backgroundColor: token('card')
-              }}
-              onChange={(e) => path.set(e.value)}
-              onSubmit={(e) => void open(e.text)}
-              focusStyle={{ borderColor: token('focus') }}
-            />
-            <View class="gap-2 flex-row items-center">
-              <Action id="choose-folder" label={t('nativeFolder')} onPress={() => void choose()} disabled={disable()} />
+            <Text class="text-foreground font-semibold" style={{ fontSize: 22 }}>
+              {t('openOrInitializeALoreProject')}
+            </Text>
+            <View class="gap-2 flex-row items-center" style={{ marginTop: 12 }}>
+              <View
+                testID="choose-folder"
+                role="button"
+                focusable
+                disabled={disable()}
+                accessibilityLabel={t('chooseAProjectDirectory')}
+                class="gap-2 px-4 flex-row items-center"
+                style={{
+                  height: 38,
+                  borderRadius: 4,
+                  borderWidth: 1,
+                  borderColor: token('lineStrong'),
+                  backgroundColor: token('secondary')
+                }}
+                hoverStyle={{ backgroundColor: token('hover'), borderColor: token('focus') }}
+                focusVisibleStyle={{ borderColor: token('focus') }}
+                onPress={() => void choose()}
+              >
+                <Icon name="folder-open" size={16} />
+                <Text class="text-foreground text-xs font-semibold">{t('chooseAProjectDirectory')}</Text>
+              </View>
+              <View
+                testID="server"
+                role="button"
+                focusable
+                disabled={disable()}
+                accessibilityLabel={t('browseRemoteRepositories')}
+                class="gap-2 px-4 flex-row items-center"
+                style={{
+                  height: 38,
+                  borderRadius: 4,
+                  borderWidth: 1,
+                  borderColor: token('border'),
+                  backgroundColor: token('panel')
+                }}
+                hoverStyle={{ backgroundColor: token('hover'), borderColor: token('focus') }}
+                focusVisibleStyle={{ borderColor: token('focus') }}
+                onPress={() => desk.form('lore_repository_list')}
+              >
+                <Icon name="cloud-cog" size={16} />
+                <Text class="text-foreground text-xs">{t('browseRemoteRepositories')}</Text>
+              </View>
+            </View>
+            <View class="gap-1 flex-row items-center">
+              <Icon name="shield-check" size={13} tone="muted-foreground" />
+              <Text style={{ fontSize: 11, color: token('muted-foreground') }}>
+                {t('ordinaryDirectoriesAskConfirmationFirst_9abc')}
+              </Text>
+            </View>
+            <View class="gap-2 flex-row items-center" style={{ width: 480, marginTop: 10 }}>
+              <Input
+                testID="repo-path"
+                value={path()}
+                placeholder={t('nativeFolderPrompt')}
+                accessibilityLabel={t('nativeFolderPrompt')}
+                style={{
+                  flex: 1,
+                  height: 31,
+                  fontSize: 12,
+                  borderWidth: 1,
+                  paddingHorizontal: 9,
+                  borderRadius: 3,
+                  borderColor: token('border'),
+                  color: token('foreground'),
+                  backgroundColor: token('input')
+                }}
+                onChange={(e) => path.set(e.value)}
+                onSubmit={(e) => void open(e.text)}
+                focusStyle={{ borderColor: token('focus') }}
+                hoverStyle={{ borderColor: token('focus') }}
+              />
               <Action
                 id="open"
-                primary
                 label={word('open')}
-                onPress={() => void open(path())}
                 disabled={!state().ready || !path() || disable()}
+                onPress={() => void open(path())}
               />
+            </View>
+            <View class="gap-2 flex-row items-center">
               <Action
                 id="initialize"
                 label={word('initialize')}
                 onPress={() => desk.form('lore_repository_initialize', { directoryPath: path() })}
               />
               <Action id="clone" label={word('clone')} onPress={() => desk.form('lore_repository_clone')} />
-              <Action id="server" label={word('server')} onPress={() => desk.form('lore_repository_list')} />
               <Action id="accounts" label={word('accounts')} onPress={() => desk.popup.set({ kind: 'accounts' })} />
               <If when={root()}>
                 <Action
@@ -443,43 +336,66 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                 />
               </If>
             </View>
-            <If when={options().recentRoots.length > 0}>
-              <Text class="text-muted-foreground text-xs">{word('recent')}</Text>
-              <Each of={options().recentRoots.slice(0, 4)}>
-                {(r) => (
-                  <View class="flex-row">
-                    <Action id={'recent-' + r()} label={r()} onPress={() => void open(r())} />
-                  </View>
-                )}
-              </Each>
+            <If when={options().recentRoots.length}>
+              <View style={{ marginTop: 6, width: 480, gap: 4 }}>
+                <Text style={{ fontSize: 11, color: token('muted-foreground') }}>{word('recent')}</Text>
+                <Each of={options().recentRoots.slice(0, 3)}>
+                  {(item) => (
+                    <View
+                      role="button"
+                      focusable
+                      accessibilityLabel={item()}
+                      testID={'recent-' + item()}
+                      class="gap-2 px-2 flex-row items-center"
+                      style={{ height: 28, borderRadius: 3 }}
+                      hoverStyle={{ backgroundColor: token('hover') }}
+                      focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                      onPress={() => void open(item())}
+                    >
+                      <Icon name="boxes" size={13} />
+                      <Text
+                        class="text-foreground text-xs"
+                        style={{ flex: 1, numberOfLines: 1, textOverflow: 'ellipsis-start' }}
+                      >
+                        {item()}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
             </If>
           </View>
         </View>
       </If>
-      <View class="bg-card border-border px-3 gap-3 flex-row items-center border-t" style={{ height: 28 }}>
-        <Text class="text-muted-foreground text-xs" style={{ flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-          {root()}
-        </Text>
-        <If when={state().busy}>{(phase) => <Text class="text-foreground text-xs">{t(busyKeys[phase()])}</Text>}</If>
-        <If when={busy()}>
-          {(current) => (
-            <Text class="text-foreground text-xs">
-              {command(current()) + ' ' + word('running') + ' ' + desk.progress()}
-            </Text>
-          )}
-        </If>
-        <If when={state().workspace}>
-          {(workspace) => (
-            <Text class="text-muted-foreground text-xs">
-              {t(
-                ({ unauthorized: 'nativeNeedsAuth', local: 'local', online: 'online', offline: 'offline' } as const)[
-                  workspace().remoteState
-                ]
-              )}
-            </Text>
-          )}
-        </If>
-      </View>
+      {/* Toast 不能占用主布局高度，避免完成写入时列表和分隔线跳动。 */}
+      <If when={errorVisible()}>
+        <View
+          testID="notice"
+          class="gap-2 p-3 flex-row items-center"
+          role="alert"
+          style={{
+            position: 'absolute',
+            bottom: 38,
+            right: 16,
+            width: 376,
+            borderRadius: 5,
+            borderWidth: 1,
+            borderColor: token('lineStrong'),
+            backgroundColor: token('sheet'),
+            zIndex: 5
+          }}
+        >
+          <Icon
+            name={error() || desk.notice() === 'conflictChanged' ? 'triangle-alert' : 'circle-check'}
+            tone={error() ? 'destructive' : desk.notice() === 'conflictChanged' ? 'alert' : 'success'}
+          />
+          <Text style={{ flex: 1, fontSize: 12, lineHeight: 18, color: token('foreground') }}>
+            {error() ? errorText() : word(desk.notice() ?? 'done')}
+          </Text>
+          <Tool id="dismiss" label={t('close')} icon="x" onPress={dismiss} />
+        </View>
+      </If>
+      <StatusBar ui={ui} pending={state().busy ? t(busyKeys[state().busy!]) : ''} />
       <Panels ui={ui} />
     </View>
   )

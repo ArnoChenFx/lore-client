@@ -13,13 +13,13 @@ export const DEFAULT_READER_PREFERENCES: NativeReaderPreferences = {
   language: null,
   theme: 'system',
   sidebar: false,
-  split: true,
+  split: false,
   inspector: 'changes',
-  tree: false,
+  tree: true,
   lastRoot: null,
-  sidebarWidth: 220,
-  inspectorWidth: 680,
-  filesWidth: 210
+  sidebarWidth: 227,
+  inspectorWidth: 620,
+  filesWidth: 223
 }
 
 export interface ReaderState {

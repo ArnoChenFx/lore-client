@@ -1378,6 +1378,12 @@ export interface NativeDesktopOptions {
   diffTool: string
   mergeTool: string
   flatHistory: boolean
+  /** 中栏独立记忆宽度，空值随窗口和工具栏自动对齐。历史列显隐不影响查询。 */
+  primaryWidth?: number | null
+  inspectorCollapsed?: boolean
+  hideAuthor?: boolean
+  hideTime?: boolean
+  localTree?: boolean | null
 }
 export interface NativeReaderPreferences {
   desktop?: NativeDesktopOptions | null

@@ -7,9 +7,10 @@ import type { Command } from '../src/services/lore/nativeGateway'
 import { changeFilePath, changeFileOperationPaths } from '../src/shared/portable'
 import { failure, type Target } from './desk'
 import { useRead } from './Preview'
+import { Menu, type Glyph } from './Surface'
 import { Action, Note, type UI, focusGroup } from './ui'
 
-export function ObjectActions(p: { ui: UI; target: Target }) {
+export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; y: number } }) {
   const { desk, command, word, state, controller, gateway } = p.ui
   const { branch, revision, tag, files, path } = p.target
   const ws = state().workspace!
@@ -262,6 +263,55 @@ export function ObjectActions(p: { ui: UI; target: Target }) {
         )
       }
     }
+  }
+  // 指针触发的菜单跟随点击位置并避开视口边缘。键盘和显式操作按钮也可打开同一套动作。
+  if (p.point) {
+    const icons = {
+      locate: 'history',
+      'copy-revision': 'copy',
+      'copy-path': 'copy',
+      'copy-branch': 'copy',
+      'copy-tag': 'copy',
+      checkout: 'git-branch',
+      merge: 'git-merge',
+      lore_tag_create: 'tag',
+      lore_tag_update: 'pencil',
+      lore_branch_create_from: 'git-branch-plus',
+      tree: 'folder-tree',
+      stage: 'plus',
+      discard: 'history',
+      'history-file': 'history',
+      'open-file': 'file',
+      reveal: 'folder-open',
+      'save-patch': 'download',
+      push: 'arrow-up'
+    } satisfies Record<string, Glyph>
+    return (
+      <Menu
+        id="object-menu"
+        anchor={p.point}
+        width={p.ui.language() === 'zh-CN' ? 233 : 304}
+        close={close}
+        keyboard
+        items={rows.map((row) => ({
+          id: 'object-' + row.id,
+          label: row.text,
+          disabled: row.disabled,
+          run: row.onPress,
+          icon: Object.hasOwn(icons, row.id) ? icons[row.id as keyof typeof icons] : undefined,
+          separate: [
+            'checkout',
+            'delete-tag',
+            'lore_branch_create_from',
+            'lore_revision_info',
+            'discard',
+            'open-file',
+            'lore_lock_file_status',
+            'save-patch'
+          ].includes(row.id)
+        }))}
+      />
+    )
   }
   const focus = focusGroup(
     () => rows.length,

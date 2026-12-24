@@ -388,6 +388,18 @@ pub struct DesktopOptions {
     pub diff_tool: String,
     pub merge_tool: String,
     pub flat_history: bool,
+    // 旧的原生偏好只记录检查器宽度。首次使用紧凑布局时从窗口宽度求中栏默认值，
+    // 只有用户实际调整了分隔线才保存固定值。None 表示继续随窗口自适应。
+    #[serde(default)]
+    pub primary_width: Option<f64>,
+    #[serde(default)]
+    pub inspector_collapsed: bool,
+    #[serde(default)]
+    pub hide_author: bool,
+    #[serde(default)]
+    pub hide_time: bool,
+    #[serde(default)]
+    pub local_tree: Option<bool>,
 }
 
 fn preferences_path() -> Result<PathBuf, LoreCommandError> {
@@ -454,6 +466,9 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
             || !(0.10..=0.90).contains(&options.stage_split)
             || !(0.01..=2048.0).contains(&options.binary_limit)
             || options.context_lines > 100
+            || options
+                .primary_width
+                .is_some_and(|value| !value.is_finite() || value <= 0.)
             || options.changes_width <= 0.
             || options.browser_width <= 0.
             || options.server.contains(['@', '?', '#'])
@@ -537,6 +552,32 @@ mod tests {
         assert!(branches[2].archived);
         assert_eq!(branches[2].branch_point.as_deref(), Some("ab"));
         assert!(branches[0].branch_point.is_none());
+    }
+
+    #[test]
+    fn desktop_layout_migrates_missing_columns_and_validates_widths() {
+        let mut value = serde_json::json!({
+            "language":null,"theme":"system","sidebar":false,"split":false,"inspector":"changes","tree":true,
+            "lastRoot":null,"sidebarWidth":224,"inspectorWidth":620,"filesWidth":220,
+            "desktop":{"openRoots":[],"recentRoots":[],"view":"history","identity":"","server":"lore://127.0.0.1:41337",
+            "stageSplit":0.56,"changesWidth":380,"browserWidth":345,"contextLines":3,"ignoreWhitespace":false,
+            "binaryDiff":true,"binaryLimit":20,"watch":false,"diffTool":"","mergeTool":"","flatHistory":false}
+        });
+        let read = |v: &Value| decode_preferences(&serde_json::to_vec(v).unwrap());
+        let old = read(&value).unwrap().desktop.unwrap();
+        assert!(
+            old.primary_width.is_none()
+                && !old.hide_author
+                && !old.hide_time
+                && !old.inspector_collapsed
+        );
+        value["desktop"]["primaryWidth"] = serde_json::json!(504);
+        value["desktop"]["hideAuthor"] = serde_json::json!(true);
+        let saved = read(&value).unwrap().desktop.unwrap();
+        assert_eq!(saved.primary_width, Some(504.));
+        assert!(saved.hide_author);
+        value["desktop"]["primaryWidth"] = serde_json::json!(-1);
+        assert!(read(&value).is_err());
     }
 
     #[test]

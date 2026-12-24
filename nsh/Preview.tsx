@@ -232,7 +232,7 @@ export interface Side {
   path: string
   revision?: string
 }
-function Pane(p: { ui: UI; side: Side; label: string; report: (bytes: number | undefined) => void }) {
+function Pane(p: { ui: UI; side: Side; label?: string; report: (bytes: number | undefined) => void }) {
   const page = signal(0)
   const source = computed(() => {
     const { root, options, epoch } = p.ui.desk
@@ -261,7 +261,7 @@ function Pane(p: { ui: UI; side: Side; label: string; report: (bytes: number | u
     <View class="border-border flex-1 border-r">
       <View class="bg-card gap-1 px-2 flex-row items-center" style={{ height: 34 }}>
         <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1 }}>
-          {p.label}
+          {p.label ?? request.value()?.mime ?? p.ui.word('loading')}
         </Text>
         <If when={request.value()}>
           {(data) => <Text class="text-muted-foreground text-xs">{formatBytes(data().size)}</Text>}
@@ -331,7 +331,7 @@ export function AssetComparison(p: { ui: UI; before?: Side; after?: Side; standa
                   <Pane
                     ui={p.ui}
                     report={(size) => after.set(size)}
-                    label={p.standalone ? side().path : p.ui.word('after')}
+                    label={p.standalone ? undefined : p.ui.word('after')}
                     side={side()}
                   />
                 )}
@@ -347,15 +347,38 @@ export function AssetComparison(p: { ui: UI; before?: Side; after?: Side; standa
   )
 }
 
-export function TextPatch(p: { ui: UI; patch: string }) {
+/** 两个视图都使用宿主的虚拟化差异渲染器。行号、词内变化、增删条和内容共享主题。 */
+export function TextPatch(p: { ui: UI; patch: string; path?: string }) {
   return (
     <If when={p.patch} else={<Note text={p.ui.word('noDiff')} />}>
       <DiffView
+        testID="text-diff"
         patch={p.patch}
+        indicators="bars"
+        inline="word"
+        highlighting
+        language={/\.(ini|json|jsonc)$/i.test(p.path ?? '') ? 'json' : p.path?.split('.').at(-1)}
+        fontFamily="monospace"
+        contentInset={{ top: 7 }}
+        styles={{
+          separator: { height: 1, paddingVertical: 0, backgroundColor: token('lineSoft') },
+          side: { backgroundColor: token('code') },
+          content: { color: token('foreground'), paddingHorizontal: 10 },
+          gutter: { backgroundColor: token('subtle') },
+          lineNumber: { color: token('muted-foreground'), fontSize: 11 },
+          lineNumberAdded: { color: token('plusInk') },
+          lineNumberDeleted: { color: token('minusInk') },
+          lineAdded: { backgroundColor: token('addition') },
+          lineDeleted: { backgroundColor: token('deletion') },
+          indicatorAdded: { color: token('success'), backgroundColor: token('success') },
+          indicatorDeleted: { color: token('destructive'), backgroundColor: token('destructive') },
+          wordAdded: { backgroundColor: token('success').slice(0, 7) + '38' },
+          wordDeleted: { backgroundColor: token('destructive').slice(0, 7) + '38' }
+        }}
         layout={p.ui.state().prefs.split ? 'split' : 'unified'}
         lineNumbers
         fontSize={12}
-        lineHeight={19}
+        lineHeight={20}
         style={{ flex: 1 }}
       />
     </If>

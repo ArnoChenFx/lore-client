@@ -1,219 +1,422 @@
-import { List, Text, View, computed, signal, token } from 'nsh'
-import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
+import { List, Text, View, computed, signal, token, effect, cleanup, type ListRef } from 'nsh'
 
+import {
+  collectDirectoriesWithChanges,
+  createDirectoryProjection,
+  indexWorkspaceChanges,
+  matchingWorkspacePaths,
+  type WorkspaceFileNode
+} from '../src/features/workspace-files/workspaceFilesModel'
 import { binaryPreviewKind, formatBytes } from '../src/shared/portable'
 import type { WorkspaceDirectoryEntry } from '../src/types'
-import { FieldInput } from './controls'
 import { AssetComparison, useRead } from './Preview'
+import { Icon, Tool, Filter, Badge } from './Surface'
 import { Action, Hint, Note, type UI } from './ui'
+import { Split, Reveal } from './Workspace'
 
-/** 每次只列出一个实际目录。名称和分隔符严格沿用 Rust 校验后的返回值。 */
+type Row = WorkspaceFileNode & { depth: number }
+/** 原生文件树只在展开时读取一层。磁盘已删除的路径来自当前 Status，同名的真实目录优先。
+ * 展开、筛选、选择分别保存；折叠目录不会关闭右侧预览，刷新时旧请求不能写进新快照。
+ */
 export function BrowserView(p: { ui: UI }) {
-  const ui = p.ui
-  const { desk, word, command, gateway } = ui
-  const folder = signal(''),
-    filter = signal(''),
-    picked = signal<WorkspaceDirectoryEntry | null>(null)
-  const listing = useRead(
-    () => JSON.stringify([desk.root(), folder(), desk.epoch()]),
-    () => gateway.directory(desk.root(), folder())
-  )
-  const items = computed(
-    () => listing.value()?.filter((e) => e.name.toLowerCase().includes(filter().trim().toLowerCase())) ?? []
-  )
-  const selected = computed(() => items().find((e) => e.path === picked()?.path) ?? null)
-  const path = () => selected()?.path ?? ''
-  function visit(next: string) {
-    filter.set('')
-    picked.set(null)
-    folder.set(next)
+  const { ui } = p
+  const { desk, t, word, gateway, command } = ui
+  const filter = signal(''),
+    selectedPath = signal(''),
+    focused = signal('')
+  const expanded = signal(new Set<string>())
+  const directories = signal(new Map<string, WorkspaceDirectoryEntry[]>())
+  const errors = signal(new Set<string>())
+  const loading = signal(new Set<string>())
+  const list = signal<ListRef | null>(null)
+  const changes = computed(() => desk.status()?.changes ?? [])
+  const index = computed(() => indexWorkspaceChanges(changes()))
+  const marked = computed(() => collectDirectoriesWithChanges(changes()))
+  const project = computed(() => createDirectoryProjection(index()))
+  const selected = computed(() => {
+    const path = selectedPath()
+    if (!path) return null
+    const pos = path.lastIndexOf('/')
+    const parent = pos < 0 ? '' : path.slice(0, pos)
+    return project()(parent, directories().get(parent)).find((item) => item.entry.path === path) ?? null
+  })
+  let generation = 0
+  cleanup(() => {
+    ++generation
+  })
+  async function read(path: string, version = generation) {
+    if (version !== generation || loading().has(path)) return
+    loading.set(new Set(loading()).add(path))
+    try {
+      const entries = await gateway.directory(desk.root(), path)
+      if (generation !== version) return
+      directories.set(new Map(directories()).set(path, entries))
+      const next = new Set(errors())
+      next.delete(path)
+      errors.set(next)
+    } catch {
+      if (generation === version) errors.set(new Set(errors()).add(path))
+    } finally {
+      if (generation === version) {
+        const next = new Set(loading())
+        next.delete(path)
+        loading.set(next)
+      }
+    }
   }
-  function activate(file: WorkspaceDirectoryEntry) {
-    if (file.kind === 'directory') {
-      visit(file.path)
+  effect(() => {
+    desk.epoch()
+    const version = ++generation
+    void Promise.resolve().then(async () => {
+      if (version !== generation) return
+      // 按深度依次加载，已不存在的目录和全部收起的子树不产生磁盘请求。
+      const open = [...expanded()].sort((a, b) => a.length - b.length)
+      const old = directories()
+      loading.set(new Set())
+      errors.set(new Set())
+      await read('', version)
+      if (version !== generation || errors().has('')) return
+      const kept = new Map<string, WorkspaceDirectoryEntry[]>([['', directories().get('') ?? []]])
+      for (const path of open) {
+        if (version !== generation) return
+        const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+        if (!kept.get(parent)?.some((child) => child.kind === 'directory' && child.path === path)) continue
+        await read(path, version)
+        if (version !== generation) return
+        const entries = directories().get(path)
+        if (entries && !errors().has(path)) kept.set(path, entries)
+      }
+      // 刷新时仍被选中的文件即使位于折叠目录，也要重新获取其父目录的数据。
+      const current = selectedPath()
+      const parent = current.includes('/') ? current.slice(0, current.lastIndexOf('/')) : ''
+      if (current && old.has(parent) && !kept.has(parent)) {
+        await read(parent, version)
+        if (version !== generation) return
+        if (!errors().has(parent)) kept.set(parent, directories().get(parent) ?? [])
+      }
+      if (version === generation) {
+        // 展开请求可能发生在刷新期间，保留这次刷新开始后用户打开的新目录。
+        for (const [path, entries] of directories()) if (!old.has(path) && !kept.has(path)) kept.set(path, entries)
+        directories.set(kept)
+      }
+    })
+  })
+  const rows = computed(() => {
+    const out: Row[] = []
+    const seen = new Set<string>()
+    const loaded = directories()
+    const matched = matchingWorkspacePaths(filter(), Object.fromEntries(loaded), index())
+    const open = expanded()
+    function append(parent: string, depth: number) {
+      if (seen.has(parent)) return
+      seen.add(parent)
+      for (const node of project()(parent, loaded.get(parent))) {
+        const path = node.entry.path
+        if (matched && !matched.has(path)) continue
+        out.push({ ...node, depth })
+        if (node.entry.kind === 'directory' && (open.has(path) || matched)) append(path, depth + 1)
+      }
+    }
+    append('', 0)
+    return out
+  })
+  function expand(row: Row, force?: boolean) {
+    const path = row.entry.path
+    const next = new Set(expanded())
+    const show = force ?? !next.has(path)
+    if (show) {
+      next.add(path)
+      if (!row.deletedOnly && (!directories().has(path) || errors().has(path))) void read(path)
+    } else next.delete(path)
+    expanded.set(next)
+  }
+  function showChange(file: WorkspaceFileNode) {
+    if (file.change) {
+      desk.fileFocus.set(file.change.id)
+      desk.activate('changes')
+    }
+  }
+  function openFile(file: WorkspaceFileNode) {
+    if (file.deletedOnly) {
+      showChange(file)
       return
     }
-    void desk.execute('lore_open_workspace_file', { repositoryPath: desk.root(), relativePath: file.path })
+    void desk.execute('lore_open_workspace_file', { repositoryPath: desk.root(), relativePath: file.entry.path })
   }
-  const isAsset = () => !!binaryPreviewKind(path()) && (desk.options().binaryDiff || !/[.](csv|svg)$/i.test(path()))
+  function select(row: Row, double = false) {
+    focused.set(row.entry.path)
+    if (row.entry.kind === 'directory') {
+      expand(row)
+      return
+    }
+    selectedPath.set(row.entry.path)
+    if (double) openFile(row)
+  }
+  function menu(file: WorkspaceFileNode, point?: { x: number; y: number }) {
+    if (file.entry.kind === 'directory') return
+    selectedPath.set(file.entry.path)
+    desk.context({ path: file.entry.path, files: file.change ? [file.change] : undefined }, point)
+  }
+  function keypress(key: string) {
+    const items = rows()
+    const i = items.findIndex((item) => item.entry.path === focused())
+    const next =
+      key === 'Home'
+        ? 0
+        : key === 'End'
+          ? items.length - 1
+          : key === 'ArrowDown'
+            ? i + 1
+            : key === 'ArrowUp'
+              ? i - 1
+              : -1
+    if (items[next]) {
+      focused.set(items[next].entry.path)
+      if (items[next].entry.kind === 'file') selectedPath.set(items[next].entry.path)
+      list()?.scrollToIndex({ index: next, viewPosition: 0.48, animated: false })
+    } else if (items[i]) {
+      if (key === 'Enter') select(items[i], true)
+      if (items[i].entry.kind === 'directory' && (key === 'ArrowLeft' || key === 'ArrowRight'))
+        expand(items[i], key === 'ArrowRight')
+    }
+  }
+  const path = () => selected()?.entry.path ?? ''
+  const asset = () => !!binaryPreviewKind(path()) && (desk.options().binaryDiff || !/[.](csv|svg)$/i.test(path()))
   const text = useRead(
-    () => (selected()?.kind === 'file' && !isAsset() ? JSON.stringify([path(), desk.root(), desk.epoch()]) : null),
+    () =>
+      selected() && !selected()!.deletedOnly && !asset() ? JSON.stringify([desk.root(), path(), desk.epoch()]) : null,
     () => gateway.content(desk.root(), path())
   )
   const lines = computed(() => text.value()?.split(/\r?\n/) ?? [])
-  function showMenu(file: WorkspaceDirectoryEntry) {
-    picked.set(file)
-    desk.context({ path: file.path })
-  }
   return (
-    <ResizablePanelGroup
-      style={{ flex: 1 }}
-      handleThumbStyle={{ display: 'none' }}
-      handleAccessibilityLabel={ui.t('resizeTheInspector')}
-    >
-      <ResizablePanel
-        minSize={240}
-        size={desk.options().browserWidth}
-        fixed
-        onResize={(e) => desk.resize({ browserWidth: e.size })}
-      >
-        <View class="border-border flex-1 border-r">
-          <View class="gap-1 px-2 py-2 flex-row items-center">
-            <Action id="root" label="⌂" hint={word('root')} onPress={() => visit('')} />
-            <Action
-              id="up"
-              label="↑"
-              hint={word('up')}
-              disabled={!folder()}
-              onPress={() => visit(folder().split('/').slice(0, -1).join('/'))}
-            />
-            <Text class="text-foreground text-sm" style={{ flex: 1, numberOfLines: 1, textOverflow: 'ellipsis-start' }}>
-              {folder() || word('root')}
-            </Text>
-          </View>
-          <View class="px-2 py-1">
-            <FieldInput
+    <Split
+      ui={ui}
+      left={() => (
+        <View class="flex-1">
+          <View
+            class="gap-2 flex-row items-center"
+            style={{
+              paddingHorizontal: 10,
+              height: 40,
+              backgroundColor: token('subtle'),
+              borderBottomWidth: 1,
+              borderColor: token('border')
+            }}
+          >
+            <Filter
               id="browse-filter"
-              label={ui.t('filterLoadedWorkspaceFiles')}
+              ui={ui}
+              label={t('filterLoadedWorkspaceFiles')}
               value={filter()}
-              set={(s) => filter.set(s)}
+              change={(v) => filter.set(v)}
+            />
+            <Tool
+              id="refresh-directory"
+              icon="refresh-cw"
+              label={t('refresh')}
+              disabled={!!desk.busy() || loading().size > 0}
+              outline
+              onPress={() => void desk.refresh()}
+            />
+            <Tool
+              id="collapse-directory"
+              icon="chevrons-up"
+              label={t('collapseAllFolders')}
+              outline
+              onPress={() => expanded.set(new Set())}
             />
           </View>
-          <If when={listing.loading()}>
-            <Note text={word('loading')} />
-          </If>
-          <If when={listing.error()}>
+          <If when={errors().size > 0}>
             <Note text={word('unavailable')} />
           </If>
-          <If when={!items().length && !listing.loading() && !listing.error()}>
-            <Note text={word('empty')} />
+          <If when={!rows().length}>
+            <Note text={loading().size ? word('loading') : t(filter() ? 'noLoadedFilesMatch' : 'emptyDirectory')} />
           </If>
           <List
             testID="directory-rows"
-            each={items()}
-            keyExtractor={(item) => item.path}
-            style={{ flex: 1 }}
-            estimatedItemSize={32}
+            ref={(ref) => list.set(ref)}
+            style={{ flex: 1, paddingTop: 4 }}
+            each={rows()}
+            estimatedItemSize={26}
+            keyExtractor={(item) => item.entry.path}
+            captureKeys={['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']}
             focusable
-            onKeyDown={(e) => {
-              const i = items().findIndex((item) => item.path === path())
-              const next =
-                e.key === 'ArrowDown'
-                  ? i + 1
-                  : e.key === 'ArrowUp'
-                    ? i - 1
-                    : e.key === 'Home'
-                      ? 0
-                      : e.key === 'End'
-                        ? items().length - 1
-                        : -1
-              if (items()[next]) picked.set(items()[next])
-              if (e.key === 'Enter' && selected()) activate(selected()!)
-            }}
+            onKeyDown={(e) => keypress(e.key)}
           >
-            {(entry) => (
+            {(row) => (
               <View
-                class="gap-2 px-3 flex-row items-center"
-                testID={'entry-' + entry().path}
+                testID={'entry-' + row().entry.path}
                 role="button"
-                accessibilityLabel={entry().name}
-                tooltip={<Hint text={entry().path} />}
-                onPress={(e) => {
-                  picked.set(entry())
-                  if (e.clickCount === 2 || e.clickCount === 0) activate(entry())
-                }}
-                onContextMenu={() => showMenu(entry())}
+                focusable
+                accessibilityLabel={row().entry.name}
+                tooltip={<Hint text={row().entry.path} />}
+                accessibilityState={
+                  row().entry.kind === 'directory'
+                    ? { expanded: expanded().has(row().entry.path) }
+                    : { selected: path() === row().entry.path }
+                }
+                class="gap-2 flex-row items-center"
                 style={{
-                  height: 32,
-                  backgroundColor: token(selected()?.path === entry().path ? 'accent' : 'background')
+                  height: 26,
+                  paddingLeft: 10 + row().depth * 16,
+                  paddingRight: 11,
+                  backgroundColor: token(
+                    path() === row().entry.path ? 'chosen' : focused() === row().entry.path ? 'hover' : 'background'
+                  )
                 }}
+                onPress={(e) => select(row(), e.clickCount === 2)}
+                onContextMenu={(e) => menu(row(), e.pagePosition)}
                 hoverStyle={{ backgroundColor: token('hover') }}
+                focusVisibleStyle={{ backgroundColor: token('chosen') }}
               >
-                <Text class="text-muted-foreground text-xs" style={{ width: 12 }}>
-                  {entry().kind === 'directory' ? '▸' : '·'}
-                </Text>
-                <Text
-                  class="text-foreground"
-                  style={{ flex: 1, fontSize: 13, numberOfLines: 1, textOverflow: 'ellipsis' }}
+                <If
+                  when={row().entry.kind === 'directory'}
+                  else={
+                    <View style={{ paddingLeft: 18 }}>
+                      <Icon name="file-code" tone="muted-foreground" size={13} />
+                    </View>
+                  }
                 >
-                  {entry().name}
+                  <Icon
+                    name={expanded().has(row().entry.path) ? 'chevron-down' : 'chevron-right'}
+                    tone="muted-foreground"
+                    size={11}
+                  />
+                  <Icon name={expanded().has(row().entry.path) ? 'folder-open' : 'folder'} tone="muted-foreground" />
+                </If>
+                <Text
+                  style={{
+                    flex: 1,
+                    fontSize: 13,
+                    fontWeight: path() === row().entry.path ? '600' : '400',
+                    numberOfLines: 1,
+                    color: token(row().deletedOnly ? 'destructive' : 'foreground')
+                  }}
+                >
+                  {row().entry.name}
                 </Text>
-                <Text class="text-muted-foreground text-xs">
-                  {entry().kind === 'directory' ? word('directory') : formatBytes(entry().size)}
-                </Text>
+                <If when={loading().has(row().entry.path)}>
+                  <Text class="text-xs text-muted-foreground">{word('loading')}</Text>
+                </If>
+                <If when={marked().has(row().entry.path)}>
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: token('alert') }} />
+                </If>
+                <If when={row().change}>{(change) => <Badge action={change().status} />}</If>
+                <If when={row().entry.kind === 'file' && !row().deletedOnly}>
+                  <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
+                    {formatBytes(row().entry.size)}
+                  </Text>
+                </If>
               </View>
             )}
           </List>
         </View>
-      </ResizablePanel>
-      <ResizablePanel minSize={340}>
-        <View class="gap-2 border-border px-3 flex-row items-center border-b" style={{ height: 44 }}>
-          <Text class="text-foreground text-sm" style={{ flex: 1, numberOfLines: 1 }}>
-            {path() || folder() || word('root')}
-          </Text>
-          <If when={desk.status()?.changes.some((file) => file.id === path())}>
-            <Action
-              id="show-change"
-              label={word('openChangedFile')}
-              onPress={() => {
-                desk.fileFocus.set(path())
-                desk.activate('changes')
-              }}
-            />
+      )}
+      right={() => (
+        <View class="flex-1" style={{ backgroundColor: token('panel') }}>
+          <View
+            class="gap-1 px-3 flex-row items-center"
+            style={{ height: 48, borderBottomWidth: 1, borderColor: token('border') }}
+          >
+            <View class="flex-1">
+              <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
+                {selected()?.entry.name ?? word('root')}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: token('muted-foreground'),
+                  numberOfLines: 1,
+                  textOverflow: 'ellipsis-start'
+                }}
+              >
+                {path() || desk.root()}
+              </Text>
+            </View>
+            <If when={selected()}>
+              {(file) => (
+                <View class="gap-1 flex-row items-center">
+                  <If when={file().change}>
+                    <Action id="show-change" label={t('viewInChanges')} onPress={() => showChange(file())} />
+                  </If>
+                  <Action
+                    id="open-file"
+                    label={t('open')}
+                    hint={t('openWithDefaultApp')}
+                    disabled={file().deletedOnly}
+                    onPress={() => openFile(file())}
+                  />
+                  <Tool
+                    id="show-folder"
+                    label={command('lore_reveal_workspace_file')}
+                    icon="folder-open"
+                    disabled={file().deletedOnly}
+                    onPress={() =>
+                      void desk.execute('lore_reveal_workspace_file', {
+                        repositoryPath: desk.root(),
+                        relativePath: path()
+                      })
+                    }
+                  />
+                  <Tool
+                    id="file-history"
+                    label={t('fileHistory')}
+                    icon="history"
+                    onPress={() => desk.popup.set({ kind: 'log', path: path() })}
+                  />
+                  <Tool id="file-menu" label={word('actions')} icon="ellipsis" onPress={() => menu(file())} />
+                </View>
+              )}
+            </If>
+            <Reveal ui={ui} />
+          </View>
+          <If when={!selected()}>
+            <View class="flex-1 items-center justify-center">
+              <Icon name="file" size={30} tone="faint" />
+              <Note text={t('selectFileToPreview')} />
+            </View>
           </If>
-          <Action
-            id="show-folder"
-            label={command('lore_open_workspace')}
-            onPress={() => void desk.execute('lore_open_workspace', { repositoryPath: desk.root() })}
-          />
           <If when={selected()}>
-            {(file) => <Action id="file-menu" label={word('actions')} onPress={() => showMenu(file())} />}
+            {(file) => (
+              <If
+                when={file().deletedOnly}
+                else={
+                  <If
+                    when={asset() || text.error()}
+                    else={
+                      <View class="pt-2 flex-1">
+                        <If when={text.loading()}>
+                          <Note text={word('loading')} />
+                        </If>
+                        <List each={lines()} style={{ flex: 1 }} estimatedItemSize={20}>
+                          {(line) => (
+                            <Text
+                              style={{
+                                paddingHorizontal: 14,
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                                lineHeight: 20,
+                                userSelect: 'text',
+                                color: token('foreground')
+                              }}
+                            >
+                              {line()}
+                            </Text>
+                          )}
+                        </List>
+                      </View>
+                    }
+                  >
+                    <AssetComparison ui={ui} after={{ path: path() }} standalone />
+                  </If>
+                }
+              >
+                <Note text={word('removed')} />
+              </If>
+            )}
           </If>
         </View>
-        <If when={!selected()}>
-          <Note text={ui.t('nativeSelectFile')} />
-        </If>
-        <If when={selected()?.kind === 'directory'}>
-          <View class="flex-1 items-center justify-center">
-            <Action id="enter-folder" label={word('openHere')} onPress={() => visit(path())} />
-          </View>
-        </If>
-        <If when={selected()?.kind === 'file'}>
-          <If
-            when={isAsset() || text.error()}
-            else={
-              <View class="flex-1">
-                <If when={text.loading()}>
-                  <Note text={word('loading')} />
-                </If>
-                <List each={lines()} estimatedItemSize={21} style={{ flex: 1 }}>
-                  {(line, index) => (
-                    <View class="gap-2 px-3 flex-row" style={{ minHeight: 21 }}>
-                      <Text style={{ width: 46, textAlign: 'right', color: token('muted-foreground'), fontSize: 12 }}>
-                        {index() + 1}
-                      </Text>
-                      <Text
-                        style={{
-                          flex: 1,
-                          userSelect: 'text',
-                          fontFamily: 'monospace',
-                          fontSize: 13,
-                          lineHeight: 21,
-                          color: token('foreground')
-                        }}
-                      >
-                        {line()}
-                      </Text>
-                    </View>
-                  )}
-                </List>
-              </View>
-            }
-          >
-            <AssetComparison ui={ui} after={{ path: path() }} standalone />
-          </If>
-        </If>
-      </ResizablePanel>
-    </ResizablePanelGroup>
+      )}
+    />
   )
 }

@@ -61,6 +61,8 @@ bun run build:native
 - 写入经 `lore_adapter/native.rs` 校验结构化参数，并按规范仓库路径串行执行。破坏性操作必须得到确认。冲突、路径、版本和权限仍由适配器核验。不要记录令牌、文件内容或完整参数。预览只能使用通过共享路径与大小校验的内存数据。
 - 请从 `nsh/` 运行原生扩展的 Cargo 命令，确保加载 `.cargo/config.toml` 中的 Lore 协议补丁。生成的 `.nsh/` 工作区可能被重建。Windows 调试构建对绑定和适配器限制调试符号，以免超过 MSVC 的归档上限。在根目录检查默认 Cargo 构建和 `cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --lib`，再从 `nsh/` 运行 `cargo test --locked --manifest-path ext/loreclient-native/Cargo.toml --lib`。
 - `bun test` 覆盖跨宿主逻辑，`bun run test:native:windows` 测试原生窗口，`bun run test:ui` 和 `bun run test:visual` 检查现有浏览器界面。原生应用测试用例隔离偏好，不自动恢复用户的上次会话。真实写入验收要使用临时仓库和隔离的 `LORE_GLOBAL_PATH`。
+- `nsh/Chrome.tsx` 管理标题栏和两个下拉选择器，`nsh/Workspace.tsx` 管理共用分栏与临时总览标签。颜色由 `nsh/nsh.json` 的双主题令牌提供，`nsh/iconPaths.ts` 只存项目使用的 Lucide 路径和原始许可。原生测试使用 `nsh/tests/Parity.tsx` 读取与原版相同的固定样例，生产入口不导入测试工作区。
+- 在 1280×720 和 1920×1080 下检查菜单位置、侧栏固定与收起、切换视图及保留文件预览。运行 `bun run test:native:windows` 时由实际桌面宿主处理焦点和窗口外点击。无头用例负责在不依赖桌面焦点的条件下重复检查。
 - Windows 打包输出位于 `artifacts/native-windows/`，包含独立目录、ZIP 和安装程序。构建命令不发布文件或配置更新源。用户操作与当前限制见 [Lore Native](native-reader.md)。
 
 ## 找到正确的修改位置

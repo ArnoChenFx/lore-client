@@ -1,7 +1,9 @@
 import { Text, View, token } from 'nsh'
+import { signal, type ViewRef } from 'nsh'
 import { Input, Button } from 'nsh/base'
 
-import { Action, type UI } from './ui'
+import { Tool, Menu } from './Surface'
+import { type UI } from './ui'
 
 export function FieldInput(p: {
   id: string
@@ -12,6 +14,7 @@ export function FieldInput(p: {
   multi?: boolean
   height?: number
   placeholder?: string
+  embedded?: boolean
   readOnly?: boolean
   submit?: () => void
 }) {
@@ -32,11 +35,11 @@ export function FieldInput(p: {
         paddingHorizontal: 9,
         paddingVertical: 5,
         height: p.height ?? (p.multi ? 78 : 32),
-        borderWidth: 1,
-        borderRadius: 5,
+        borderWidth: p.embedded ? 0 : 1,
+        borderRadius: 3,
         color: token('foreground'),
         borderColor: token('border'),
-        backgroundColor: token('card')
+        backgroundColor: token('input')
       }}
       focusStyle={{ borderColor: token('focus') }}
       hoverStyle={{ borderColor: token('focus') }}
@@ -80,22 +83,55 @@ export function Check(p: {
   )
 }
 
-export function DiffControls(p: { ui: UI }) {
+export function DiffControls(p: { ui: UI; workspace?: boolean }) {
   const { state, controller, t, desk } = p.ui
+  const visible = signal(false)
+  const anchor = signal<ViewRef | null>(null)
   return (
-    <View class="gap-1 flex-row items-center">
-      <Action
-        id="whitespace"
-        label="≈"
-        hint={p.ui.field('ignoreWhitespaceInline')}
-        active={desk.options().ignoreWhitespace}
-        onPress={() => desk.save({ ignoreWhitespace: !desk.options().ignoreWhitespace })}
+    <View>
+      <Tool
+        id="diff-options"
+        icon="sliders-horizontal"
+        outline
+        size={13}
+        label={t('diffOptions')}
+        bind={(node) => {
+          anchor.set(node)
+        }}
+        expanded={visible()}
+        onPress={() => visible.set(!visible())}
       />
-      <Action
-        id="diff-layout"
-        label={t(state().prefs.split ? 'diffStyleUnified' : 'diffStyleSplit')}
-        onPress={() => controller.configure({ split: !state().prefs.split })}
-      />
+      <If when={visible()}>
+        <Menu
+          id="diff-menu"
+          anchor={anchor()!}
+          close={() => visible.set(false)}
+          items={[
+            {
+              id: 'diff-unified',
+              label: t('diffStyleUnified'),
+              checked: !state().prefs.split,
+              run: () => controller.configure({ split: false })
+            },
+            {
+              id: 'diff-split',
+              label: t('diffStyleSplit'),
+              checked: state().prefs.split,
+              run: () => controller.configure({ split: true })
+            },
+            ...(p.workspace
+              ? [
+                  {
+                    id: 'whitespace',
+                    label: p.ui.field('ignoreWhitespaceInline'),
+                    checked: desk.options().ignoreWhitespace,
+                    run: () => desk.save({ ignoreWhitespace: !desk.options().ignoreWhitespace })
+                  }
+                ]
+              : [])
+          ]}
+        />
+      </If>
     </View>
   )
 }

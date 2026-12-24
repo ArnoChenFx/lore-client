@@ -1,7 +1,9 @@
 import { List, effect, type ListRef, View, Scroll, Text, computed, signal, token } from 'nsh'
-import { DiffView, ResizablePanel, ResizablePanelGroup } from 'nsh/base'
+import { Clipboard } from 'nsh'
+import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 
 import { canReadPatch } from '../src/features/native-reader'
+import { nativeTimestamp, pathName } from '../src/features/native-reader/layout'
 import {
   formatBytes,
   buildSidebarPathTree,
@@ -11,18 +13,15 @@ import {
   countUnifiedDiffLines,
   parseUnifiedDiff
 } from '../src/shared/portable'
+import { parseCommitIdentity } from '../src/shared/portable'
 import type { NativeReaderChange, NativeReaderFile, NativeReaderPreferences } from '../src/types'
 import { Author } from './Author'
-import { AssetComparison } from './Preview'
+import { DiffControls } from './controls'
+import { AssetComparison, TextPatch } from './Preview'
+import { Badge, Count, Icon, Filter, Tool } from './Surface'
 import { Action, Hint, Note, type UI, type Label } from './ui'
+import { Reveal } from './Workspace'
 
-const actionLabels = {
-  add: 'nativeAdded',
-  modify: 'nativeModified',
-  delete: 'nativeDeleted',
-  copy: 'nativeCopied',
-  move: 'nativeMoved'
-} as const
 const tabs = {
   overview: 'overview',
   changes: 'changes',
@@ -98,6 +97,23 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   const { desk, state, t, controller } = p.ui
   const tree = () => !p.changes || state().prefs.tree
   const collapsed = signal(new Set<string>())
+  const filter = signal('')
+  const visibleFiles = computed(() => {
+    const q = filter().trim().toLowerCase()
+    return q ? p.items.filter((f) => f.path.toLowerCase().includes(q)) : p.items
+  })
+  const totals = computed(() => {
+    const counts = new Map<string, number>()
+    for (const item of visibleFiles()) {
+      let index = item.path.indexOf('/')
+      while (index >= 0) {
+        const prefix = item.path.slice(0, index)
+        counts.set(prefix, (counts.get(prefix) ?? 0) + 1)
+        index = item.path.indexOf('/', index + 1)
+      }
+    }
+    return counts
+  })
   const list = signal<ListRef | null>(null)
   const key = () => JSON.stringify([desk.root(), state().revision?.revision, p.changes ? 'changes' : 'files'])
   const selected = computed(() => {
@@ -112,7 +128,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   const treeData = computed(() =>
     tree()
       ? buildSidebarPathTree(
-          p.items,
+          visibleFiles(),
           (f) => f.path,
           (f) => f.path
         )
@@ -135,7 +151,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
     }
     if (tree()) walk(treeData(), 0, true)
     else
-      for (const file of p.items)
+      for (const file of visibleFiles())
         rows.push({ id: 'file:' + file.path, name: file.path, path: file.path, folder: false, file, depth: 0 })
     return { folders, rows, paths: rows.filter((row) => !row.folder).map((row) => row.path) }
   })
@@ -157,11 +173,11 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
       else controller.clearFile()
     }
   }
-  function menu(path: string) {
+  function menu(path: string, point?: { x: number; y: number }) {
     const selection = selectChangeContext(selected().paths, path)
     const paths = selection.selectedIds.filter((id) => byPath().has(id))
     update(paths, path, path)
-    desk.context({ path, revisionPaths: paths, revision: state().revision ?? undefined })
+    desk.context({ path, revisionPaths: paths, revision: state().revision ?? undefined }, point)
   }
   function pick(path: string, toggle: boolean, range: boolean) {
     const old = selected()
@@ -170,16 +186,87 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   }
   return (
     <View class="flex-1">
-      <If when={tree()}>
-        <View class="px-2 gap-2 flex-row items-center" style={{ height: 38 }}>
-          <Action id="expand-tree" label="⊞" hint={t('expandAllFolders')} onPress={() => collapsed.set(new Set())} />
-          <Action
+      <View
+        class="flex-row items-center"
+        style={{
+          height: 36,
+          gap: 3,
+          paddingHorizontal: 7,
+          backgroundColor: token('panel'),
+          borderBottomWidth: 1,
+          borderColor: token('border')
+        }}
+      >
+        <View class="flex-1">
+          <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+            {t(p.changes ? 'changedFiles' : 'fileTree')}
+          </Text>
+          <Text class="text-muted-foreground" style={{ fontSize: 10 }}>
+            {p.ui.count('nativeFileCount', visibleFiles().length)}
+          </Text>
+        </View>
+        <If when={tree()}>
+          <Tool
+            id="expand-tree"
+            icon="chevrons-down"
+            width={22}
+            size={12}
+            outline
+            label={t('expandAllFolders')}
+            onPress={() => collapsed.set(new Set())}
+          />
+          <Tool
             id="collapse-tree"
-            label="⊟"
-            hint={t('collapseAllFolders')}
+            icon="chevrons-up"
+            width={22}
+            size={12}
+            outline
+            label={t('collapseAllFolders')}
             onPress={() => collapsed.set(new Set(projection().folders))}
           />
-        </View>
+        </If>
+        <If when={p.changes}>
+          <Tool
+            id="tree-view"
+            icon="list-tree"
+            width={23}
+            outline
+            selected={tree()}
+            label={t('treeView')}
+            onPress={() => controller.configure({ tree: true })}
+          />
+          <Tool
+            id="flat-view"
+            icon="list"
+            width={23}
+            outline
+            selected={!tree()}
+            label={t('flatView')}
+            onPress={() => controller.configure({ tree: false })}
+          />
+        </If>
+      </View>
+      <View
+        class="flex-row items-center"
+        style={{
+          paddingHorizontal: 7,
+          height: 31,
+          backgroundColor: token('panel'),
+          borderBottomWidth: 1,
+          borderColor: token('border')
+        }}
+      >
+        <Filter
+          small
+          id="revision-file-filter"
+          ui={p.ui}
+          label={t('filterPathsOrFiles')}
+          value={filter()}
+          change={(v) => filter.set(v)}
+        />
+      </View>
+      <If when={!!filter() && !visibleFiles().length}>
+        <Note text={t('nativeNoMatches')} />
       </If>
       <List
         ref={(r) => {
@@ -225,39 +312,77 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
             }
             tooltip={<Hint text={row().path} />}
             style={{
-              paddingLeft: 9 + row().depth * 14,
-              height: 30,
-              borderWidth: 1,
-              borderColor: 'transparent',
+              paddingLeft: 8 + row().depth * 13,
+              height: row().folder ? 28 : 36,
+              borderBottomWidth: 1,
+              borderColor: token('border'),
               backgroundColor: token(!row().folder && chosen().has(row().path) ? 'accent' : 'background')
             }}
             focusVisibleStyle={{ borderColor: token('focus') }}
             hoverStyle={{ backgroundColor: token('hover') }}
-            onContextMenu={() => {
-              if (!row().folder) menu(row().path)
+            onContextMenu={(e) => {
+              if (!row().folder) menu(row().path, e.pagePosition)
             }}
             onPress={(e) => {
               if (row().folder) toggle(row().path)
               else pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift)
             }}
           >
-            <If when={row().folder}>
-              <Text class="text-muted-foreground text-xs">{collapsed().has(row().path) ? '▸' : '▾'}</Text>
+            <If
+              when={row().folder}
+              else={
+                <View class="gap-1 flex-1 flex-row items-center">
+                  <If when={p.changes && row().file}>
+                    {(file) => <Badge action={(file() as NativeReaderChange).action} />}
+                  </If>
+                  <Icon
+                    name={row().file?.contentClassification.kind === 'binary' ? 'file-code' : 'file'}
+                    size={13}
+                    tone="muted-foreground"
+                  />
+                  <View class="flex-1">
+                    <Text
+                      style={{
+                        numberOfLines: 1,
+                        fontSize: 11,
+                        fontWeight: chosen().has(row().path) ? '600' : '400',
+                        color: token(chosen().has(row().path) ? 'foreground' : 'soft'),
+                        textOverflow: 'ellipsis'
+                      }}
+                    >
+                      {pathName(row().path)}
+                    </Text>
+                    <If when={!tree() || (row().file as NativeReaderChange | undefined)?.sourcePath}>
+                      <Text
+                        style={{
+                          numberOfLines: 1,
+                          fontSize: 10,
+                          color: token('muted-foreground'),
+                          textOverflow: 'ellipsis-start'
+                        }}
+                      >
+                        {(row().file as NativeReaderChange).sourcePath || row().path}
+                      </Text>
+                    </If>
+                  </View>
+                </View>
+              }
+            >
+              <Icon
+                name={collapsed().has(row().path) ? 'chevron-right' : 'chevron-down'}
+                size={11}
+                tone="muted-foreground"
+              />
+              <Icon name={collapsed().has(row().path) ? 'folder' : 'folder-open'} size={13} tone="brand" />
+              <Text style={{ flex: 1, fontSize: 11, color: token('soft'), fontWeight: '600', numberOfLines: 1 }}>
+                {row().name}
+              </Text>
+              <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{totals().get(row().path) ?? 0}</Text>
             </If>
-            <If when={p.changes && row().file}>
-              {(file) => (
-                <Text class="text-muted-foreground text-xs" style={{ width: tree() ? 42 : 57, numberOfLines: 1 }}>
-                  {t(actionLabels[(file() as NativeReaderChange).action])}
-                </Text>
-              )}
-            </If>
-            <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}>
-              {row().name}
-            </Text>
           </View>
         )}
       </List>
-      <If when={primary()}>
+      <If when={p.changes ? undefined : primary()}>
         {(file) => (
           <View class="border-border gap-2 p-2 border-t">
             <If when={!p.changes}>
@@ -301,25 +426,65 @@ function Patch(props: { ui: UI }) {
   })
   return (
     <View class="flex-1">
-      <View class="border-border px-3 gap-2 bg-card flex-row items-center border-b" style={{ height: 44 }}>
-        <Text
-          class="text-foreground text-xs"
-          style={{ numberOfLines: 1, textOverflow: 'ellipsis', flex: 1 }}
-          tooltip={<Hint text={selected()?.path ?? ''} />}
+      <View
+        class="gap-1 flex-row items-center"
+        style={{
+          height: 50,
+          backgroundColor: token('panel'),
+          paddingHorizontal: 7,
+          borderBottomWidth: 1,
+          borderColor: token('border')
+        }}
+      >
+        <View
+          class="items-center justify-center"
+          style={{
+            height: 24,
+            width: 24,
+            borderRadius: 3,
+            borderWidth: 1,
+            borderColor: token('border'),
+            backgroundColor: token('secondary')
+          }}
         >
-          {selected()?.path ?? ''}
-        </Text>
+          <Icon name="file" size={14} tone="brand" />
+        </View>
+        <View
+          class="flex-1"
+          testID="tree-file-actions"
+          role="button"
+          focusable
+          accessibilityLabel={ui.word('actions')}
+          tooltip={<Hint text={selected()?.path ?? ''} />}
+          onPress={() => {
+            const file = selected()
+            if (file)
+              ui.desk.context({
+                path: file.path,
+                revisionPaths:
+                  ui.desk.revisionSelection()?.primary === file.path ? ui.desk.revisionSelection()?.paths : [file.path],
+                revision: state().revision ?? undefined
+              })
+          }}
+        >
+          <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+            {pathName(selected()?.path ?? '')}
+          </Text>
+          <Text
+            style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis-start' }}
+          >
+            {selected()?.path ?? ''}
+          </Text>
+        </View>
+        <DiffControls ui={ui} />
         <If when={stats()}>
-          {(counts) => (
-            <Text class="text-muted-foreground text-xs">{'+' + counts().additions + '  −' + counts().deletions}</Text>
+          {(stats) => (
+            <View class="gap-1 flex-row">
+              <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + stats().additions}</Text>
+              <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + stats().deletions}</Text>
+            </View>
           )}
         </If>
-        <Text class="text-muted-foreground text-xs">{formatBytes(selected()?.size ?? 0)}</Text>
-        <Action
-          id="diff-layout"
-          label={t(state().prefs.split ? 'diffStyleUnified' : 'diffStyleSplit')}
-          onPress={() => controller.configure({ split: !state().prefs.split })}
-        />
       </View>
       <If when={selected()?.sourcePath}>
         {(path) => (
@@ -347,17 +512,7 @@ function Patch(props: { ui: UI }) {
         <Note text={t('nativeEmptyPatch')} />
       </If>
       <If when={selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) ? patch()?.patch : undefined}>
-        {(body) => (
-          <DiffView
-            testID="text-diff"
-            patch={body()}
-            layout={state().prefs.split ? 'split' : 'unified'}
-            style={{ flex: 1 }}
-            fontSize={12}
-            lineHeight={19}
-            lineNumbers={true}
-          />
-        )}
+        {(body) => <TextPatch ui={ui} patch={body()} path={selected()?.path} />}
       </If>
     </View>
   )
@@ -383,19 +538,9 @@ function Changes(props: { ui: UI }) {
               size={state().prefs.filesWidth}
               onResize={(e) => controller.resize({ filesWidth: e.size })}
             >
-              <View class="px-3 flex-row items-center" style={{ height: 39 }}>
-                <Text class="text-muted-foreground text-xs" style={{ flex: 1 }}>
-                  {ui.count('nativeFileCount', changes().length)}
-                </Text>
-                <Action
-                  id="change-layout"
-                  label={t(state().prefs.tree ? 'flatView' : 'treeView')}
-                  onPress={() => controller.configure({ tree: !state().prefs.tree })}
-                />
-              </View>
               <FileList ui={ui} items={changes()} changes />
             </ResizablePanel>
-            <ResizablePanel minSize={310}>
+            <ResizablePanel minSize={178}>
               <If when={state().selection}>
                 <Patch ui={ui} />
               </If>
@@ -409,42 +554,153 @@ function Changes(props: { ui: UI }) {
 
 export function Inspector(props: { ui: UI }) {
   const ui = props.ui
-  const { state, t, controller } = ui
+  const { state, t, controller, desk } = ui
+  const entry = () => state().revision
+  const author = computed(() => {
+    const identity = entry()?.authorIdentity ?? ''
+    const parsed = parseCommitIdentity(identity)
+    const name = desk.authorNames().get(identity) ?? parsed.name
+    return name && parsed.email && name !== parsed.email
+      ? name + ' <' + parsed.email + '>'
+      : name || parsed.email || identity || t('unknownAuthor')
+  })
+  const full = signal(false)
+  const showOverview = () => void controller.inspector(state().prefs.inspector === 'overview' ? 'changes' : 'overview')
   return (
-    <View style={{ flex: 1 }}>
-      <View class="gap-2 px-3 border-border flex-row items-center border-b" style={{ height: 46 }}>
-        <Each of={Object.keys(tabs) as NativeReaderPreferences['inspector'][]}>
-          {(id) => (
-            <Action
-              id={'tab-' + id()}
-              label={t(tabs[id()])}
-              active={state().prefs.inspector === id()}
-              onPress={() => void controller.inspector(id())}
-            />
-          )}
-        </Each>
-        <View class="flex-1" />
-        <If when={state().revision}>
-          {(entry) => (
-            <Action
-              id="revision-actions"
-              label={ui.word('actions')}
-              onPress={() => ui.desk.context({ revision: entry() })}
-            />
+    <View class="flex-1">
+      <View
+        testID="inspector-author"
+        class="gap-2 flex-row items-center"
+        style={{
+          height: 42,
+          paddingHorizontal: 8,
+          backgroundColor: token('panel'),
+          borderBottomWidth: 1,
+          borderColor: token('border')
+        }}
+      >
+        <Author detail identity={entry()?.authorIdentity ?? ''} online={state().workspace?.remoteState === 'online'} />
+        <View
+          class="flex-1"
+          role="button"
+          focusable
+          testID="tab-overview"
+          accessibilityLabel={t('overview')}
+          tooltip={<Hint text={author()} />}
+          onPress={showOverview}
+        >
+          <Text class="text-foreground font-semibold text-xs" style={{ numberOfLines: 1 }}>
+            {author()}
+          </Text>
+          <View class="gap-2 flex-row items-center">
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
+              {entry() ? '#' + entry()!.revisionNumber : '—'}
+            </Text>
+            <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('brand') }}>
+              {entry()?.revision.slice(0, 8) ?? ''}
+            </Text>
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
+              {nativeTimestamp(entry()?.committedAt ?? null)}
+            </Text>
+          </View>
+        </View>
+        <If when={entry()}>
+          {(row) => (
+            <View class="flex-row items-center">
+              <Tool
+                id="revision-actions"
+                label={ui.word('actions')}
+                icon="ellipsis"
+                onPress={() => desk.context({ revision: row() })}
+              />
+              <Tool
+                id="copy-revision"
+                label={t('copyRevisionId')}
+                icon="copy"
+                onPress={() => {
+                  void Clipboard.writeText(row().revision).catch(() => desk.error.set('native_external_failed'))
+                }}
+              />
+            </View>
           )}
         </If>
-        <Text class="text-muted-foreground text-xs">{state().revision?.revision.slice(0, 10) ?? ''}</Text>
+        <Reveal ui={ui} />
       </View>
-      <If when={state().revision} else={<Note text={t('nativeNoRevision')} />}>
-        <If when={state().prefs.inspector === 'overview'}>
-          <Overview ui={ui} />
-        </If>
-        <If when={state().prefs.inspector === 'changes'}>
-          <Changes ui={ui} />
-        </If>
-        <If when={state().prefs.inspector === 'files'}>
-          <Files ui={ui} />
-        </If>
+      <If when={entry()} else={<Note text={t('nativeNoRevision')} />}>
+        {(revision) => (
+          <View class="flex-1" onContextMenu={(e) => desk.context({ revision: revision() }, e.pagePosition)}>
+            <View
+              class="justify-center"
+              focusable
+              role="button"
+              accessibilityLabel={ui.word('displayMessage')}
+              onPress={() => full.set(!full())}
+              style={{
+                minHeight: 46,
+                maxHeight: 118,
+                borderBottomWidth: 1,
+                borderColor: token('border'),
+                paddingHorizontal: 16,
+                paddingVertical: 7
+              }}
+            >
+              <Text class="text-foreground" style={{ fontSize: 12, numberOfLines: full() ? 6 : 2, lineHeight: 17 }}>
+                {revision().message || t('nativeNoMessage')}
+              </Text>
+            </View>
+            <View
+              class="flex-row items-center"
+              style={{ height: 32, paddingHorizontal: 12, gap: 14, borderBottomWidth: 1, borderColor: token('border') }}
+            >
+              <Each of={['changes', 'files'] as const}>
+                {(id) => (
+                  <View
+                    role="tab"
+                    focusable
+                    testID={'tab-' + id()}
+                    onPress={() => void controller.inspector(id())}
+                    accessibilityLabel={t(tabs[id()])}
+                    accessibilityState={{ selected: state().prefs.inspector === id() }}
+                    class="gap-1 px-2 flex-row items-center"
+                    style={{
+                      height: 32,
+                      borderBottomWidth: 2,
+                      borderColor: state().prefs.inspector === id() ? token('primary') : 'transparent'
+                    }}
+                    hoverStyle={{ backgroundColor: token('hover') }}
+                    focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: state().prefs.inspector === id() ? '600' : '400',
+                        color: token(state().prefs.inspector === id() ? 'foreground' : 'muted-foreground')
+                      }}
+                    >
+                      {t(tabs[id()])}
+                    </Text>
+                    <If when={id() === 'changes' && state().changes}>
+                      <Count value={state().changes?.length ?? 0} />
+                    </If>
+                  </View>
+                )}
+              </Each>
+              <View class="flex-1" />
+              <If when={state().prefs.inspector === 'overview'}>
+                <Text class="text-muted-foreground text-xs">{t('overview')}</Text>
+              </If>
+            </View>
+            <If when={state().prefs.inspector === 'overview'}>
+              <Overview ui={ui} />
+            </If>
+            <If when={state().prefs.inspector === 'changes'}>
+              <Changes ui={ui} />
+            </If>
+            <If when={state().prefs.inspector === 'files'}>
+              <Files ui={ui} />
+            </If>
+          </View>
+        )}
       </If>
     </View>
   )

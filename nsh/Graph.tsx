@@ -4,14 +4,14 @@ import type { RevisionGraphRowLayout } from '../src/shared/portable'
 
 const lanes = ['lane-0', 'lane-1', 'lane-2', 'lane-3', 'lane-4', 'lane-5', 'lane-6', 'lane-7'] as const
 // 直接消费原有 lane 的三个端点。行内交叉线由 Canvas 绘制，只有原来的 SVG 视图被替换。
-export function Graph(props: { row: RevisionGraphRowLayout; lanes: number; height: number }) {
+export function Graph(props: { row: RevisionGraphRowLayout; lanes: number; height: number; head?: boolean }) {
   return (
     <Canvas
-      style={{ width: 62, height: props.height }}
+      style={{ width: 54, height: props.height }}
       draw={(cx) => {
         const row = props.row
         const color = (n: number) => token(lanes[n % lanes.length])
-        const x = (lane: number) => 10 + lane * Math.min(18, 43 / Math.max(1, props.lanes - 1))
+        const x = (lane: number) => 17 + lane * Math.min(15, 30 / Math.max(1, props.lanes - 1))
         for (const line of row.lines) {
           const points: [number, number][] = []
           if (line.topLane !== undefined) points.push([x(line.topLane), 0])
@@ -26,17 +26,20 @@ export function Graph(props: { row: RevisionGraphRowLayout; lanes: number; heigh
             cx.bezierCurveTo(ax, (ay + by) / 2, bx, (ay + by) / 2, bx, by)
           }
           cx.strokeStyle = color(line.colorIndex)
-          cx.lineWidth = 2
+          cx.lineWidth = 1.6
           cx.stroke()
         }
         cx.beginPath()
-        cx.arc(x(row.nodeLane), props.height / 2, row.isMerge ? 6 : 4, 0, Math.PI * 2)
-        cx.fillStyle = color(row.nodeColorIndex)
+        cx.arc(x(row.nodeLane), props.height / 2, props.head ? 5.5 : 4.5, 0, Math.PI * 2)
+        cx.fillStyle = token('background')
         cx.fill()
-        if (row.isMerge) {
+        cx.strokeStyle = color(row.nodeColorIndex)
+        cx.lineWidth = 1.8
+        cx.stroke()
+        if (props.head || row.isMerge) {
           cx.beginPath()
-          cx.arc(x(row.nodeLane), props.height / 2, 3, 0, Math.PI * 2)
-          cx.fillStyle = token('background')
+          cx.arc(x(row.nodeLane), props.height / 2, 2, 0, Math.PI * 2)
+          cx.fillStyle = color(row.nodeColorIndex)
           cx.fill()
         }
       }}

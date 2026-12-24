@@ -1,4 +1,4 @@
-import { repositoryAccentFromIndex } from '../shared/lib'
+import { repositoryAccentFromIndex } from '../shared/portable'
 import type { Branch, ChangeFile, LoreTag, Repository, Revision } from '../types'
 
 export const repositories: Repository[] = [

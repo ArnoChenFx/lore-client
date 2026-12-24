@@ -1,4 +1,4 @@
-import { changeFilePath } from '../../shared/lib'
+import { changeFilePath } from '../../shared/portable'
 import type { ChangeFile, RepositoryFileReference, WorkspaceDirectoryEntry } from '../../types'
 
 export interface WorkspaceFileNode {

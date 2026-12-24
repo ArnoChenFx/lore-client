@@ -46,22 +46,13 @@ export interface Form {
 export type Popup =
   | { kind: 'graph'; args: NativeCalls['lore_file_dependency_list'] }
   | { kind: 'form'; form: Form }
-  | { kind: 'references'; target: Target }
+  | { kind: 'references'; target: Target; point?: { x: number; y: number } }
   | { kind: 'result'; command: Command; result: NativeResult; server?: string }
   | {
-      kind:
-        | 'settings'
-        | 'activity'
-        | 'search'
-        | 'commands'
-        | 'accounts'
-        | 'about'
-        | 'projects'
-        | 'allBranches'
-        | 'allTags'
+      kind: 'tools' | 'settings' | 'activity' | 'search' | 'commands' | 'accounts' | 'about' | 'projects'
     }
   | { kind: 'log'; path: string }
-  | { kind: 'confirm'; action: ActionSpec; impact: Word; root: string }
+  | { kind: 'confirm'; action: ActionSpec; impact: Word; root: string; pushBranch?: string }
 export const defaults: Options = {
   bindings: [],
   recentRoots: [],
@@ -76,7 +67,7 @@ export const defaults: Options = {
   binaryDiff: true,
   contextLines: 3,
   ignoreWhitespace: false,
-  flatHistory: false,
+  flatHistory: true,
   diffTool: '',
   mergeTool: '',
   watch: false
@@ -166,6 +157,16 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       /* 仅补全显示名，缓存或网络失败时保留原始历史身份。 */
     }
   }
+  // 宿主工具在弹层中打开，主工作区在工具关闭后保留原有选区和滚动位置。
+  // 整个窗口只维护一个分钟时钟，虚拟列表的每个单元格不再单独计时。
+  const now = signal(Date.now())
+  const minute = setInterval(() => now.set(Date.now()), 60000)
+  const width = signal(1280)
+  const overview = signal<'allBranches' | 'allTags' | null>(null)
+  function showOverview(view: 'allBranches' | 'allTags') {
+    tab.set('history')
+    overview.set(view)
+  }
   const tab = signal<Options['view']>('history')
   const popup = signal<Popup | null>(null)
   const error = signal('')
@@ -188,6 +189,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let resizeTimer: ReturnType<typeof setTimeout> | undefined
+  let pendingLayout: Partial<Options> = {}
   let activeRequest = ''
   let subscription = ''
   let watching = false
@@ -199,11 +201,21 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   function save(next: Partial<Options>) {
     controller.configure({ desktop: { ...options(), ...next } })
   }
-  function resize(value: Partial<Options>) {
+  function flushLayout() {
     if (resizeTimer) clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(() => save(value), 180)
+    resizeTimer = undefined
+    const latest = pendingLayout
+    pendingLayout = {}
+    if (Object.keys(latest).length) save(latest)
+  }
+  function resize(value: Partial<Options>) {
+    // 不同方向的手柄可能在一次布局中同时变化。合并各自的尺寸，不能让后一次覆盖前一次。
+    pendingLayout = { ...pendingLayout, ...value }
+    if (resizeTimer) clearTimeout(resizeTimer)
+    resizeTimer = setTimeout(flushLayout, 180)
   }
   function activate(view: Options['view']) {
+    overview.set(null)
     tab.set(view)
     if (options().view !== view) save({ view })
   }
@@ -283,7 +295,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       const next = await gateway.status(path)
       if (id !== sequence || path !== root() || disposed) return
       status.set(next)
-      if (next.conflict && tab() !== 'changes') tab.set('changes')
+      if (next.conflict && tab() !== 'changes') activate('changes')
       return next
     } catch (e) {
       if (id === sequence) error.set(failure(e))
@@ -320,7 +332,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       openRoots: openRoots.includes(key) ? openRoots : [...openRoots, key].slice(-60),
       recentRoots: [key, ...recentRoots.filter((p) => p !== key)].slice(0, 30)
     })
-    tab.set(view)
+    overview.set(null)
+    tab.set(view === 'tools' ? 'history' : view)
     epoch.update((n) => n + 1)
     void watch()
     await scan()
@@ -338,8 +351,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (next) await open(next)
     else void watch()
   }
-  function form(command: Command, values: Values = {}, fixed: string[] = [], impact?: Word) {
-    if (busy()) return
+  function makeForm(command: Command, values: Values = {}, fixed: string[] = [], impact?: Word): Form {
     const ws = state().workspace
     const opts = options()
     const defaults = {
@@ -359,10 +371,14 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       expectedWorkspaceRevision: ws?.head
     }
     if (command === 'lore_repository_config_update') defaults.remoteUrl = ''
-    popup.set({ kind: 'form', form: { command, values: { ...defaults, ...values }, root: root(), fixed, impact } })
+    return { command, values: { ...defaults, ...values }, root: root(), fixed, impact }
   }
-  function context(target: Target) {
-    popup.set({ kind: 'references', target })
+  function form(command: Command, values: Values = {}, fixed: string[] = [], impact?: Word) {
+    if (busy()) return
+    popup.set({ kind: 'form', form: makeForm(command, values, fixed, impact) })
+  }
+  function context(target: Target, point?: { x: number; y: number }) {
+    popup.set({ kind: 'references', target, point })
   }
   async function run(action: ActionSpec, confirmed = false, owner = root()) {
     if (busy()) return
@@ -484,7 +500,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
           return response
         }
         if (!prior && next?.conflict) {
-          tab.set('changes')
+          activate('changes')
           fileFocus.set(next.changes.find((file) => file.conflictUnresolved)?.id ?? '')
           track(command, 'succeeded', owner, start, 'conflict')
           notify('conflictChanged')
@@ -499,7 +515,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         const entries = payload.entries as LoreRevisionHistoryEntry[]
         if (entries.length) {
           controller.replaceHistory(entries)
-          tab.set('history')
+          activate('history')
         }
       }
       if (typeof target === 'string' && target) {
@@ -516,7 +532,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         if (owner && root() === owner && 'repositoryPath' in args) {
           const latest = await refresh()
           if (!prior && latest?.conflict) {
-            tab.set('changes')
+            activate('changes')
             error.set('')
             notify('conflictChanged')
           } else error.set(code)
@@ -550,16 +566,29 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     }
     return execute(staged ? 'lore_unstage' : 'lore_stage', { repositoryPath: root(), paths })
   }
+  /** 提交与推送是两次独立的写入。提交后重新检查当前仓库、分支与冲突，再展示推送确认。
+   * 取消第二个确认不会撤销已创建的本地修订，失败也不会覆盖第一个操作的记录。 */
+  async function confirm(panel: Extract<Popup, { kind: 'confirm' }>) {
+    popup.set(null)
+    const result = await run(panel.action, true, panel.root)
+    if (!result || error() || state().error || panel.action.command !== 'lore_commit' || !panel.pushBranch) return
+    if (root() !== panel.root || status()?.branch !== panel.pushBranch || status()?.conflict || disposed || popup())
+      return
+    await execute('lore_push', { repositoryPath: panel.root, branch: panel.pushBranch })
+  }
   function dispose() {
     disposed = true
     ++sequence
     clearInterval(timer)
+    clearInterval(minute)
     if (noticeTimer) clearTimeout(noticeTimer)
     if (refreshTimer) clearTimeout(refreshTimer)
-    if (resizeTimer) clearTimeout(resizeTimer)
+    flushLayout()
     void watch()
   }
   return {
+    width,
+    now,
     root,
     options,
     revisionSelection,
@@ -567,6 +596,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     authorNames,
     status,
     tab,
+    overview,
+    showOverview,
     popup,
     error,
     notice,
@@ -582,13 +613,16 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     notify,
     save,
     resize,
+    flushLayout,
     activate,
     open,
     closeTab,
     scan,
     refresh,
     form,
+    makeForm,
     execute,
+    confirm,
     context,
     run,
     stage,

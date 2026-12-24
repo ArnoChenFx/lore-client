@@ -11,7 +11,14 @@ import { ReaderApp } from './ReaderApp'
 const reader = nativeReader(LoreReader)
 const gateway = createGateway(LoreReader)
 mount(() => (
-  <Window id="main" title="Lore Native" defaultSize={{ width: 1440, height: 900 }} restoreBounds={true}>
+  <Window
+    id="main"
+    title="Lore Native"
+    titleBar={{ style: 'hidden', height: 30, controls: 'app' }}
+    minSize={{ width: 1100, height: 640 }}
+    defaultSize={{ width: 1440, height: 900 }}
+    restoreBounds={true}
+  >
     {() => <ReaderApp api={reader} gateway={gateway} icon={icon} />}
   </Window>
 ))

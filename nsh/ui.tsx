@@ -1,5 +1,5 @@
 import { Text, View, token, type ViewRef } from 'nsh'
-import { Button, Tooltip, type TreeEntry } from 'nsh/base'
+import { Button, Tooltip } from 'nsh/base'
 
 import type { ReaderController, ReaderState } from '../src/features/native-reader'
 import type { AppLocale } from '../src/i18n/locales/zh-CN'
@@ -16,7 +16,11 @@ export interface UI {
   state: () => ReaderState
   controller: ReaderController
   t: (key: Label) => string
-  count: (name: 'nativeFileCount' | 'nativeRows', count: number) => string
+  justNow: () => string
+  count: (
+    name: 'nativeFileCount' | 'nativeRows' | 'minutesAgo' | 'hoursAgo' | 'daysAgo' | 'visiblePointerCount',
+    count: number
+  ) => string
   language: () => string
 }
 
@@ -27,6 +31,7 @@ export function Action(p: {
   hint?: string
   onPress: () => void
   active?: boolean
+  compact?: boolean
   primary?: boolean
   disabled?: boolean
   bind?: (ref: ViewRef) => void
@@ -43,10 +48,10 @@ export function Action(p: {
       disabled={p.disabled ?? false}
       selected={p.active ?? false}
       style={{
-        paddingHorizontal: 10,
-        height: 29,
+        paddingHorizontal: p.compact ? 8 : 10,
+        height: p.compact ? 23 : 28,
         borderWidth: 1,
-        borderRadius: 5,
+        borderRadius: 3,
         alignItems: 'center',
         justifyContent: 'center',
         borderColor: token(p.primary ? 'primary' : 'border'),
@@ -54,7 +59,8 @@ export function Action(p: {
         opacity: p.disabled ? 0.55 : 1
       }}
       focusVisibleStyle={{ borderColor: token('focus') }}
-      hoverStyle={{ borderColor: token('focus') }}
+      hoverStyle={{ borderColor: token('focus'), backgroundColor: token(p.primary ? 'primaryHover' : 'hover') }}
+      activeStyle={{ borderColor: token('focus'), backgroundColor: token(p.primary ? 'primaryHover' : 'press') }}
     >
       <Text
         style={{
@@ -129,39 +135,6 @@ export function Hint(p: { text: string }) {
     <Tooltip class="bg-card border-border rounded-md px-3 py-2 border" style={{ maxWidth: 490 }}>
       <Text class="text-foreground text-xs">{p.text}</Text>
     </Tooltip>
-  )
-}
-
-/** Tree 的默认行没有缩进。显式保留展开图标轨道，让分组、嵌套目录和叶子按深度对齐。 */
-export function TreeRow(p: { entry: TreeEntry; expanded: boolean; selected: boolean; reference?: boolean }) {
-  const group = () => p.reference && p.entry.depth === 0
-  return (
-    <View
-      class="gap-1 flex-row items-center"
-      style={{
-        height: 29,
-        paddingRight: 8,
-        paddingLeft: 8 + p.entry.depth * 13,
-        backgroundColor: token(p.selected ? 'accent' : p.reference ? 'card' : 'background')
-      }}
-      hoverStyle={{ backgroundColor: token('hover') }}
-    >
-      <Text style={{ width: 12, fontSize: 12, color: token('muted-foreground') }}>
-        {p.entry.folder ? (p.expanded ? '▾' : '▸') : ''}
-      </Text>
-      <Text
-        style={{
-          fontSize: 12,
-          fontWeight: group() ? '600' : '400',
-          flex: 1,
-          numberOfLines: 1,
-          textOverflow: 'ellipsis',
-          color: token(p.entry.disabled ? 'muted-foreground' : 'foreground')
-        }}
-      >
-        {p.entry.label}
-      </Text>
-    </View>
   )
 }
 

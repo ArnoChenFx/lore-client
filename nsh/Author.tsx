@@ -8,7 +8,7 @@ import { parseCommitIdentity, normalizeRevisionAuthorEmail, revisionAvatarUrl } 
  *  按加载完成的 URL 呈现，避免列表回收行时把上一位作者的头像显示在新行。 */
 export function Author(props: { identity: string; online: boolean; detail?: boolean }) {
   const author = computed(() => parseCommitIdentity(props.identity))
-  const size = () => (props.detail ? 32 : 21)
+  const size = () => (props.detail ? 28 : 20)
   const url = computed(() => {
     if (!props.online) return null
     const mail = normalizeRevisionAuthorEmail(author().email)
@@ -26,12 +26,15 @@ export function Author(props: { identity: string; online: boolean; detail?: bool
       style={{
         height: size(),
         width: size(),
-        borderRadius: 6,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: token('lineStrong'),
+        flexShrink: 0,
         overflow: 'hidden',
         backgroundColor: token('secondary')
       }}
     >
-      <Text style={{ fontSize: props.detail ? 15 : 11, color: token('muted-foreground') }}>
+      <Text style={{ fontSize: props.detail ? 12 : 10, fontWeight: '600', color: token('soft') }}>
         {(author().name || author().email || '?').slice(0, 1).toUpperCase()}
       </Text>
       <Each of={url() ? [url()!] : []}>
