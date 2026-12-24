@@ -11,7 +11,7 @@ import {
 import { Author } from './Author'
 import { Graph } from './Graph'
 import { Menu, Tool, Icon, Filter, type Tone } from './Surface'
-import { Hint, Note, type UI } from './ui'
+import { Hint, Note, scrollListItemIntoView, type UI } from './ui'
 
 export function History(props: { ui: UI }) {
   const ui = props.ui
@@ -77,11 +77,12 @@ export function History(props: { ui: UI }) {
     return data.map((item, i) => ({ ...item, layout: graph.rows[i], lanes: graph.laneCount }))
   })
   const list = signal<ListRef | null>(null)
+  const rowRefs = new Map<string, ViewRef>()
   effect(() => {
     const id = active()
     const data = filtered()
     const index = data.findIndex((item) => item.entry.revision === id)
-    if (index >= 0) list()?.scrollToIndex({ index, viewPosition: 0.4, animated: false })
+    if (index >= 0) void scrollListItemIntoView(list(), id ? rowRefs.get(id) : undefined, index, 0.4)
   })
   function navigate(key: string) {
     const data = filtered()
@@ -263,6 +264,7 @@ export function History(props: { ui: UI }) {
       >
         {(row) => (
           <View
+            ref={(ref) => rowRefs.set(row().entry.revision, ref)}
             class="flex-row items-center"
             testID={'revision-' + row().entry.revision}
             role="button"

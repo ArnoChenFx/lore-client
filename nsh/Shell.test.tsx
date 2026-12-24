@@ -123,7 +123,8 @@ test('restores repository tab context actions and persists its display color', a
   expect(app.count('id:tab-close')).toBe(1)
   expect(app.count('id:tab-close-others')).toBe(1)
   expect(app.count('id:tab-rename')).toBe(1)
-  await app.press('id:repository-tab-color-78a4ff')
+  expect(app.count('id:repository-tab-icon-code')).toBe(1)
+  await app.press('id:repository-tab-icon-code')
   expect(app.count('id:repository-tab-menu')).toBe(0)
 })
 test('hides the inspector and restores the selected patch and diff layout', async () => {

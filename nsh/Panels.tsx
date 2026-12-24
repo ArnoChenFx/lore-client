@@ -470,9 +470,7 @@ export function Panels(p: { ui: UI }) {
                 style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
                 backdropStyle={{ backgroundColor: token('overlay'), backdropFilter: 'blur(4px)' }}
               >
-                <View
-                  style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
-                >
+                <View style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
                   <View
                     testID="dialog-dismiss-surface"
                     style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}

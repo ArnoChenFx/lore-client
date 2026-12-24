@@ -1,4 +1,4 @@
-import { Text, View, token, type ViewRef } from 'nsh'
+import { Text, View, token, type ListRef, type ViewRef } from 'nsh'
 import { Button, Tooltip } from 'nsh/base'
 
 import type { ReaderController, ReaderState } from '../src/features/native-reader'
@@ -182,4 +182,24 @@ export function focusGroup(size: () => number, disabled: (index: number) => bool
     },
     move
   }
+}
+
+/** 只有目标行确实离开可视区域时才移动列表。点击已经可见的行不会再把滚动条
+ * 强制定位到中间，键盘导航和跨面板定位仍然可以把目标行带回视口。 */
+export async function scrollListItemIntoView(
+  list: ListRef | null,
+  row: ViewRef | null | undefined,
+  index: number,
+  viewPosition = 0.5
+) {
+  if (!list) return
+  const [viewport, item] = await Promise.all([list.measure(), row?.measure() ?? Promise.resolve(null)])
+  if (viewport && item) {
+    const viewportTop = viewport.pagePosition.y
+    const viewportBottom = viewportTop + viewport.bounds.size.height
+    const itemTop = item.pagePosition.y
+    const itemBottom = itemTop + item.bounds.size.height
+    if (itemTop >= viewportTop && itemBottom <= viewportBottom) return
+  }
+  list.scrollToIndex({ index, viewPosition, animated: false })
 }

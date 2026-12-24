@@ -1,4 +1,4 @@
-import { List, effect, type ListRef, View, Scroll, Text, computed, signal, token } from 'nsh'
+import { List, effect, type ListRef, type ViewRef, View, Scroll, Text, computed, signal, token } from 'nsh'
 import { Clipboard } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 
@@ -19,7 +19,7 @@ import { Author } from './Author'
 import { DiffControls } from './controls'
 import { AssetComparison, TextPatch } from './Preview'
 import { Badge, Count, Icon, Filter, Tool } from './Surface'
-import { Action, Hint, Note, type UI, type Label } from './ui'
+import { Action, Hint, Note, scrollListItemIntoView, type UI, type Label } from './ui'
 import { Reveal } from './Workspace'
 
 const tabs = {
@@ -115,6 +115,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
     return counts
   })
   const list = signal<ListRef | null>(null)
+  const rowRefs = new Map<string, ViewRef>()
   const key = () => JSON.stringify([desk.root(), state().revision?.revision, p.changes ? 'changes' : 'files'])
   const selected = computed(() => {
     const saved = desk.revisionSelection()
@@ -158,7 +159,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   effect(() => {
     const id = selected().primary
     const index = projection().rows.findIndex((row) => !row.folder && row.path === id)
-    if (index >= 0) list()?.scrollToIndex({ index, viewPosition: 0.5, animated: false })
+    if (index >= 0) void scrollListItemIntoView(list(), rowRefs.get('file:' + id), index, 0.5)
   })
   function toggle(path: string) {
     const next = new Set(collapsed())
@@ -302,6 +303,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
       >
         {(row) => (
           <View
+            ref={(ref) => rowRefs.set(row().id, ref)}
             class="gap-1 px-2 flex-row items-center"
             role="button"
             focusable

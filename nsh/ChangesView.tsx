@@ -1,4 +1,4 @@
-import { List, View, Text, computed, effect, signal, type ListRef } from 'nsh'
+import { List, View, Text, computed, effect, signal, type ListRef, type ViewRef } from 'nsh'
 import { token } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 
@@ -19,7 +19,7 @@ import type { ChangeFile } from '../src/types'
 import { DiffControls, FieldInput, Check } from './controls'
 import { AssetComparison, TextPatch, useRead } from './Preview'
 import { Tool, Icon, Filter, Count, Badge } from './Surface'
-import { Action, Hint, Note, type UI } from './ui'
+import { Action, Hint, Note, scrollListItemIntoView, type UI } from './ui'
 import { Split, Reveal } from './Workspace'
 
 const label = {
@@ -131,13 +131,14 @@ export function ChangesView(p: { ui: UI }) {
     const sectionClosed = signal(false)
     const rows = computed(() => visible()[index])
     const list = signal<ListRef | null>(null)
+    const rowRefs = new Map<string, ViewRef>()
     // 从浏览器或冲突状态跳到某个文件后，将其滚动进当前分区的可见范围。
     // 已折叠的目录仍保持折叠，不用一个临时空列表清空选区。
     effect(() => {
       const target = primary()
       if (!target || target.staged !== staged || sectionClosed()) return
       const i = rows().findIndex((row) => row.file?.id === target.id)
-      if (i >= 0) list()?.scrollToIndex({ index: i, viewPosition: 0.6, animated: false })
+      if (i >= 0) void scrollListItemIntoView(list(), rowRefs.get(rows()[i].id), i, 0.6)
     })
     const prefix = staged ? 'staged' : 'unstaged'
     const directoryPaths = () =>
@@ -284,6 +285,7 @@ export function ChangesView(p: { ui: UI }) {
         >
           {(row) => (
             <View
+              ref={(ref) => rowRefs.set(row().id, ref)}
               class="flex-row items-center"
               onMouseEnter={() => hover.set(row().id)}
               onMouseLeave={() => hover.set('')}
