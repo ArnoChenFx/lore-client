@@ -38,6 +38,9 @@ export function FieldInput(p: {
       multiline={p.multi ?? false}
       autoCorrect={false}
       style={{
+        // flex 行里的输入框必须允许收缩，否则长路径会把同一行的按钮推出可视区域。
+        minWidth: 0,
+        flexShrink: 1,
         fontSize: p.mono ? 11 : 12,
         fontFamily: p.mono ? 'monospace' : undefined,
         opacity: p.disabled ? 0.6 : 1,

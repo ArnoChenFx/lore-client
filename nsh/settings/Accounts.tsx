@@ -129,7 +129,15 @@ export function Accounts(p: { ui: UI }) {
         class="flex-row"
         style={{ height: 430, borderWidth: 1, borderColor: token('border'), borderRadius: 5, overflow: 'hidden' }}
       >
-        <View style={{ width: 210, borderRightWidth: 1, borderColor: token('border'), backgroundColor: token('card') }}>
+        <View
+          style={{
+            width: 210,
+            flexShrink: 0,
+            borderRightWidth: 1,
+            borderColor: token('border'),
+            backgroundColor: token('card')
+          }}
+        >
           <View
             class="px-2 flex-row items-center"
             style={{ height: 38, borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('subtle') }}
@@ -207,7 +215,7 @@ export function Accounts(p: { ui: UI }) {
             <Caption text={t('refresh')} />
           </View>
         </View>
-        <View class="flex-1">
+        <View class="flex-1" style={{ minWidth: 0 }}>
           <View
             class="gap-2 px-4 flex-row items-center"
             style={{ height: 62, borderBottomWidth: 1, borderColor: token('border') }}

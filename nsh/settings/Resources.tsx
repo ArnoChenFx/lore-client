@@ -160,7 +160,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
             <If when={row().revision}>
               <Caption text={row().revision} muted mono />
             </If>
-            <View class="gap-2 flex-row justify-end">
+            <View class="gap-2 flex-row justify-end" style={{ flexWrap: 'wrap' }}>
               <If when={!layer}>
                 <Action
                   id="link-details"
@@ -266,7 +266,7 @@ export function Locks(p: { ui: UI }) {
         {(row) => (
           <Box>
             <View class="gap-3 flex-row items-center">
-              <View class="flex-1">
+              <View class="flex-1" style={{ minWidth: 0 }}>
                 <Caption text={row().path} strong />
                 <Caption text={(row().owner || t('unidentifiedFileLockOwnerDescription')) + ' · ' + branch()} muted />
               </View>

@@ -206,7 +206,7 @@ export function RepositoryConfig(p: { ui: UI }) {
                   <View style={{ width: 90 }}>
                     <Caption text={t('publishAccountOptional')} />
                   </View>
-                  <View style={{ width: 204 }}>
+                  <View style={{ width: 204, flexShrink: 0 }}>
                     <Choice
                       id="publish-account"
                       label={t('publishAccountOptional')}
@@ -223,10 +223,16 @@ export function RepositoryConfig(p: { ui: UI }) {
                   </View>
                   <View
                     class="px-2 gap-2 flex-1 flex-row items-center"
-                    style={{ minHeight: 28, borderWidth: 1, borderRadius: 4, borderColor: token('border') }}
+                    style={{
+                      minWidth: 0,
+                      minHeight: 32,
+                      borderWidth: 1,
+                      borderRadius: 4,
+                      borderColor: token('border')
+                    }}
                   >
-                    <Caption text={t('publishTarget')} muted />
-                    <View class="flex-1 items-end">
+                    <Caption text={t('publishTarget')} muted lines={1} />
+                    <View class="flex-1 items-end" style={{ minWidth: 0 }}>
                       <Text
                         style={{
                           fontSize: 11,

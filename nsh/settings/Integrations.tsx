@@ -137,7 +137,7 @@ function ToolGroup(p: { ui: UI; mode: ToolMode }) {
         </View>
         <Each of={current() ? [current()!.id] : []} key={(id) => id}>
           {(id) => (
-            <View class="flex-1" style={{ gap: 5 }}>
+            <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
               <Caption text={t('externalDiffToolName')} />
               <FieldInput
                 id={mode + '-name'}

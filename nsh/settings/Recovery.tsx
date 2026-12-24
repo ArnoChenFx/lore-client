@@ -365,10 +365,13 @@ export function Metadata(p: { ui: UI }) {
         <Each of={result.value() ?? []} key="index">
           {(item) => (
             <View class="gap-3 py-2 flex-row" style={{ borderBottomWidth: 1, borderColor: token('border') }}>
-              <View style={{ width: 180 }}>
+              <View style={{ width: 180, flexShrink: 0, minWidth: 0 }}>
                 <Caption strong text={item().key} />
               </View>
-              <Text class="text-foreground text-xs flex-1" style={{ userSelect: 'text', fontFamily: 'monospace' }}>
+              <Text
+                class="text-foreground text-xs flex-1"
+                style={{ minWidth: 0, userSelect: 'text', fontFamily: 'monospace', lineHeight: 16 }}
+              >
                 {JSON.stringify(item().value ?? null)}
               </Text>
             </View>

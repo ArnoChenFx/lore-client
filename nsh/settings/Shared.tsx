@@ -68,7 +68,10 @@ export function Choice(p: {
       items={p.options}
       disabled={!!p.disabled}
       style={{
-        height: 30,
+        // 与 FieldInput 使用同一外框高度，避免下拉框和输入框在同一行出现上下错位。
+        minWidth: 0,
+        flexShrink: 1,
+        height: 32,
         borderWidth: 1,
         borderRadius: 3,
         borderColor: token('border'),
@@ -85,7 +88,7 @@ export function Choice(p: {
       }}
       itemStyle={{ fontSize: 12, color: token('foreground'), padding: 7 }}
       trigger={
-        <View class="px-2 gap-1 flex-row items-center" style={{ height: 28 }} tooltip={<Hint text={title()} />}>
+        <View class="px-2 gap-1 flex-row items-center" style={{ height: 30 }} tooltip={<Hint text={title()} />}>
           <Text class="text-foreground text-xs flex-1" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>
             {title()}
           </Text>

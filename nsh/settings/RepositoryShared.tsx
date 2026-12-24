@@ -42,7 +42,7 @@ export function SectionTitle(p: {
       >
         <Icon name={p.icon} size={16} />
       </View>
-      <View class="flex-1">
+      <View class="flex-1" style={{ minWidth: 0 }}>
         <Caption text={p.title} strong />
         <Caption text={p.description} muted />
       </View>

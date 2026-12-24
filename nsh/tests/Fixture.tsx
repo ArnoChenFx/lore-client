@@ -3,10 +3,15 @@ import { Window } from 'nsh/desktop'
 
 import { repositories, branches, revisions, tags, initialChanges, inspectorFiles } from '../../src/demo/repositoryData'
 import { DEFAULT_READER_PREFERENCES } from '../../src/features/native-reader/model'
-import { createGateway } from '../../src/services/lore/nativeGateway'
+import { createGateway, type NativeBinding } from '../../src/services/lore/nativeGateway'
 import type { ReaderApi } from '../../src/services/lore/nativeReader'
 import { changeFilePath } from '../../src/shared/portable'
-import type { NativeReaderWorkspace, NativeReaderChange, WorkspaceDirectoryEntry } from '../../src/types'
+import type {
+  NativeDesktopOptions,
+  NativeReaderWorkspace,
+  NativeReaderChange,
+  WorkspaceDirectoryEntry
+} from '../../src/types'
 import icon from '../assets/lore.png'
 import { defaults } from '../desk'
 import { ReaderApp } from '../ReaderApp'
@@ -64,120 +69,130 @@ function filePatch(path: string) {
   if (path.endsWith('Meridian_Lighting.layer.json')) return layerPatch
   return ''
 }
-const reader: ReaderApi = {
-  preferences: async () => ({
-    ...DEFAULT_READER_PREFERENCES,
-    lastRoot: root,
-    theme: 'dark',
-    language: 'zh-CN',
-    desktop: { ...defaults, openRoots: repositories.map((r) => r.name) }
-  }),
-  save: async () => null,
-  open: async (path) => ({ ...snapshot, root: path }),
-  history: async () => snapshot.entries,
-  changes: async () => files,
-  files: async () => files,
-  diff: async (_, __, path) => ({ path, patch: filePatch(path), binary: path.endsWith('.uasset') })
-}
-const reject = async (): Promise<never> => {
-  throw Error('Unexpected test operation')
-}
-const gateway = createGateway({
-  events: () => '[]',
-  preview: reject,
-  device: reject,
-  modelFrame: reject,
-  releaseModel: () => {},
-  execute: async (q) => {
-    const { command, args } = JSON.parse(q).action
-    if (command === 'lore_runtime_info')
-      return JSON.stringify({ Ok: { libraryVersion: '0.16.1', sourceRevision: 'b878bc10' } })
-    const result = (events: unknown[] = []) => JSON.stringify({ Ok: { status: 0, events } })
-    if (command === 'lore_detect_external_tools') return JSON.stringify({ Ok: [] })
-    if (
-      [
-        'lore_auth_list',
-        'lore_layer_list',
-        'lore_link_list',
-        'lore_lock_file_query',
-        'lore_branch_protection_info',
-        'lore_metadata_list'
-      ].includes(command)
-    )
-      return result()
-    if (command === 'lore_repository_config_get')
-      return result([{ tagName: 'repositoryConfigGet', data: { key: args.key, value: '' } }])
-    if (command === 'lore_repository_view_get')
-      return JSON.stringify({
-        Ok: {
-          path: '.lore/view',
-          content: '',
-          exists: false,
-          valid: true,
-          diagnostics: [],
-          ruleCount: 0,
-          inclusionCount: 0,
-          exclusionCount: 0
-        }
-      })
-    if (command === 'lore_repository_view_preview')
-      return JSON.stringify({
-        Ok: {
-          revision: args.revision,
-          valid: true,
-          includedFiles: 4,
-          materializeFiles: 0,
-          dematerializeFiles: 0,
-          materializeBytes: 0,
-          impactFiles: []
-        }
-      })
-    if (command === 'lore_branch_info')
-      return result([{ tagName: 'branchInfo', data: { name: args.branch, latest: repo.revision } }])
-    if (command === 'lore_branch_latest_list')
-      return result([{ tagName: 'branchLatestListEntry', data: { branch: args.branch, revision: repo.revision } }])
-    if (command === 'lore_repository_verify' && args.heal === false) return result()
-    if (command === 'lore_file_dependency_list')
-      return result([
-        { tagName: 'fileDependencyListFile', data: { path: args.paths[0] } },
-        { tagName: 'fileDependencyListFileEnd', data: {} }
-      ])
-    return reject()
+/** 每个测试窗口只创建自己的网关。数据样本可以替换只读响应，不能导入生产绑定或读写本机偏好。 */
+export function mountSample(
+  focusable: boolean,
+  sample?: {
+    desktop: Partial<NativeDesktopOptions>
+    execute: NativeBinding['execute']
+    device: NativeBinding['device']
   }
-})
-gateway.status = async (path) => ({
-  root: path,
-  head: repo.revision,
-  branch: repo.branch,
-  changes: initialChanges,
-  conflict: null,
-  stagedRevision: ''
-})
-gateway.patch = async (_, file) => ({
-  action: file.status,
-  path: changeFilePath(file),
-  patch: filePatch(changeFilePath(file))
-})
-gateway.content = async (_, path) =>
-  path.endsWith('.layer.json')
-    ? layer
-    : '  "streamingBudget": 896,\n  "lightingProfile": "GoldenHourReview"\n  "enableDistanceFog": true'
-gateway.directory = async (_, parent) => {
-  const items = new Map<string, WorkspaceDirectoryEntry>()
-  for (const file of initialChanges) {
-    const path = changeFilePath(file)
-    const prefix = parent ? parent + '/' : ''
-    if (!path.startsWith(prefix)) continue
-    const name = path.slice(prefix.length).split('/')[0]
-    items.set(name, { name, path: prefix + name, kind: prefix + name === path ? 'file' : 'directory', size: 241 })
+) {
+  const reader: ReaderApi = {
+    preferences: async () => ({
+      ...DEFAULT_READER_PREFERENCES,
+      lastRoot: sample?.desktop.openRoots?.[0] ?? root,
+      theme: 'dark',
+      language: 'zh-CN',
+      desktop: { ...defaults, openRoots: repositories.map((r) => r.name), ...sample?.desktop }
+    }),
+    save: async () => null,
+    open: async (path) => ({ ...snapshot, root: path }),
+    history: async () => snapshot.entries,
+    changes: async () => files,
+    files: async () => files,
+    diff: async (_, __, path) => ({ path, patch: filePatch(path), binary: path.endsWith('.uasset') })
   }
-  return [...items.values()].sort((a, b) => a.name.localeCompare(b.name))
-}
+  const reject = async (): Promise<never> => {
+    throw Error('Unexpected test operation')
+  }
+  const gateway = createGateway({
+    events: () => '[]',
+    preview: reject,
+    device: sample?.device ?? reject,
+    modelFrame: reject,
+    releaseModel: () => {},
+    execute:
+      sample?.execute ??
+      (async (q) => {
+        const { command, args } = JSON.parse(q).action
+        if (command === 'lore_runtime_info')
+          return JSON.stringify({ Ok: { libraryVersion: '0.16.1', sourceRevision: 'b878bc10' } })
+        const result = (events: unknown[] = []) => JSON.stringify({ Ok: { status: 0, events } })
+        if (command === 'lore_detect_external_tools') return JSON.stringify({ Ok: [] })
+        if (
+          [
+            'lore_auth_list',
+            'lore_layer_list',
+            'lore_link_list',
+            'lore_lock_file_query',
+            'lore_branch_protection_info',
+            'lore_metadata_list'
+          ].includes(command)
+        )
+          return result()
+        if (command === 'lore_repository_config_get')
+          return result([{ tagName: 'repositoryConfigGet', data: { key: args.key, value: '' } }])
+        if (command === 'lore_repository_view_get')
+          return JSON.stringify({
+            Ok: {
+              path: '.lore/view',
+              content: '',
+              exists: false,
+              valid: true,
+              diagnostics: [],
+              ruleCount: 0,
+              inclusionCount: 0,
+              exclusionCount: 0
+            }
+          })
+        if (command === 'lore_repository_view_preview')
+          return JSON.stringify({
+            Ok: {
+              revision: args.revision,
+              valid: true,
+              includedFiles: 4,
+              materializeFiles: 0,
+              dematerializeFiles: 0,
+              materializeBytes: 0,
+              impactFiles: []
+            }
+          })
+        if (command === 'lore_branch_info')
+          return result([{ tagName: 'branchInfo', data: { name: args.branch, latest: repo.revision } }])
+        if (command === 'lore_branch_latest_list')
+          return result([{ tagName: 'branchLatestListEntry', data: { branch: args.branch, revision: repo.revision } }])
+        if (command === 'lore_repository_verify' && args.heal === false) return result()
+        if (command === 'lore_file_dependency_list')
+          return result([
+            { tagName: 'fileDependencyListFile', data: { path: args.paths[0] } },
+            { tagName: 'fileDependencyListFileEnd', data: {} }
+          ])
+        return reject()
+      })
+  })
+  gateway.status = async (path) => ({
+    root: path,
+    head: repo.revision,
+    branch: repo.branch,
+    changes: initialChanges,
+    conflict: null,
+    stagedRevision: ''
+  })
+  gateway.patch = async (_, file) => ({
+    action: file.status,
+    path: changeFilePath(file),
+    patch: filePatch(changeFilePath(file))
+  })
+  gateway.content = async (_, path) =>
+    path.endsWith('.layer.json')
+      ? layer
+      : '  "streamingBudget": 896,\n  "lightingProfile": "GoldenHourReview"\n  "enableDistanceFog": true'
+  gateway.directory = async (_, parent) => {
+    const items = new Map<string, WorkspaceDirectoryEntry>()
+    for (const file of initialChanges) {
+      const path = changeFilePath(file)
+      const prefix = parent ? parent + '/' : ''
+      if (!path.startsWith(prefix)) continue
+      const name = path.slice(prefix.length).split('/')[0]
+      items.set(name, { name, path: prefix + name, kind: prefix + name === path ? 'file' : 'directory', size: 241 })
+    }
+    return [...items.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }
 
-/** 测试根节点复用相同的控件、数据与拒绝写入的服务。只有指针压力测试不接管系统焦点，
- * 这样桌面切窗不会在一组模拟点击之间插入额外的窗口外点击。键盘及 Esc 回归必须保留系统焦点。
- */
-export function mountSample(focusable: boolean) {
+  /** 测试根节点复用相同的控件、数据与拒绝写入的服务。只有指针压力测试不接管系统焦点，
+   * 这样桌面切窗不会在一组模拟点击之间插入额外的窗口外点击。键盘及 Esc 回归必须保留系统焦点。
+   */
   mount(() => (
     <Window
       id="main"

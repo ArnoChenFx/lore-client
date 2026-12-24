@@ -9,7 +9,7 @@ import {
   type Command,
   type NativeResult
 } from '../src/services/lore/nativeGateway'
-import { readString, isRecord } from '../src/services/lore/utils'
+import { readInstanceId, readString, isRecord } from '../src/services/lore/utils'
 import { FieldInput, Check } from './controls'
 import { type Form, type Field, type Values, type Word, failure } from './desk'
 import { useRead } from './Preview'
@@ -25,6 +25,16 @@ function describeValue(value: unknown): string {
       2
     ).slice(0, 12000)
   return typeof value === 'number' || typeof value === 'boolean' ? String(value) : '—'
+}
+
+/** 结果中的数组通常是 Lore 的小型集合。用一行可复制文本承载它，避免把每个字节
+ * 误渲染成独立字段，尤其是 InstanceId 的 16 字节 JSON 表示。 */
+function describeArray(value: unknown[]): string {
+  if (value.length === 16 && value.every((item) => typeof item === 'number' && Number.isInteger(item))) {
+    const id = readInstanceId({ data: value })
+    if (id) return id
+  }
+  return '[' + value.map((item) => describeValue(item).replaceAll('\n', ' ')).join(', ') + ']'
 }
 
 export function Details(p: { ui: UI; values: Values }) {
@@ -54,12 +64,16 @@ export function ResultRows(p: { ui: UI; command: Command; result: NativeResult; 
         .filter((event) => event.tagName === 'repositoryListEntry' && readString(event.data.name))
         .map((event) => event.data)
         .sort((a, b) => readString(a.name).localeCompare(readString(b.name)))
-    const rows = p.result.events.filter(
-      (e) =>
+    const rows = p.result.events.filter((e) => {
+      // VerifyStateEnd 包含修复后的 staged state，是用户需要看到的最终摘要。
+      // 其他 begin/end 事件只表示流进度，继续隐藏以免把进度协议当成业务结果。
+      if (p.command === 'lore_repository_verify' && e.tagName === 'repositoryVerifyStateEnd') return true
+      return (
         !['begin', 'end', 'complete', 'authUrl', 'authPending'].includes(e.tagName) &&
         !e.tagName.toLowerCase().endsWith('begin') &&
         !e.tagName.toLowerCase().endsWith('end')
-    )
+      )
+    })
     if (rows.length) return rows.map((e) => e.data)
     if (p.result.events.length) return []
     const value = p.result.value
@@ -435,11 +449,30 @@ export function FormPanel(p: { ui: UI; form: Form }) {
 /** 设备、锁、历史、诊断和配置都保留后端真实字段。嵌套集合分组显示，敏感数据从树上排除。 */
 function ResultCard(p: { ui: UI; record: unknown }) {
   const entries = computed(() => {
-    const rows: { key: string; text: string; level: number }[] = []
+    const rows: { key: string; text: string; level: number; section?: boolean }[] = []
     function walk(key: string, value: unknown, level: number) {
       if (rows.length > 350 || /token|secret|cookie|password|credential/i.test(key)) return
+      if (key.toLowerCase().includes('instanceid')) {
+        const id = readInstanceId(value)
+        if (id) {
+          rows.push({ key, text: id, level })
+          return
+        }
+      }
+      if (Array.isArray(value)) {
+        rows.push({ key, text: describeArray(value), level })
+        return
+      }
       if (value !== null && typeof value === 'object' && level < 4) {
-        if (level > 0) rows.push({ key, text: '', level })
+        // Lore 某些字段用 { data: ... } 包一层。直接展示 data 的值，避免出现
+        // “instanceId / data / 0 / 1 ...” 这种无法阅读的调试树。
+        const object = value as Record<string, unknown>
+        const objectKeys = Object.keys(object)
+        if (objectKeys.length === 1 && objectKeys[0] === 'data') {
+          walk(key, object.data, level)
+          return
+        }
+        if (level > 0) rows.push({ key, text: '', level, section: true })
         for (const [child, item] of Object.entries(value)) walk(child, item, level + 1)
         return
       }
@@ -462,11 +495,14 @@ function ResultCard(p: { ui: UI; record: unknown }) {
         {(row) => (
           <View class="gap-2 flex-row items-start" style={{ paddingLeft: Math.max(0, row().level - 1) * 10 }}>
             <If when={row().key}>
-              <Text class="text-muted-foreground text-xs" style={{ width: 145 }}>
+              <Text
+                class={row().section ? 'text-foreground text-xs' : 'text-muted-foreground text-xs'}
+                style={{ width: 156, flexShrink: 0, fontWeight: row().section ? '600' : '400' }}
+              >
                 {name(row().key)}
               </Text>
             </If>
-            <Text class="text-foreground text-xs" style={{ flex: 1, userSelect: 'text' }}>
+            <Text class="text-foreground text-xs" style={{ flex: 1, minWidth: 0, userSelect: 'text', lineHeight: 16 }}>
               {row().text}
             </Text>
           </View>
