@@ -67,7 +67,9 @@ describe('client preferences stored on disk', () => {
         diffStyle: 'unified',
         expandFullFile: false,
         ignoreWhitespaceEol: false,
-        ignoreWhitespaceInline: false
+        ignoreWhitespaceInline: false,
+        darkColorScheme: 'lore-diff-dark',
+        lightColorScheme: 'lore-diff-light'
       },
       externalDiffTools: expect.arrayContaining([
         expect.objectContaining({ kind: 'vscode', executable: 'code' }),
@@ -249,7 +251,9 @@ describe('client preferences stored on disk', () => {
       diffStyle: 'unified',
       expandFullFile: false,
       ignoreWhitespaceEol: false,
-      ignoreWhitespaceInline: false
+      ignoreWhitespaceInline: false,
+      darkColorScheme: 'lore-diff-dark',
+      lightColorScheme: 'lore-diff-light'
     })
   })
 
@@ -260,7 +264,9 @@ describe('client preferences stored on disk', () => {
         diffStyle: 'split',
         expandFullFile: true,
         ignoreWhitespaceEol: true,
-        ignoreWhitespaceInline: true
+        ignoreWhitespaceInline: true,
+        darkColorScheme: 'one-dark-pro',
+        lightColorScheme: 'one-light'
       }
     })
 
@@ -269,7 +275,9 @@ describe('client preferences stored on disk', () => {
       diffStyle: 'split',
       expandFullFile: true,
       ignoreWhitespaceEol: true,
-      ignoreWhitespaceInline: true
+      ignoreWhitespaceInline: true,
+      darkColorScheme: 'one-dark-pro',
+      lightColorScheme: 'one-light'
     })
   })
 

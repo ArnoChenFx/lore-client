@@ -1,3 +1,4 @@
+import { isTauri } from '@tauri-apps/api/core'
 import {
   AlertTriangle,
   Database,
@@ -14,6 +15,8 @@ import {
   Settings2,
   SlidersHorizontal,
   Sun,
+  Trash2,
+  Upload,
   UserRound,
   Wrench,
   X
@@ -24,15 +27,22 @@ import { useTranslation } from 'react-i18next'
 import { AuthAccountsPanel, type AuthAccountsPanelProps } from '../../features/repository-tools'
 import { useAdjustFromProps } from '../../hooks/useAdjustFromProps'
 import { useClientPreferences } from '../../hooks/useClientPreferences'
+import { useColorSchemes } from '../../hooks/useColorSchemes'
 import { t } from '../../i18n'
 import { loadApplicationLogInfo, openApplicationLogDirectory } from '../../services/logging'
-import { DEFAULT_BINARY_PREVIEW_LIMIT_MIB, MIN_BINARY_PREVIEW_LIMIT_MIB } from '../../services/preferences'
+import {
+  DEFAULT_BINARY_PREVIEW_LIMIT_MIB,
+  getClientPreferences,
+  MIN_BINARY_PREVIEW_LIMIT_MIB
+} from '../../services/preferences'
 import {
   createCustomExternalTool,
   DEFAULT_EXTERNAL_DIFF_TOOLS,
   DEFAULT_EXTERNAL_MERGE_TOOLS,
+  defaultColorSchemeFor,
   externalToolPreset,
-  isExternalToolConfigured
+  isExternalToolConfigured,
+  readErrorMessage
 } from '../../shared/lib'
 import { formatCommitIdentity, parseCommitIdentity } from '../../shared/lib'
 import {
@@ -148,6 +158,10 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
   const { t } = useTranslation()
   const { preferences, update } = useClientPreferences()
+  const colorSchemes = useColorSchemes()
+  const desktopRuntime = isTauri()
+  const [colorSchemeBusy, setColorSchemeBusy] = useState(false)
+  const [colorSchemeActionError, setColorSchemeActionError] = useState<string | null>(null)
   const [identity, setIdentity] = useState(() => parseCommitIdentity(defaultIdentity))
   const [sharedStoreRemoteUrl, setSharedStoreRemoteUrl] = useState(initialSharedStoreRemoteUrl)
   const [storeLimits, setStoreLimits] = useState(defaultStoreLimits)
@@ -292,6 +306,113 @@ export function SettingsDialog({
     setIdentity(next)
     lastEmittedIdentityRef.current = next.raw
     onDefaultIdentityChange(next.raw)
+  }
+
+  const updateColorScheme = (appearance: 'dark' | 'light', schemeId: string) => {
+    const latestDiff = getClientPreferences().diff
+    update({
+      diff: {
+        ...latestDiff,
+        ...(appearance === 'dark' ? { darkColorScheme: schemeId } : { lightColorScheme: schemeId })
+      }
+    })
+  }
+
+  const handleImportColorScheme = async () => {
+    setColorSchemeBusy(true)
+    setColorSchemeActionError(null)
+    try {
+      const imported = await colorSchemes.importScheme()
+      if (imported) {
+        updateColorScheme(imported.appearance, imported.id)
+      }
+    } catch (error) {
+      setColorSchemeActionError(readErrorMessage(error))
+    } finally {
+      setColorSchemeBusy(false)
+    }
+  }
+
+  const handleReloadColorSchemes = async () => {
+    setColorSchemeBusy(true)
+    setColorSchemeActionError(null)
+    try {
+      await colorSchemes.reload()
+    } catch (error) {
+      setColorSchemeActionError(readErrorMessage(error))
+    } finally {
+      setColorSchemeBusy(false)
+    }
+  }
+
+  const handleRemoveColorScheme = async (id: string) => {
+    setColorSchemeBusy(true)
+    setColorSchemeActionError(null)
+    try {
+      await colorSchemes.removeScheme(id)
+      const latestDiff = getClientPreferences().diff
+      if (latestDiff.darkColorScheme === id || latestDiff.lightColorScheme === id) {
+        update({
+          diff: {
+            ...latestDiff,
+            darkColorScheme:
+              latestDiff.darkColorScheme === id ? defaultColorSchemeFor('dark') : latestDiff.darkColorScheme,
+            lightColorScheme:
+              latestDiff.lightColorScheme === id ? defaultColorSchemeFor('light') : latestDiff.lightColorScheme
+          }
+        })
+      }
+    } catch (error) {
+      setColorSchemeActionError(readErrorMessage(error))
+    } finally {
+      setColorSchemeBusy(false)
+    }
+  }
+
+  const handleOpenColorSchemesFolder = async () => {
+    setColorSchemeActionError(null)
+    try {
+      await colorSchemes.openDirectory()
+    } catch (error) {
+      setColorSchemeActionError(readErrorMessage(error))
+    }
+  }
+
+  const renderColorSchemeSelect = (appearance: 'dark' | 'light') => {
+    const options = appearance === 'dark' ? colorSchemes.darkOptions : colorSchemes.lightOptions
+    const builtinOptions = options.filter((option) => option.source === 'builtin')
+    const customOptions = options.filter((option) => option.source === 'custom')
+    const configuredId = appearance === 'dark' ? preferences.diff.darkColorScheme : preferences.diff.lightColorScheme
+    const activeValue = options.some((option) => option.id === configuredId)
+      ? configuredId
+      : defaultColorSchemeFor(appearance)
+    return (
+      <label className="settings-color-scheme__field">
+        <span>{t(appearance === 'dark' ? 'darkColorScheme' : 'lightColorScheme')}</span>
+        <SelectInput
+          value={activeValue}
+          aria-label={t(appearance === 'dark' ? 'darkColorScheme' : 'lightColorScheme')}
+          onChange={(event) => updateColorScheme(appearance, event.target.value)}
+        >
+          <optgroup label={t('builtinColorSchemes')}>
+            {builtinOptions.map((option) => (
+              <option key={option.id} value={option.id}>
+                {option.labelKey ? t(option.labelKey) : option.label}
+              </option>
+            ))}
+          </optgroup>
+          {customOptions.length > 0 && (
+            <optgroup label={t('customColorSchemes')}>
+              {customOptions.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </SelectInput>
+      </label>
+    )
   }
 
   const commitBinaryPreviewLimit = () => {
@@ -613,6 +734,79 @@ export function SettingsDialog({
                   />
                   <span>{t('showBranchSidebar')}</span>
                 </label>
+              </fieldset>
+              <fieldset className="settings-group settings-group--color-scheme">
+                <legend>{t('codeColorSchemes')}</legend>
+                <p className="settings-color-scheme__description">{t('codeColorSchemesDescription')}</p>
+                <div className="settings-color-scheme__grid">
+                  {renderColorSchemeSelect('dark')}
+                  {renderColorSchemeSelect('light')}
+                </div>
+                <div className="settings-color-scheme__actions">
+                  <TextButton
+                    disabled={!desktopRuntime || colorSchemeBusy}
+                    onClick={() => void handleImportColorScheme()}
+                  >
+                    <Upload size={13} />
+                    {t('importColorScheme')}
+                  </TextButton>
+                  <TextButton
+                    disabled={!desktopRuntime || colorSchemeBusy || colorSchemes.loading}
+                    onClick={() => void handleReloadColorSchemes()}
+                  >
+                    <RefreshCw className={colorSchemes.loading ? 'is-spinning' : ''} size={13} />
+                    {t('reloadColorSchemes')}
+                  </TextButton>
+                  <TextButton
+                    disabled={!desktopRuntime || colorSchemeBusy}
+                    onClick={() => void handleOpenColorSchemesFolder()}
+                  >
+                    <FolderOpen size={13} />
+                    {t('openColorSchemesFolder')}
+                  </TextButton>
+                </div>
+                {!desktopRuntime && (
+                  <small className="settings-color-scheme__hint">{t('colorSchemeDesktopOnlyHint')}</small>
+                )}
+                {colorSchemes.customSchemes.length > 0 && (
+                  <div className="settings-color-scheme__custom-list">
+                    {colorSchemes.customSchemes.map((scheme) => (
+                      <div key={scheme.id} className="settings-color-scheme__custom-item">
+                        <span>
+                          <strong>{scheme.name}</strong>
+                          <small>
+                            {t(scheme.appearance === 'dark' ? 'dark' : 'light')} · {scheme.fileName}
+                          </small>
+                        </span>
+                        <TextButton
+                          disabled={!desktopRuntime || colorSchemeBusy}
+                          onClick={() => void handleRemoveColorScheme(scheme.id)}
+                        >
+                          <Trash2 size={13} />
+                          {t('removeColorScheme')}
+                        </TextButton>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {(colorSchemeActionError || colorSchemes.error) && (
+                  <div className="settings-external-diff__warning" role="alert">
+                    <AlertTriangle size={14} />
+                    <span>{colorSchemeActionError ?? colorSchemes.error}</span>
+                  </div>
+                )}
+                {colorSchemes.warnings.length > 0 && (
+                  <div className="settings-color-scheme__warnings" role="status">
+                    <strong>{t('colorSchemeWarningsHeading')}</strong>
+                    <ul>
+                      {colorSchemes.warnings.map((warning) => (
+                        <li key={warning.fileName}>
+                          <code>{warning.fileName}</code>: {warning.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </fieldset>
               <fieldset className="settings-group settings-group--language">
                 <legend>{t('interfaceLanguage')}</legend>

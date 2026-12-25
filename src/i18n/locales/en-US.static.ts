@@ -1837,7 +1837,24 @@ const enUSStatic = {
   optionsAccountsDescription: 'Manage Lore accounts and their repository bindings',
   repositorySettings: 'Repository Settings',
   settingsMenuItem: 'Settings',
-  automaticWorkspaceIcon: 'Use Default Icon'
+  automaticWorkspaceIcon: 'Use Default Icon',
+  codeColorSchemes: 'Code & Diff Color Schemes',
+  codeColorSchemesDescription:
+    'Choose syntax highlighting color schemes for text diffs, conflict views, and file previews. Import VS Code / TextMate .json themes or edit files in the color schemes folder.',
+  darkColorScheme: 'Dark mode scheme',
+  lightColorScheme: 'Light mode scheme',
+  builtinColorSchemes: 'Built-in',
+  customColorSchemes: 'Custom',
+  colorSchemeLoreDefaultDark: 'Lore Default Dark',
+  colorSchemeLoreDefaultLight: 'Lore Default Light',
+  importColorScheme: 'Import .json…',
+  importColorSchemeTitle: 'Import VS Code / TextMate Color Scheme',
+  colorSchemeJsonFilter: 'VS Code / TextMate Theme JSON',
+  reloadColorSchemes: 'Reload',
+  openColorSchemesFolder: 'Open folder',
+  removeColorScheme: 'Remove',
+  colorSchemeWarningsHeading: 'Some custom color scheme files could not be loaded:',
+  colorSchemeDesktopOnlyHint: 'Custom .json color schemes are available in the desktop app.'
 } as const
 
 export default enUSStatic
