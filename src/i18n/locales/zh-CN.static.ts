@@ -1709,7 +1709,24 @@ const zhCNStatic = {
   optionsAccountsDescription: '管理 Lore 账户及其与仓库的绑定关系',
   repositorySettings: '仓库设置',
   settingsMenuItem: '设置',
-  automaticWorkspaceIcon: '使用默认图标'
+  automaticWorkspaceIcon: '使用默认图标',
+  codeColorSchemes: '代码与 Diff 配色方案',
+  codeColorSchemesDescription:
+    '为文本 Diff、冲突解决与文件预览选择语法高亮配色方案。可导入 VS Code / TextMate .json 主题，或在配色目录中直接编辑文件。',
+  darkColorScheme: '暗色模式方案',
+  lightColorScheme: '浅色模式方案',
+  builtinColorSchemes: '内置方案',
+  customColorSchemes: '自定义方案',
+  colorSchemeLoreDefaultDark: 'Lore 默认暗色',
+  colorSchemeLoreDefaultLight: 'Lore 默认浅色',
+  importColorScheme: '导入 .json…',
+  importColorSchemeTitle: '导入 VS Code / TextMate 配色方案',
+  colorSchemeJsonFilter: 'VS Code / TextMate 主题 JSON',
+  reloadColorSchemes: '重新加载',
+  openColorSchemesFolder: '打开目录',
+  removeColorScheme: '移除',
+  colorSchemeWarningsHeading: '以下自定义配色方案文件未能加载：',
+  colorSchemeDesktopOnlyHint: '自定义 .json 配色方案仅在桌面应用中可用。'
 } as const
 
 export default zhCNStatic

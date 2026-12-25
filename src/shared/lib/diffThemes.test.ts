@@ -3,7 +3,15 @@ import { describe, expect, it } from 'bun:test'
 import pierreDark from '@pierre/theme/pierre-dark'
 import pierreLight from '@pierre/theme/pierre-light'
 
-import { createLoreDiffTheme, LORE_DIFF_DARK_THEME, LORE_DIFF_LIGHT_THEME } from './diffThemes'
+import {
+  BUILTIN_DARK_COLOR_SCHEMES,
+  BUILTIN_LIGHT_COLOR_SCHEMES,
+  createLoreDiffTheme,
+  isBuiltinColorSchemeId,
+  isValidColorSchemeId,
+  LORE_DIFF_DARK_THEME,
+  LORE_DIFF_LIGHT_THEME
+} from './diffThemes'
 
 describe('lore diff themes', () => {
   it('softens the dark theme text and change colors', () => {
@@ -71,5 +79,27 @@ describe('lore diff themes', () => {
       return scopes.includes('string')
     })
     expect(stringToken?.settings.foreground).toBe('#5ecc71')
+  })
+
+  it('exposes Lore Default Dark/Light as defaults alongside VS Code and Shiki schemes', () => {
+    expect(BUILTIN_DARK_COLOR_SCHEMES[0]?.id).toBe(LORE_DIFF_DARK_THEME)
+    expect(BUILTIN_LIGHT_COLOR_SCHEMES[0]?.id).toBe(LORE_DIFF_LIGHT_THEME)
+    expect(BUILTIN_DARK_COLOR_SCHEMES.map((scheme) => scheme.id)).toEqual(
+      expect.arrayContaining([LORE_DIFF_DARK_THEME, 'dark-plus', 'github-dark-default', 'one-dark-pro'])
+    )
+    expect(BUILTIN_LIGHT_COLOR_SCHEMES.map((scheme) => scheme.id)).toEqual(
+      expect.arrayContaining([LORE_DIFF_LIGHT_THEME, 'light-plus', 'github-light-default', 'one-light'])
+    )
+    expect(isBuiltinColorSchemeId('dark-plus', 'dark')).toBe(true)
+    expect(isBuiltinColorSchemeId('dark-plus', 'light')).toBe(false)
+    expect(isBuiltinColorSchemeId('light-plus', 'light')).toBe(true)
+  })
+
+  it('validates persisted color scheme identifiers', () => {
+    expect(isValidColorSchemeId('lore-diff-dark')).toBe(true)
+    expect(isValidColorSchemeId('custom:zen-dark')).toBe(true)
+    expect(isValidColorSchemeId('')).toBe(false)
+    expect(isValidColorSchemeId('custom:../escape')).toBe(false)
+    expect(isValidColorSchemeId('bad/name')).toBe(false)
   })
 })
