@@ -35,6 +35,10 @@ pub struct DiffPreference {
     pub expand_full_file: bool,
     pub ignore_whitespace_eol: bool,
     pub ignore_whitespace_inline: bool,
+    /// 暗色模式下代码与 Diff 使用的配色方案标识（内置名或 `custom:<slug>`）。
+    pub dark_color_scheme: String,
+    /// 浅色模式下代码与 Diff 使用的配色方案标识（内置名或 `custom:<slug>`）。
+    pub light_color_scheme: String,
 }
 
 impl Default for DiffPreference {
@@ -45,6 +49,8 @@ impl Default for DiffPreference {
             expand_full_file: false,
             ignore_whitespace_eol: false,
             ignore_whitespace_inline: false,
+            dark_color_scheme: "lore-diff-dark".to_owned(),
+            light_color_scheme: "lore-diff-light".to_owned(),
         }
     }
 }
@@ -474,6 +480,16 @@ fn is_rgb_hex_color(value: &str) -> bool {
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// 限制持久化配色方案标识只包含安全字符，防止异常或路径穿越值写入偏好文件。
+fn is_valid_color_scheme_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
 fn validate_preferences(preferences: &ClientPreferences) -> Result<(), LoreCommandError> {
     let valid_theme = matches!(preferences.theme.as_str(), "system" | "dark" | "light");
     let valid_language = matches!(preferences.language.as_str(), "zh-CN" | "en-US");
@@ -505,9 +521,11 @@ fn validate_preferences(preferences: &ClientPreferences) -> Result<(), LoreComma
         && (0.15..=0.85).contains(&preferences.local_changes_stage_split)
         && preferences.local_changes_commit_message_height > 0.0
         && preferences.revision_changes_browser_width >= 100.0;
-    // 布局字段枚举受 Rust 边界约束；未知值让整个偏好文件加载失败，由前端回退默认并修复。
+    // 布局与配色方案标识受 Rust 边界约束；未知布局或非法标识让加载失败，由前端回退默认并修复。
     let valid_diff = preferences.diff.context_lines <= 100
-        && matches!(preferences.diff.diff_style.as_str(), "unified" | "split");
+        && matches!(preferences.diff.diff_style.as_str(), "unified" | "split")
+        && is_valid_color_scheme_id(&preferences.diff.dark_color_scheme)
+        && is_valid_color_scheme_id(&preferences.diff.light_color_scheme);
     let valid_binary_preview_limit =
         binary_preview_limit_bytes(preferences.binary_preview_limit_mib).is_ok();
     let valid_external_tool = |tool: &ExternalDiffPreference| {
@@ -1003,9 +1021,11 @@ mod tests {
         assert_eq!(preferences.local_changes_staged_view, "tree");
         // 旧文件缺省启动检查字段时保持既有行为，不因升级静默关闭自动更新。
         assert!(preferences.automatically_check_for_updates);
-        // 旧文件缺少前端新增的 Diff 布局字段时按升级前行为回退统一视图，且不自动展开全文。
+        // 旧文件缺少前端新增的 Diff 布局与配色方案字段时按升级前行为回退默认。
         assert_eq!(preferences.diff.diff_style, "unified");
         assert!(!preferences.diff.expand_full_file);
+        assert_eq!(preferences.diff.dark_color_scheme, "lore-diff-dark");
+        assert_eq!(preferences.diff.light_color_scheme, "lore-diff-light");
         assert_eq!(preferences.external_diff_tools.len(), 5);
         assert_eq!(preferences.external_merge_tools.len(), 5);
         assert!(preferences.repository_tab_customizations.is_empty());
@@ -1035,6 +1055,31 @@ mod tests {
 
         let error = validate_preferences(&preferences).unwrap_err();
         assert_eq!(error.code, "preferences_value_invalid");
+    }
+
+    #[test]
+    fn preferences_validate_color_scheme_ids() {
+        let valid = ClientPreferences {
+            diff: DiffPreference {
+                dark_color_scheme: "custom:zen-dark".to_owned(),
+                light_color_scheme: "light-plus".to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(validate_preferences(&valid).is_ok());
+
+        let invalid = ClientPreferences {
+            diff: DiffPreference {
+                dark_color_scheme: "custom:../secret".to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            validate_preferences(&invalid).unwrap_err().code,
+            "preferences_value_invalid"
+        );
     }
 
     #[test]

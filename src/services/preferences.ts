@@ -1,11 +1,14 @@
 import { t } from '../i18n'
 import { resolveSystemLanguagePreference } from '../i18n/systemLanguage'
 import {
+  DEFAULT_DARK_COLOR_SCHEME,
   DEFAULT_EXTERNAL_DIFF_TOOLS,
   DEFAULT_EXTERNAL_MERGE_TOOLS,
+  DEFAULT_LIGHT_COLOR_SCHEME,
   DEFAULT_REPOSITORY_ICON_ID,
   isRepositoryAccentColor,
   isRepositoryIconId,
+  isValidColorSchemeId,
   repositoryPathKey
 } from '../shared/lib'
 import type { ClientPreferences, WorkspaceLayout } from '../types'
@@ -63,7 +66,9 @@ export const DEFAULT_CLIENT_PREFERENCES: ClientPreferences = {
     diffStyle: 'unified',
     expandFullFile: false,
     ignoreWhitespaceEol: false,
-    ignoreWhitespaceInline: false
+    ignoreWhitespaceInline: false,
+    darkColorScheme: DEFAULT_DARK_COLOR_SCHEME,
+    lightColorScheme: DEFAULT_LIGHT_COLOR_SCHEME
   },
   externalDiffTools: DEFAULT_EXTERNAL_DIFF_TOOLS,
   externalMergeTools: DEFAULT_EXTERNAL_MERGE_TOOLS,
@@ -283,7 +288,13 @@ function normalizePreferences(value: Partial<ClientPreferences> | null | undefin
        */
       expandFullFile: Boolean(diff?.expandFullFile),
       ignoreWhitespaceEol: Boolean(diff?.ignoreWhitespaceEol),
-      ignoreWhitespaceInline: Boolean(diff?.ignoreWhitespaceInline)
+      ignoreWhitespaceInline: Boolean(diff?.ignoreWhitespaceInline),
+      darkColorScheme: isValidColorSchemeId(diff?.darkColorScheme)
+        ? diff.darkColorScheme
+        : DEFAULT_CLIENT_PREFERENCES.diff.darkColorScheme,
+      lightColorScheme: isValidColorSchemeId(diff?.lightColorScheme)
+        ? diff.lightColorScheme
+        : DEFAULT_CLIENT_PREFERENCES.diff.lightColorScheme
     },
     externalDiffTools: normalizeTools(value?.externalDiffTools, DEFAULT_EXTERNAL_DIFF_TOOLS, 'diff'),
     externalMergeTools: normalizeTools(value?.externalMergeTools, DEFAULT_EXTERNAL_MERGE_TOOLS, 'merge'),
@@ -353,7 +364,9 @@ function areDiffPreferencesEqual(left: ClientPreferences['diff'], right: ClientP
     left.diffStyle === right.diffStyle &&
     left.expandFullFile === right.expandFullFile &&
     left.ignoreWhitespaceEol === right.ignoreWhitespaceEol &&
-    left.ignoreWhitespaceInline === right.ignoreWhitespaceInline
+    left.ignoreWhitespaceInline === right.ignoreWhitespaceInline &&
+    left.darkColorScheme === right.darkColorScheme &&
+    left.lightColorScheme === right.lightColorScheme
   )
 }
 

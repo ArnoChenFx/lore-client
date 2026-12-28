@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useClientPreferences } from '../../../hooks/useClientPreferences'
+import { resolveTheme } from '../../../hooks/useTheme'
 import { LoreCommandClientError, loadBinaryFilePreview, loadWorkspaceText } from '../../../services/lore'
 import {
   binaryPreviewKind,
@@ -22,6 +23,8 @@ import {
 } from '../../../shared/lib'
 import {
   IconButton,
+  LazyViewBoundary,
+  loadTextCodeView,
   TextButton,
   BinaryDiffPreview,
   createBinaryDiffPreviewView,
@@ -262,7 +265,15 @@ export function WorkspaceFilePreview({
 
         {!loading && !error && loaded?.kind === 'text' && (
           <div className="workspace-file-preview__code-wrap">
-            <pre className="workspace-file-preview__code">{loaded.content}</pre>
+            <LazyViewBoundary
+              load={loadTextCodeView}
+              resetKey={file.path}
+              viewProps={{
+                content: loaded.content,
+                filePath: file.path,
+                themeType: resolveTheme(preferences.theme)
+              }}
+            />
           </div>
         )}
       </div>

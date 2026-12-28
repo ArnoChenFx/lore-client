@@ -473,6 +473,33 @@ export interface DiffPreferences {
   expandFullFile: boolean
   ignoreWhitespaceEol: boolean
   ignoreWhitespaceInline: boolean
+  /** 暗色模式下代码与 Diff 使用的配色方案标识（内置名或 `custom:<slug>`）。 */
+  darkColorScheme: string
+  /** 浅色模式下代码与 Diff 使用的配色方案标识（内置名或 `custom:<slug>`）。 */
+  lightColorScheme: string
+}
+
+/** 单个经过 Rust 边界校验的自定义 VS Code / TextMate 配色方案。 */
+export interface CustomColorScheme {
+  id: string
+  name: string
+  appearance: ResolvedTheme
+  fileName: string
+  revision: string
+  themeJson: Record<string, unknown>
+}
+
+/** 自定义配色目录中无法解析的单个文件告警。 */
+export interface ColorSchemeLoadWarning {
+  fileName: string
+  reason: string
+}
+
+/** 读取自定义配色目录后的完整列表与告警快照。 */
+export interface CustomColorSchemeListResult {
+  directoryPath: string
+  schemes: CustomColorScheme[]
+  warnings: ColorSchemeLoadWarning[]
 }
 
 /** 外部 Diff 设置页提供的工具预设；`custom` 允许接入任意本地可执行文件。 */

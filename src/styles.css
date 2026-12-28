@@ -242,6 +242,11 @@ button.is-primary:active:not(:disabled) {
  * Chromium/WebView2 会在原生下拉弹层中消费 option 的前景与背景色。
  * hover 与键盘 focus 共用轻量表面，避免系统默认的高明度灰块压过字段焦点。
  */
+select optgroup {
+  background-color: var(--bg-shell);
+  color: var(--muted);
+}
+
 select option {
   background-color: var(--bg-shell);
   color: var(--text);
@@ -303,15 +308,7 @@ kbd {
  * 表单和 Diff 正文是真正需要文字光标与手动复制的内容画布。显式恢复 text
  * 可避免 Chromium/WebKit 将父级禁选行为继承到这些少量、边界清晰的区域。
  */
-.app-shell
-  :where(
-    input,
-    textarea,
-    [contenteditable='true'],
-    .working-diff__code,
-    .revision-diff-pane__code,
-    .workspace-file-preview__code
-  ) {
+.app-shell :where(input, textarea, [contenteditable='true'], .working-diff__code, .revision-diff-pane__code) {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -319,10 +316,15 @@ kbd {
 /*
  * Diffs 库把正文渲染进 diffs-container 自定义元素的 Shadow DOM；user-select
  * 会跨 shadow 边界继承，必须在这里显式恢复文本选择，否则 Diff 正文无法复制。
+ * 只有默认 Lore 配色需要强行对齐面板底色；其它内置 IDE 与自定义方案保留自身
+ * editor.background 及由库派生的上下文/分隔背景。
  */
 .app-shell diffs-container {
   -webkit-user-select: text;
   user-select: text;
+}
+
+.app-shell [data-lore-default-scheme='true'] diffs-container {
   --diffs-bg: var(--bg-panel);
   --diffs-bg-buffer-override: var(--bg-panel);
   --diffs-bg-context-override: var(--line);
@@ -4064,10 +4066,16 @@ kbd {
 }
 
 /* 全文加载失败时在 Diff 正文上方显示原因，保持部分视图不伪造全文。 */
-.text-diff-view {
+.text-diff-view,
+.text-code-view,
+.conflict-resolution-view {
   display: grid;
   min-width: 0;
   min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.text-diff-view {
   grid-template-rows: auto minmax(0, 1fr);
 }
 
@@ -8960,6 +8968,107 @@ body.is-resizing-panes {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.settings-group--color-scheme {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-color-scheme__description,
+.settings-color-scheme__hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.settings-color-scheme__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.settings-color-scheme__field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.settings-color-scheme__field > span {
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.settings-color-scheme__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.settings-color-scheme__custom-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-color-scheme__custom-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+}
+
+.settings-color-scheme__custom-item > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-color-scheme__custom-item strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-color-scheme__custom-item small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-color-scheme__warnings {
+  padding: 8px 10px;
+  border: 1px solid var(--warning-border);
+  border-radius: 6px;
+  background: var(--warning-surface);
+  color: var(--text-soft);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.settings-color-scheme__warnings strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--warning);
+}
+
+.settings-color-scheme__warnings ul {
+  margin: 0;
+  padding-left: 16px;
 }
 
 .settings-external-diff__description {
@@ -14543,22 +14652,17 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
 }
 
 .workspace-file-preview__code-wrap {
+  display: flex;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
   overflow: auto;
-  padding: 12px 14px;
+  flex-direction: column;
   background: var(--bg-panel);
 }
 
-.workspace-file-preview__code {
-  user-select: text;
-  margin: 0;
-  color: var(--text);
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1.55;
-  white-space: pre;
-  tab-size: 2;
+.workspace-file-preview__code-wrap > .text-code-view {
+  flex: 1 1 auto;
 }
 
 .change-group-toolbar__label {
