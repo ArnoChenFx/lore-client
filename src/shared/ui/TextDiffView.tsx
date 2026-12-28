@@ -6,6 +6,9 @@ import { useTranslation } from 'react-i18next'
 import { useColorSchemes } from '../../hooks/useColorSchemes'
 import type { ResolvedTheme } from '../../types'
 import { createDiffsLocalization, readErrorMessage } from '../lib'
+import { normalizePatchPath } from '../portable'
+
+export { normalizePatchPath }
 
 /**
  * 全文加载器所需的最小目标描述，来自 Diffs 库解析后的当前 diff。
@@ -34,29 +37,6 @@ export interface TextDiffFullFileTarget {
  * Diff 标签的 `@<revision>` 后缀。
  */
 export type TextDiffFullFileLoader = (fileDiff: TextDiffFullFileTarget) => Promise<FileDiffLoadedFiles>
-
-/**
- * 把 Diffs 库解析 patch 头部得到的路径归一化为真实仓库路径。
- *
- * 需要同时处理两类非路径内容：
- * 1. 没有 `diff --git` 头的 Lore patch 会被库解析为 rename-changed，`name` 与
- *    `prevName` 因而携带 `b/`、`a/` 前缀（演示与标准 git 风格 patch 也如此）；
- *    这些前缀不是真实仓库路径，直接交给 Rust 读取会得到“文件不存在”。
- * 2. Lore 上游统一 Diff 标签使用 `path@<revision_number>` 格式（见上游
- *    `lore-revision/src/file/diff.rs` 的 `diff_label`），解析器会原样保留 `@`
- *    后的 Revision 序号；它同样不是路径的一部分，必须先剥掉再读取文件，
- *    否则 Rust 会报“the file … does not exist in revision …”。
- *
- * 只剥第一个路径段，真实目录就叫 `a` / `b` 的文件不受影响（它们的前缀会
- * 保留在更靠后的路径段）；`@` 后缀只匹配末尾的纯数字 Revision 序号，名字
- * 本身以数字结尾且带 `@` 的极端情况不在支持范围。
- */
-export function normalizePatchPath(path: string): string {
-  return path
-    .replaceAll('\\', '/')
-    .replace(/^[ab]\//, '')
-    .replace(/@\d+$/, '')
-}
 
 /**
  * 清洗 Diffs 库解析出的路径元数据，使语法高亮按真实扩展名识别语言。

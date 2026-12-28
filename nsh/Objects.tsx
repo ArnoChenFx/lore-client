@@ -1,13 +1,21 @@
-import { Clipboard, Scroll, Text, View } from 'nsh'
+import { Clipboard, Scroll, Text, View, token } from 'nsh'
 import { FileDialog } from 'nsh/desktop'
 
+import { nativeTimestamp } from '../src/features/native-reader/layout'
 import { branchFor } from '../src/features/native-reader/navigation'
 import type { Command } from '../src/services/lore/nativeGateway'
 import { changeFilePath, changeFileOperationPaths } from '../src/shared/portable'
 import { failure, type Target } from './desk'
 import { useRead } from './Preview'
-import { Menu, type Glyph } from './Surface'
+import { Badge, Menu, type Glyph } from './Surface'
 import { Action, Note, type UI, focusGroup } from './ui'
+
+function joinWorkspaceFullPath(root: string, relativePath: string): string {
+  const sep = root.includes('\\') ? '\\' : '/'
+  const cleanRoot = root.replace(/[\\/]+$/, '')
+  const cleanRel = relativePath.replace(/^[\\/]+/, '').replace(/[\\/]+/g, sep)
+  return `${cleanRoot}${sep}${cleanRel}`
+}
 
 export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; y: number } }) {
   const { desk, command, word, state, controller, gateway } = p.ui
@@ -56,16 +64,18 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
   }
   if (branch) {
     copy('copy-branch', word('copy'), branch.name)
-    if (!branch.archived) {
+    if (branch.archived) {
+      add('unarchive-disabled', word('unarchiveUnavailable'), () => {}, true)
+    } else {
       field('lore_branch_info', { branch: branch.name }, ['branch'])
       field('lore_branch_diff', { source: branch.name, target: ws.branch })
+      add(
+        'checkout',
+        command('lore_branch_switch'),
+        () => void desk.execute('lore_branch_switch', { ...repo, branch: branch.name }),
+        !!conflict || branch.current
+      )
       if (!branch.remote) {
-        add(
-          'checkout',
-          command('lore_branch_switch'),
-          () => void desk.execute('lore_branch_switch', { ...repo, branch: branch.name }),
-          !!conflict || branch.current
-        )
         add(
           'merge',
           command('lore_branch_merge'),
@@ -93,6 +103,18 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
     )
   }
   if (revision && !path) {
+    copy(
+      'copy-revision-info',
+      p.ui.t('copyInformation'),
+      [
+        `Revision: ${revision.revision}`,
+        `Author: ${revision.authorIdentity}`,
+        `Date: ${nativeTimestamp(revision.committedAt)}`,
+        revision.message
+      ]
+        .filter(Boolean)
+        .join('\n')
+    )
     field(
       'lore_revision_checkout',
       { branch: source, revision: target },
@@ -127,6 +149,11 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
     const merges = desk.externalTools('merge'),
       diffs = desk.externalTools('diff')
     copy('copy-path', word('copyPath'), selected.join('\n'))
+    copy(
+      'copy-full-path',
+      p.ui.t('copyFullPath'),
+      selected.map((item) => joinWorkspaceFullPath(ws.root, item)).join('\n')
+    )
     // 只定位仍存在于该修订树的路径，不将已删除路径替换成碰巧排在第一位的文件。
     if (revision && state().prefs.inspector === 'changes') {
       const available = new Set((state().changes ?? []).filter((f) => f.action !== 'delete').map((f) => f.path))
@@ -147,22 +174,49 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
         !visible.length
       )
     }
-    if (file) {
+    if (file || p.target.directory) {
+      if (file) {
+        add(
+          'stage',
+          command(file.staged ? 'lore_unstage' : 'lore_stage'),
+          () => void desk.stage(files!, file.staged),
+          !!conflict
+        )
+        add(
+          'discard',
+          command('lore_discard_workspace_files'),
+          () => void desk.execute('lore_discard_workspace_files', { ...repo, paths, revision: base ?? '' }),
+          !!conflict || !base
+        )
+      }
       add(
-        'stage',
-        command(file.staged ? 'lore_unstage' : 'lore_stage'),
-        () => void desk.stage(files!, file.staged),
+        'ignore-repo',
+        command('lore_ignore_paths') + ' (.loreignore)',
+        () =>
+          void desk.execute('lore_ignore_paths', {
+            ...repo,
+            paths: selected,
+            byExtension: false,
+            instanceOnly: false
+          }),
         !!conflict
       )
       add(
-        'discard',
-        command('lore_discard_workspace_files'),
-        () => void desk.execute('lore_discard_workspace_files', { ...repo, paths, revision: base ?? '' }),
-        !!conflict || !base
+        'ignore-instance',
+        command('lore_ignore_paths') + ' (' + p.ui.field('instanceOnly') + ')',
+        () =>
+          void desk.execute('lore_ignore_paths', {
+            ...repo,
+            paths: selected,
+            byExtension: false,
+            instanceOnly: true
+          }),
+        !!conflict
       )
-      field('lore_ignore_paths', { paths: selected }, ['paths'], !!conflict)
-      field('lore_file_unmergeable_set', { paths: selected, decision: 'auto' }, ['paths'], !!conflict)
-      if (conflict && file.conflict) {
+      if (file) {
+        field('lore_file_unmergeable_set', { paths: selected, decision: 'auto' }, ['paths'], !!conflict)
+      }
+      if (conflict && file?.conflict) {
         field(
           'lore_write_conflict_resolution',
           { expectedSession: conflict, path },
@@ -199,13 +253,23 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
         () => void desk.execute('lore_reveal_workspace_file', { ...repo, relativePath: path })
       )
     }
-    if (revision)
+    if (revision) {
       add(
         'file-reset',
         command('lore_file_reset'),
         () => void desk.execute('lore_file_reset', { ...repo, paths, revision: target }),
         !!conflict
       )
+      const parentRev = revision.parentIds[0]
+      if (parentRev) {
+        add(
+          'file-reset-parent',
+          command('lore_file_reset') + ' (' + p.ui.t('parentRevision') + ')',
+          () => void desk.execute('lore_file_reset', { ...repo, paths, revision: parentRev }),
+          !!conflict
+        )
+      }
+    }
     for (const op of ['lore_lock_file_status', 'lore_lock_file_acquire', 'lore_lock_file_release'] as const)
       field(op, { paths: selected, branch: ws.branch }, ['paths', 'branch'])
     field('lore_file_dependency_list', { paths: selected, revision: revision?.revision ?? '', recursive: true }, [
@@ -354,14 +418,28 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
 }
 
 export function FileLog(p: { ui: UI; path: string }) {
-  const { desk, gateway, controller, word } = p.ui
+  const { desk, gateway, controller, word, state, t } = p.ui
   const log = useRead(
     () => p.path,
     async (path) => gateway.history(desk.root(), path)
   )
+  const historyByRev = () => {
+    const map = new Map<string, { message: string; authorIdentity: string; committedAt: number | null }>()
+    for (const entry of state().workspace?.entries ?? []) {
+      map.set(entry.revision, entry)
+    }
+    return map
+  }
   return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ gap: 7 }}>
-      <Text class="text-foreground text-sm">{p.path}</Text>
+    <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8 }}>
+      <View class="gap-2 flex-row items-center">
+        <Text class="text-foreground text-sm font-semibold flex-1" style={{ numberOfLines: 1 }}>
+          {p.path}
+        </Text>
+        <If when={log.value()}>
+          {(entries) => <Text class="text-muted-foreground text-xs">{p.ui.count('nativeRows', entries().length)}</Text>}
+        </If>
+      </View>
       <If when={log.loading()}>
         <Note text={word('loading')} />
       </If>
@@ -372,33 +450,61 @@ export function FileLog(p: { ui: UI; path: string }) {
         <Note text={word('noHistory')} />
       </If>
       <Each of={log.value() ?? []} key="index">
-        {(row) => (
-          <View class="gap-2 flex-row items-center">
-            <Action
-              id={'log-' + row().revision}
-              label={row().revision.slice(0, 12)}
-              onPress={() => {
-                desk.popup.set(null)
-                desk.activate('history')
-                void controller.browse(row().revision)
+        {(row) => {
+          const meta = () => historyByRev().get(row().revision)
+          return (
+            <View
+              class="gap-1.5 p-2"
+              style={{
+                borderWidth: 1,
+                borderColor: token('border'),
+                borderRadius: 4,
+                backgroundColor: token('card')
               }}
-            />
-            <Text class="text-foreground text-xs" style={{ flex: 1 }}>
-              {row().path}
-            </Text>
-            <Action
-              id="restore"
-              label={p.ui.command('lore_file_reset')}
-              onPress={() =>
-                void desk.execute('lore_file_reset', {
-                  repositoryPath: desk.root(),
-                  paths: [p.path],
-                  revision: row().revision
-                })
-              }
-            />
-          </View>
-        )}
+            >
+              <View class="gap-2 flex-row items-center">
+                <Badge action={row().action || 'modify'} />
+                <Action
+                  id={'log-' + row().revision}
+                  compact
+                  label={row().revision.slice(0, 12)}
+                  onPress={() => {
+                    desk.popup.set(null)
+                    desk.activate('history')
+                    void controller.browse(row().revision)
+                  }}
+                />
+                <Text class="text-foreground text-xs font-medium flex-1" style={{ numberOfLines: 1 }}>
+                  {meta()?.message.split('\n')[0] || row().path}
+                </Text>
+                <Action
+                  id="restore"
+                  compact
+                  label={p.ui.command('lore_file_reset')}
+                  onPress={() =>
+                    void desk.execute('lore_file_reset', {
+                      repositoryPath: desk.root(),
+                      paths: [row().path || p.path],
+                      revision: row().revision
+                    })
+                  }
+                />
+              </View>
+              <View class="gap-2 flex-row items-center">
+                <Text class="text-muted-foreground flex-1 text-[11px]" style={{ numberOfLines: 1 }}>
+                  {row().fromPath ? `${row().fromPath} → ${row().path}` : row().path}
+                </Text>
+                <If when={meta()}>
+                  {(m) => (
+                    <Text class="text-muted-foreground text-[10px]">
+                      {`${m().authorIdentity || t('unknownAuthor')} · ${nativeTimestamp(m().committedAt)}`}
+                    </Text>
+                  )}
+                </If>
+              </View>
+            </View>
+          )
+        }}
       </Each>
     </Scroll>
   )

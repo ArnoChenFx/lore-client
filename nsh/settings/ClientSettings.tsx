@@ -1,7 +1,14 @@
-import { View, Scroll, Text, signal, token, appInfo, setColorScheme } from 'nsh'
+import { View, Scroll, Text, signal, computed, token, appInfo, setColorScheme } from 'nsh'
+import { FileDialog } from 'nsh/desktop'
 
 import { formatCommitIdentity, parseCommitIdentity, formatBytes } from '../../src/shared/portable'
 import { Author } from '../Author'
+import {
+  BUILTIN_DARK_COLOR_SCHEMES,
+  BUILTIN_LIGHT_COLOR_SCHEMES,
+  DEFAULT_DARK_COLOR_SCHEME,
+  DEFAULT_LIGHT_COLOR_SCHEME
+} from '../colorSchemes'
 import { Check, FieldInput } from '../controls'
 import type { SettingsPage } from '../desk'
 import { useRead } from '../Preview'
@@ -10,7 +17,7 @@ import { Action, focusGroup, type UI } from '../ui'
 import { resetLayout } from '../Workspace'
 import { Accounts } from './Accounts'
 import { Integrations } from './Integrations'
-import { Caption, Legend } from './Shared'
+import { Caption, Choice, Legend } from './Shared'
 import { Storage } from './Storage'
 
 const pages = ['general', 'accounts', 'identity', 'integrations', 'storage', 'maintenance'] as const
@@ -141,16 +148,79 @@ export function ClientSettings(p: { ui: UI; initial?: SettingsPage }) {
 }
 
 function General(p: { ui: UI }) {
-  const { t, controller, state, word, desk } = p.ui
+  const { t, controller, state, word, desk, colorSchemes } = p.ui
   const limit = signal(String(desk.options().binaryLimit))
+  const schemeMessage = signal('')
+  const schemeBusy = signal(false)
+
   function commit() {
     const n = Number(limit())
-    const next = Number.isFinite(n)
-      ? Math.min(2048, Math.max(0.01, Math.round(n * 100) / 100))
-      : desk.options().binaryLimit
+    const next = Number.isFinite(n) && n >= 1 ? Math.round(n) : desk.options().binaryLimit
     limit.set(String(next))
     if (next !== desk.options().binaryLimit) desk.save({ binaryLimit: next })
   }
+
+  const darkOptions = computed(() => [
+    ...BUILTIN_DARK_COLOR_SCHEMES.map((s) => ({
+      value: s.id,
+      title: s.labelKey ? t(s.labelKey) : s.label
+    })),
+    ...colorSchemes
+      .schemes()
+      .filter((s) => s.appearance === 'dark')
+      .map((s) => ({ value: s.id, title: `${s.name} (${t('customColorSchemes')})` }))
+  ])
+  const lightOptions = computed(() => [
+    ...BUILTIN_LIGHT_COLOR_SCHEMES.map((s) => ({
+      value: s.id,
+      title: s.labelKey ? t(s.labelKey) : s.label
+    })),
+    ...colorSchemes
+      .schemes()
+      .filter((s) => s.appearance === 'light')
+      .map((s) => ({ value: s.id, title: `${s.name} (${t('customColorSchemes')})` }))
+  ])
+
+  const selectedDark = () =>
+    colorSchemes.resolveSchemeId(desk.options().darkColorScheme ?? DEFAULT_DARK_COLOR_SCHEME, 'dark')
+  const selectedLight = () =>
+    colorSchemes.resolveSchemeId(desk.options().lightColorScheme ?? DEFAULT_LIGHT_COLOR_SCHEME, 'light')
+
+  async function importScheme() {
+    if (schemeBusy()) return
+    schemeMessage.set('')
+    try {
+      const filePath = await FileDialog.openFile({
+        title: t('importColorSchemeTitle'),
+        filters: [{ name: t('colorSchemeJsonFilter'), extensions: ['json'] }]
+      })
+      if (!filePath) return
+      schemeBusy.set(true)
+      const imported = await colorSchemes.importFile(filePath)
+      if (imported.appearance === 'dark') desk.save({ darkColorScheme: imported.id })
+      else desk.save({ lightColorScheme: imported.id })
+    } catch {
+      schemeMessage.set(t('nativeReadFailed'))
+    } finally {
+      schemeBusy.set(false)
+    }
+  }
+
+  async function deleteScheme(id: string) {
+    if (schemeBusy()) return
+    schemeBusy.set(true)
+    schemeMessage.set('')
+    try {
+      await colorSchemes.removeScheme(id)
+      if (desk.options().darkColorScheme === id) desk.save({ darkColorScheme: DEFAULT_DARK_COLOR_SCHEME })
+      if (desk.options().lightColorScheme === id) desk.save({ lightColorScheme: DEFAULT_LIGHT_COLOR_SCHEME })
+    } catch {
+      schemeMessage.set(t('nativeReadFailed'))
+    } finally {
+      schemeBusy.set(false)
+    }
+  }
+
   function option(id: string, icon: Glyph, label: string, active: boolean, run: () => void) {
     return (
       <View
@@ -169,13 +239,14 @@ function General(p: { ui: UI }) {
           backgroundColor: token(active ? 'accent' : 'background')
         }}
         hoverStyle={{ backgroundColor: token('hover') }}
-        focusVisibleStyle={{ borderColor: token('focus') }}
+        focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
       >
         <Icon name={icon} size={16} />
         <Text class="text-foreground text-xs">{label}</Text>
       </View>
     )
   }
+
   return (
     <View style={{ gap: 15 }}>
       <View class="gap-2">
@@ -203,8 +274,9 @@ function General(p: { ui: UI }) {
           set={(sidebar) => controller.configure({ sidebar })}
         />
       </View>
+
       <Legend label={t('interfaceLanguage')} />
-      <View class="gap-2 flex-row" style={{ marginTop: 10 }}>
+      <View class="gap-2 flex-row" style={{ marginTop: 4 }}>
         <Each of={['zh-CN', 'en-US'] as const}>
           {(lang) =>
             option(
@@ -217,13 +289,110 @@ function General(p: { ui: UI }) {
           }
         </Each>
       </View>
+
+      <Legend label={t('codeColorSchemes')} />
+      <View class="gap-3">
+        <Caption text={t('codeColorSchemesDescription')} muted />
+        <View class="gap-3 flex-row">
+          <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+            <Caption text={t('darkColorScheme')} strong />
+            <Choice
+              id="setting-dark-color-scheme"
+              label={t('darkColorScheme')}
+              value={selectedDark()}
+              options={darkOptions()}
+              onChange={(value) => desk.save({ darkColorScheme: value })}
+            />
+          </View>
+          <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+            <Caption text={t('lightColorScheme')} strong />
+            <Choice
+              id="setting-light-color-scheme"
+              label={t('lightColorScheme')}
+              value={selectedLight()}
+              options={lightOptions()}
+              onChange={(value) => desk.save({ lightColorScheme: value })}
+            />
+          </View>
+        </View>
+        <View class="gap-2 flex-row items-center" style={{ flexWrap: 'wrap' }}>
+          <Action
+            id="color-scheme-import"
+            glyph="download"
+            label={t('importColorScheme')}
+            disabled={schemeBusy()}
+            onPress={() => void importScheme()}
+          />
+          <Action
+            id="color-scheme-reload"
+            glyph="refresh-cw"
+            label={t('reloadColorSchemes')}
+            disabled={schemeBusy() || colorSchemes.loading()}
+            onPress={() => void colorSchemes.reload()}
+          />
+          <Action
+            id="color-scheme-open-dir"
+            glyph="folder-open"
+            label={t('openColorSchemesFolder')}
+            onPress={() => void colorSchemes.openDirectory()}
+          />
+        </View>
+        <If when={colorSchemes.directoryPath()}>
+          <Caption text={colorSchemes.directoryPath()} mono muted lines={1} />
+        </If>
+        <If when={schemeMessage()}>
+          <Text style={{ fontSize: 12, color: token('destructive') }}>{schemeMessage()}</Text>
+        </If>
+        <If when={colorSchemes.warnings().length > 0}>
+          <View class="gap-1">
+            <Each of={colorSchemes.warnings()} key="index">
+              {(warn) => (
+                <Text style={{ fontSize: 11, color: token('alert') }}>{`${warn().fileName}: ${warn().reason}`}</Text>
+              )}
+            </Each>
+          </View>
+        </If>
+        <If when={colorSchemes.schemes().length > 0}>
+          <View class="gap-1">
+            <Each of={colorSchemes.schemes()} key={(item) => item.id}>
+              {(item) => (
+                <View
+                  class="gap-2 px-2 py-1.5 flex-row items-center"
+                  style={{
+                    borderWidth: 1,
+                    borderColor: token('border'),
+                    borderRadius: 4,
+                    backgroundColor: token('card')
+                  }}
+                >
+                  <Text class="text-foreground text-xs font-medium flex-1" style={{ numberOfLines: 1 }}>
+                    {item().name}
+                  </Text>
+                  <Text class="text-muted-foreground text-[10px]">
+                    {t(item().appearance === 'dark' ? 'dark' : 'light')}
+                  </Text>
+                  <Action
+                    id={'delete-scheme-' + item().id}
+                    compact
+                    danger
+                    label={t('removeColorScheme')}
+                    disabled={schemeBusy()}
+                    onPress={() => void deleteScheme(item().id)}
+                  />
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+      </View>
+
       <Legend label={t('binaryPreview')} />
-      <View class="gap-2 flex-row items-center" style={{ marginTop: 10 }}>
+      <View class="gap-2 flex-row items-center" style={{ marginTop: 4 }}>
         <View class="gap-1 flex-1">
           <Caption text={t('binaryPreviewLimit')} strong />
           <Caption text={word('limitHelp')} muted />
         </View>
-        <View style={{ width: 76 }}>
+        <View style={{ width: 88 }}>
           <FieldInput
             id="setting-limit"
             label={t('binaryPreviewLimit')}
@@ -244,8 +413,8 @@ function General(p: { ui: UI }) {
 function Identity(p: { ui: UI }) {
   const { desk, t } = p.ui
   const initial = parseCommitIdentity(desk.options().identity)
-  const author = signal(initial.name),
-    email = signal(initial.email)
+  const author = signal(initial.name)
+  const email = signal(initial.email)
   function update(name: string, mail: string) {
     author.set(name)
     email.set(mail)
@@ -301,11 +470,17 @@ function Maintenance(p: { ui: UI }) {
   const { desk, t, word, gateway, field } = p.ui
   const logs = useRead(
     () => true,
-    () => gateway.device<{ directory: string; size: number }>('application_log_info')
+    () =>
+      gateway.device<{
+        directoryPath?: string
+        directory?: string
+        maxFileSizeBytes?: number
+        retainedFileCount?: number
+        size?: number
+      }>('application_log_info')
   )
   const failed = signal(false)
-  const server = signal(desk.options().server),
-    context = signal(String(desk.options().contextLines))
+  const server = signal(desk.options().server)
   const valid = () => /^lore:\/\/[^@/?#\s]+$/.test(server().trim())
   async function open(action: 'application_log_open_directory' | 'application_open_project_releases') {
     try {
@@ -343,10 +518,23 @@ function Maintenance(p: { ui: UI }) {
                 color: token('soft')
               }}
             >
-              {logs.loading() ? t('loadingLogDirectory') : (logs.value()?.directory ?? t('unableToOpenLogDirectory'))}
+              {logs.loading()
+                ? t('loadingLogDirectory')
+                : (logs.value()?.directoryPath ?? logs.value()?.directory ?? t('unableToOpenLogDirectory'))}
             </Text>
           </View>
-          <If when={logs.value()}>{(info) => <Caption text={formatBytes(info().size)} muted />}</If>
+          <If when={logs.value()}>
+            {(info) => (
+              <Caption
+                text={
+                  info().maxFileSizeBytes && info().retainedFileCount
+                    ? `${formatBytes(info().maxFileSizeBytes!)} × ${info().retainedFileCount}`
+                    : formatBytes(info().size ?? 0)
+                }
+                muted
+              />
+            )}
+          </If>
           <Action
             id="open-logs"
             glyph="folder-open"
@@ -357,21 +545,7 @@ function Maintenance(p: { ui: UI }) {
         </View>
       </View>
       <Legend label={t('applicationUpdates')} />
-      <View class="flex-row items-center">
-        <View class="flex-1">
-          <Caption text={t('automaticallyCheckForUpdates')} strong />
-          <Caption text={word('noFeed')} muted />
-        </View>
-        <Check
-          id="automatic-updates"
-          label={t('automaticallyCheckForUpdates')}
-          hiddenLabel
-          disabled
-          active={false}
-          set={() => {}}
-        />
-      </View>
-      <View class="pt-3 flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('border') }}>
+      <View class="pt-1 flex-row items-center">
         <View class="flex-1">
           <Caption text={t('currentVersion')} strong />
           <Caption text={appInfo().name + ' ' + appInfo().version} muted />
@@ -418,44 +592,6 @@ function Maintenance(p: { ui: UI }) {
           void desk.watch()
         }}
       />
-      <Check
-        id="setting-flatHistory"
-        active={desk.options().flatHistory}
-        label={t('revisionLaneFlat')}
-        set={(flatHistory) => desk.save({ flatHistory })}
-      />
-      <Check
-        id="setting-binaryDiff"
-        active={desk.options().binaryDiff}
-        label={field('binaryDiff')}
-        set={(binaryDiff) => {
-          desk.save({ binaryDiff })
-          if (desk.root()) void desk.refresh()
-        }}
-      />
-      <Check
-        id="setting-ignoreWhitespace"
-        active={desk.options().ignoreWhitespace}
-        label={field('ignoreWhitespaceInline')}
-        set={(ignoreWhitespace) => desk.save({ ignoreWhitespace })}
-      />
-      <View class="gap-2 flex-row items-center">
-        <View class="flex-1">
-          <Caption text={field('contextLines')} strong />
-        </View>
-        <View style={{ width: 92 }}>
-          <FieldInput
-            id="setting-context"
-            label={field('contextLines')}
-            value={context()}
-            set={(v) => {
-              context.set(v)
-              if (/^\d+$/.test(v) && Number(v) <= 100) desk.save({ contextLines: Number(v) })
-            }}
-            blur={() => context.set(String(desk.options().contextLines))}
-          />
-        </View>
-      </View>
     </View>
   )
 }

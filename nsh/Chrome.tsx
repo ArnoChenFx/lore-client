@@ -258,7 +258,7 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
               run: () => {
                 closeMenu()
                 p.close()
-                void desk.closeTab(desk.root())
+                void desk.closeAllTabs()
               }
             },
             {
@@ -676,7 +676,16 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
           label={t(colorScheme() === 'dark' ? 'switchToLightTheme' : 'switchToDarkTheme')}
           onPress={() => changeTheme(p.ui)}
         />
-        <Tool id="activity" icon="bell" width={29} label={t('operationHistory')} onPress={() => popup('activity')} />
+        <View class="flex-row items-center">
+          <Tool id="activity" icon="bell" width={29} label={t('operationHistory')} onPress={() => popup('activity')} />
+          <If when={desk.busy() ? 1 : 0}>
+            {(count) => (
+              <View style={{ marginLeft: -8, marginRight: 4, pointerEvents: 'none' }}>
+                <Count value={count()} blue />
+              </View>
+            )}
+          </If>
+        </View>
         <Tool
           id="about"
           icon="circle-question-mark"
@@ -766,20 +775,50 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
                     if (e.clickCount === 0) open(kind(), true)
                   }}
                 >
-                  <Icon name={kind() === 'projects' ? 'boxes' : 'git-branch'} size={16} />
+                  <Icon
+                    name={
+                      kind() === 'projects'
+                        ? (() => {
+                            const customIcon = (desk.options().repositoryTabCustomizations ?? []).find(
+                              (item) => item.repositoryPath === root()
+                            )?.icon
+                            return isRepositoryIconId(customIcon) ? customIcon : DEFAULT_REPOSITORY_ICON_ID
+                          })()
+                        : 'git-branch'
+                    }
+                    size={16}
+                  />
                   <View class="flex-1">
                     <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
                       {t(kind() === 'projects' ? 'currentRepository' : 'currentBranch')}
                     </Text>
                     <View class="gap-1 flex-row items-center">
                       <If when={kind() === 'projects'}>
-                        <View style={{ height: 7, width: 7, borderRadius: 4, backgroundColor: token('primary') }} />
+                        <View
+                          style={{
+                            height: 7,
+                            width: 7,
+                            borderRadius: 4,
+                            backgroundColor: (() => {
+                              const selectedColor = (desk.options().repositoryTabCustomizations ?? []).find(
+                                (item) => item.repositoryPath === root()
+                              )?.color
+                              if (isRepositoryAccentColor(selectedColor)) return selectedColor
+                              const idx = Math.max(0, desk.options().openRoots.indexOf(root()))
+                              return repositoryAccentFromIndex(idx)
+                            })()
+                          }}
+                        />
                       </If>
                       <Text
                         class="text-foreground font-semibold"
                         style={{ fontSize: 14, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}
                       >
-                        {kind() === 'projects' ? name() : branch()}
+                        {kind() === 'projects'
+                          ? (desk.options().repositoryTabCustomizations ?? []).find(
+                              (item) => item.repositoryPath === root()
+                            )?.name || name()
+                          : branch()}
                       </Text>
                     </View>
                   </View>
@@ -819,26 +858,37 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
             )}
           </Each>
           <Each of={['sync', 'push'] as const}>
-            {(action) => (
-              <View
-                class="gap-1 flex-row items-center justify-center"
-                testID={action()}
-                role="button"
-                focusable
-                accessibilityLabel={t(action() === 'sync' ? 'syncCurrentRepository' : 'pushCurrentBranch')}
-                disabled={busy() || (action() === 'sync' && !!desk.status()?.conflict)}
-                style={{ height: 45, width: rail[action()], borderRightWidth: 1, borderColor: token('border') }}
-                hoverStyle={{ backgroundColor: token('hover') }}
-                focusVisibleStyle={{ backgroundColor: token('chosen') }}
-                onPress={() => desk.form(action() === 'sync' ? 'lore_sync' : 'lore_push')}
-              >
-                <Icon name={action() === 'sync' ? 'arrow-down' : 'arrow-up'} tone="brand" size={15} />
-                <Text class="text-foreground text-xs font-semibold">{t(action())}</Text>
-                <If when={action() === 'sync' ? state().workspace?.behind : state().workspace?.ahead}>
-                  {(value) => <Count value={value()} blue />}
-                </If>
-              </View>
-            )}
+            {(action) => {
+              const count = () => (action() === 'sync' ? state().workspace?.behind : state().workspace?.ahead)
+              return (
+                <View
+                  class="gap-1 flex-row items-center justify-center"
+                  testID={action()}
+                  role="button"
+                  focusable
+                  accessibilityLabel={t(action() === 'sync' ? 'syncCurrentRepository' : 'pushCurrentBranch')}
+                  disabled={busy() || (action() === 'sync' && !!desk.status()?.conflict)}
+                  style={{
+                    height: 45,
+                    width: rail[action()],
+                    borderRightWidth: 1,
+                    borderColor: token('border'),
+                    backgroundColor: (count() ?? 0) > 0 ? token('brandSurface') : 'transparent'
+                  }}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+                  onPress={() => desk.form(action() === 'sync' ? 'lore_sync' : 'lore_push')}
+                >
+                  <Icon
+                    name={action() === 'sync' ? 'arrow-down' : 'arrow-up'}
+                    tone={(count() ?? 0) > 0 ? 'brand' : 'soft'}
+                    size={15}
+                  />
+                  <Text class="text-foreground text-xs font-semibold">{t(action())}</Text>
+                  <If when={count()}>{(value) => <Count value={value()} blue />}</If>
+                </View>
+              )
+            }}
           </Each>
           <View class="flex-1" />
           <Tool
@@ -930,15 +980,24 @@ export function StatusBar(p: { ui: UI; pending: string }) {
       role="button"
       focusable
       accessibilityLabel={text}
+      tooltip={<Hint text={text} />}
       style={{ paddingHorizontal: 9, height: 24, borderRightWidth: 1, borderColor: token('lineSoft') }}
       onPress={action}
       hoverStyle={{ backgroundColor: token('hover') }}
-      focusVisibleStyle={{ backgroundColor: token('chosen') }}
+      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
     >
       <Icon name={icon} size={12} tone="muted-foreground" />
       <Text style={{ fontSize: 10, color: token('soft'), numberOfLines: 1, maxWidth: 295 }}>{text}</Text>
     </View>
   )
+  const conflictLabel = () => {
+    const snap = desk.status()
+    if (!snap?.conflict) return t('noActiveConflicts')
+    const unresolved =
+      snap.changes.filter((f) => f.conflictUnresolved).length + (snap.conflict.linkConflicts?.length ?? 0)
+    if (unresolved > 0) return `${word('conflicting')} (${unresolved})`
+    return word('resolved')
+  }
   return (
     <View
       testID="statusbar"
@@ -964,15 +1023,15 @@ export function StatusBar(p: { ui: UI; pending: string }) {
       </If>
       {cell(
         'activity',
-        desk.busy() ? command(desk.busy()!) + ' ' + word('running') + ' ' + desk.progress() : p.pending || t('idle'),
+        desk.busy()
+          ? command(desk.busy()!) + ' ' + word('running') + (desk.progress() ? ' · ' + desk.progress() : '')
+          : p.pending || t('idle'),
         () => desk.popup.set({ kind: 'activity' })
       )}
       <View class="flex-1" />
       <If when={!!desk.root()}>
         {cell('database', t('storeIsManagedByLoreCore'), () => desk.popup.set({ kind: 'tools' }))}
-        {cell('lock-keyhole', desk.status()?.conflict ? word('conflicting') : t('noActiveConflicts'), () =>
-          desk.activate('changes')
-        )}
+        {cell('lock-keyhole', conflictLabel(), () => desk.activate('changes'))}
       </If>
       <Text style={{ fontSize: 10, color: token('muted-foreground'), paddingHorizontal: 10 }}>
         {'Lore Core ' + (info.value()?.libraryVersion ?? t('checking'))}

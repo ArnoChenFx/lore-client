@@ -1,4 +1,4 @@
-import { List, Scroll, Text, View, computed, effect, signal, token, type ListRef, type ViewRef } from 'nsh'
+import { List, Overlay, Scroll, Text, View, computed, effect, signal, token, type ListRef, type ViewRef } from 'nsh'
 
 import { nativeTimestamp } from '../src/features/native-reader/layout'
 import { branchFor } from '../src/features/native-reader/navigation'
@@ -9,9 +9,11 @@ import {
   calculateFlatRevisionGraphLayout
 } from '../src/shared/portable'
 import { Author } from './Author'
+import { Check, FieldInput } from './controls'
 import { Graph } from './Graph'
+import { Choice } from './settings/Shared'
 import { Menu, Tool, Icon, Filter, type Tone } from './Surface'
-import { Hint, Note, scrollListItemIntoView, type UI } from './ui'
+import { Action, Hint, Note, scrollListItemIntoView, type UI } from './ui'
 
 export function History(props: { ui: UI }) {
   const ui = props.ui
@@ -19,6 +21,50 @@ export function History(props: { ui: UI }) {
   const workspace = computed(() => state().workspace)
   const active = computed(() => state().revision?.revision)
   const query = signal('')
+  const mergesOnly = signal(false)
+  const filterOpen = signal(false)
+  const filterAnchor = signal<ViewRef | null>(null)
+  const filterBranch = signal('')
+  const filterStart = signal('')
+  const filterBeforeDate = signal('')
+  const filterLimit = signal('100')
+  const filterOnlyBranch = signal(false)
+  const hasActiveFilter = computed(
+    () =>
+      mergesOnly() ||
+      Boolean(filterBranch().trim() || filterStart().trim() || filterBeforeDate().trim() || filterOnlyBranch())
+  )
+  function applyHistoryFilter() {
+    const ws = workspace()
+    if (!ws) return
+    const limit = Math.max(1, Math.min(1000, Number.parseInt(filterLimit().trim(), 10) || 100))
+    const rawDate = filterBeforeDate().trim()
+    let beforeDateMs: number | undefined
+    if (rawDate) {
+      const parsed = Date.parse(rawDate)
+      if (Number.isFinite(parsed)) beforeDateMs = parsed
+    }
+    filterOpen.set(false)
+    void ui.desk.execute('lore_revision_history', {
+      repositoryPath: ws.root,
+      branch: filterBranch().trim() || undefined,
+      revision: filterStart().trim() || undefined,
+      date: beforeDateMs,
+      limit,
+      onlyBranch: filterOnlyBranch() || undefined
+    })
+  }
+  function clearHistoryFilter() {
+    mergesOnly.set(false)
+    filterBranch.set('')
+    filterStart.set('')
+    filterBeforeDate.set('')
+    filterLimit.set('100')
+    filterOnlyBranch.set(false)
+    filterOpen.set(false)
+    const ws = workspace()
+    if (ws) void ui.desk.refresh()
+  }
   const projection = computed(() => {
     const current = workspace()
     if (!current) return null
@@ -57,20 +103,45 @@ export function History(props: { ui: UI }) {
     return !!model?.flat && (!id || !!model.firstParents?.has(id))
   })
   const rows = computed(() => (isFlat() ? (projection()?.flat ?? []) : (projection()?.all ?? [])))
+  // 计算 HEAD 之前的祖先集合，用于柔和降权展示位于当前工作区 HEAD 前方的修订（与 Tauri HistoryPanel 一致）。
+  const headAncestors = computed(() => {
+    const current = workspace()
+    const headId = current?.head
+    if (!current || !headId) return null
+    const byId = new Map(current.entries.map((e) => [e.revision, e]))
+    if (!byId.has(headId)) return null
+    const visited = new Set<string>()
+    const stack = [headId]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (visited.has(id)) continue
+      visited.add(id)
+      const entry = byId.get(id)
+      if (entry) {
+        for (const pid of entry.parentIds) {
+          if (byId.has(pid) && !visited.has(pid)) stack.push(pid)
+        }
+      }
+    }
+    return visited
+  })
   // 筛选只限制已有历史。图谱按显示序列的真实 parentIds 重新计算，禁止按分支名猜连线。
   const filtered = computed(() => {
     const term = query().trim().toLowerCase()
-    const data = term
-      ? rows().filter(({ entry, tags, revision }) =>
-          [
-            entry.revision,
-            entry.message,
-            entry.authorIdentity,
-            ...tags.map((tag) => tag.name),
-            ...revision.branchPointers.map((b) => b.name)
-          ].some((text) => text.toLowerCase().includes(term))
-        )
-      : rows()
+    const onlyMerges = mergesOnly()
+    let data = rows()
+    if (onlyMerges) data = data.filter(({ revision }) => revision.parentCount > 1)
+    if (term) {
+      data = data.filter(({ entry, tags, revision }) =>
+        [
+          entry.revision,
+          entry.message,
+          entry.authorIdentity,
+          ...tags.map((tag) => tag.name),
+          ...revision.branchPointers.map((b) => b.name)
+        ].some((text) => text.toLowerCase().includes(term))
+      )
+    }
     const graph = (isFlat() ? calculateFlatRevisionGraphLayout : calculateRevisionGraphLayout)(
       data.map((r) => r.revision)
     )
@@ -117,15 +188,15 @@ export function History(props: { ui: UI }) {
   const timeWidth = () => (width() > 760 ? 97 : 81)
   const columns = signal(false)
   const anchor = signal<ViewRef | null>(null)
-  const caption = (name: string, email?: string) =>
-    name && email && name !== email ? name + ' <' + email + '>' : name || email || t('unknownAuthor')
   const showAuthor = () => !ui.desk.options().hideAuthor
   const showTime = () => !ui.desk.options().hideTime
   function badge(
     label: string,
     kind: 'head' | 'local' | 'remote' | 'tag',
     id: string,
-    menu: (at: { x: number; y: number }) => void
+    menu: (at: { x: number; y: number }) => void,
+    tooltipText?: string,
+    onClick?: () => void
   ) {
     const tone: Tone = kind === 'head' ? 'brand' : kind
     const surface: Tone =
@@ -139,7 +210,9 @@ export function History(props: { ui: UI }) {
     return (
       <View
         testID={id}
-        tooltip={<Hint text={label} />}
+        role={onClick ? 'button' : undefined}
+        tooltip={<Hint text={tooltipText ?? label} />}
+        onPress={() => onClick?.()}
         onContextMenu={(e) => menu(e.pagePosition)}
         style={{
           borderRadius: 2,
@@ -185,14 +258,115 @@ export function History(props: { ui: UI }) {
           value={query()}
           change={(value) => query.set(value)}
         />
-        <Tool
-          id="history-filter-options"
-          icon="list-filter"
-          label={ui.word('historyOptions')}
-          onPress={() =>
-            ui.desk.form('lore_revision_history', { branch: workspace()?.branch, limit: 100, onlyBranch: isFlat() })
-          }
-        />
+        <View>
+          <Tool
+            id="history-filter-options"
+            icon="list-filter"
+            label={ui.word('historyOptions')}
+            selected={hasActiveFilter()}
+            expanded={filterOpen()}
+            bind={(r) => filterAnchor.set(r)}
+            onPress={() => filterOpen.set(!filterOpen())}
+          />
+          <If when={filterOpen()}>
+            <Overlay
+              anchor={filterAnchor()!}
+              align="end"
+              placement="bottom"
+              margin={4}
+              onPressOutside={() => filterOpen.set(false)}
+              onCancel={() => filterOpen.set(false)}
+            >
+              <View
+                testID="history-filter-popover"
+                role="dialog"
+                accessibilityLabel={ui.word('historyOptions')}
+                style={{
+                  width: 288,
+                  padding: 10,
+                  gap: 8,
+                  backgroundColor: token('sheet'),
+                  borderWidth: 1,
+                  borderColor: token('lineStrong'),
+                  borderRadius: 5
+                }}
+              >
+                <Check
+                  id="filter-merges-only"
+                  active={mergesOnly()}
+                  label={t('mergeRevisionsOnly')}
+                  set={(next) => mergesOnly.set(next)}
+                />
+                <View class="gap-1">
+                  <Text class="text-muted-foreground text-[11px]">{t('branch')}</Text>
+                  <Choice
+                    id="filter-branch-select"
+                    label={t('branch')}
+                    value={filterBranch()}
+                    options={[
+                      { value: '', title: ui.word('allBranches') },
+                      ...(workspace()?.branches ?? [])
+                        .filter((b) => !b.archived)
+                        .map((b) => ({ value: b.name, title: b.name + (b.remote ? ` (${t('remote')})` : '') }))
+                    ]}
+                    onChange={(value) => filterBranch.set(value)}
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-muted-foreground text-[11px]">{ui.field('revision')}</Text>
+                  <FieldInput
+                    id="filter-start-revision"
+                    label={ui.field('revision')}
+                    value={filterStart()}
+                    set={(v) => filterStart.set(v)}
+                    height={28}
+                    mono
+                  />
+                </View>
+                <View class="gap-1">
+                  <Text class="text-muted-foreground text-[11px]">{ui.field('date')}</Text>
+                  <FieldInput
+                    id="filter-before-date"
+                    label="YYYY-MM-DD"
+                    placeholder="YYYY-MM-DD"
+                    value={filterBeforeDate()}
+                    set={(v) => filterBeforeDate.set(v)}
+                    height={28}
+                  />
+                </View>
+                <View class="gap-2 flex-row items-center">
+                  <Text class="text-muted-foreground flex-1 text-[11px]">{ui.field('limit')}</Text>
+                  <View style={{ width: 84 }}>
+                    <FieldInput
+                      id="filter-limit"
+                      label={ui.field('limit')}
+                      value={filterLimit()}
+                      set={(v) => filterLimit.set(v)}
+                      height={26}
+                      maxLength={4}
+                    />
+                  </View>
+                </View>
+                <Check
+                  id="filter-only-branch"
+                  active={filterOnlyBranch()}
+                  label={ui.field('onlyBranch')}
+                  set={(next) => filterOnlyBranch.set(next)}
+                />
+                <View class="gap-2 pt-1 flex-row justify-end">
+                  <Action id="filter-reset" compact label={t('restoreDefaults')} onPress={clearHistoryFilter} />
+                  <Action
+                    id="filter-apply"
+                    compact
+                    primary
+                    label={t('applyHistoryFilter')}
+                    onPress={applyHistoryFilter}
+                  />
+                </View>
+              </View>
+            </Overlay>
+          </If>
+        </View>
         <Tool
           id="columns"
           icon="columns-3"
@@ -271,7 +445,14 @@ export function History(props: { ui: UI }) {
             accessibilityLabel={row().entry.message || row().entry.revision}
             accessibilityState={{ selected: active() === row().entry.revision }}
             tooltip={<Hint text={row().entry.message + '\n' + row().entry.authorIdentity} />}
-            style={{ height: 50, backgroundColor: token(row().entry.revision === active() ? 'accent' : 'background') }}
+            style={{
+              height: 50,
+              backgroundColor: token(row().entry.revision === active() ? 'accent' : 'background'),
+              opacity:
+                headAncestors() && !headAncestors()!.has(row().entry.revision) && row().entry.revision !== active()
+                  ? 0.62
+                  : 1
+            }}
             hoverStyle={{ backgroundColor: token('hover') }}
             onContextMenu={(e) => {
               void controller.selectRevision(row().entry)
@@ -296,6 +477,7 @@ export function History(props: { ui: UI }) {
               lanes={row().lanes}
               height={50}
               head={row().entry.revision === workspace()?.head}
+              selected={row().entry.revision === active()}
             />
             <View style={{ flex: 1, minWidth: 0, gap: 3, paddingRight: 6, overflow: 'hidden' }}>
               <View class="gap-1 flex-row items-center">
@@ -334,7 +516,16 @@ export function History(props: { ui: UI }) {
                   </Each>
                   <Each of={row().tags} key={(tag) => tag.id}>
                     {(tag) =>
-                      badge(tag().name, 'tag', 'tag-' + tag().name, (at) => ui.desk.context({ tag: tag() }, at))
+                      badge(
+                        tag().name,
+                        'tag',
+                        'tag-' + tag().name,
+                        (at) => ui.desk.context({ tag: tag() }, at),
+                        [tag().name, tag().message, `${tag().branch} · ${tag().revision.slice(0, 8)}`]
+                          .filter(Boolean)
+                          .join('\n'),
+                        () => void controller.selectRevision(row().entry)
+                      )
                     }
                   </Each>
                 </Scroll>
@@ -342,19 +533,36 @@ export function History(props: { ui: UI }) {
             </View>
             <If when={showAuthor()}>
               <View
-                class="gap-1 flex-row items-center"
+                class="gap-1.5 flex-row items-center"
                 style={{ width: authorWidth(), paddingRight: 6 }}
                 tooltip={<Hint text={row().entry.authorIdentity} />}
               >
                 <Author identity={row().entry.authorIdentity} online={workspace()?.remoteState === 'online'} />
-                <Text
-                  style={{ flex: 1, numberOfLines: 1, textOverflow: 'ellipsis', fontSize: 11, color: token('soft') }}
-                >
-                  {caption(
-                    ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author,
-                    row().revision.authorEmail
-                  )}
-                </Text>
+                <View class="flex-1" style={{ minWidth: 0, gap: 1 }}>
+                  <Text
+                    style={{
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis',
+                      fontSize: 11,
+                      fontWeight: '500',
+                      color: token('foreground')
+                    }}
+                  >
+                    {ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author}
+                  </Text>
+                  <If when={row().revision.authorEmail}>
+                    <Text
+                      style={{
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                        fontSize: 10,
+                        color: token('muted-foreground')
+                      }}
+                    >
+                      {row().revision.authorEmail}
+                    </Text>
+                  </If>
+                </View>
               </View>
             </If>
             <If when={showTime()}>

@@ -4,6 +4,7 @@ import { Button, Tooltip } from 'nsh/base'
 import type { ReaderController, ReaderState } from '../src/features/native-reader'
 import type { AppLocale } from '../src/i18n/locales/zh-CN'
 import type { Command, Gateway } from '../src/services/lore/nativeGateway'
+import type { ColorSchemeStore } from './colorSchemes'
 import type { Desk, Word, Field } from './desk'
 import { Icon, type Glyph } from './Glyph'
 
@@ -11,12 +12,15 @@ export type Label = { [K in keyof AppLocale]: AppLocale[K] extends string ? K : 
 export interface UI {
   desk: Desk
   gateway: Gateway
+  colorSchemes: ColorSchemeStore
   word: (key: Word) => string
   field: (key: Field) => string
   command: (key: Command) => string
   state: () => ReaderState
   controller: ReaderController
   t: (key: Label) => string
+  /** 支持插值与复数的多语言查找（用于动态计数与状态句）。 */
+  fmt: (key: string, params?: Record<string, unknown>) => string
   justNow: () => string
   publishHint: (branch: string) => string
   storageText: (key: 'sharedStoreSummary' | 'sharedStoreUsage', count: number, size: string) => string
@@ -66,7 +70,7 @@ export function Action(p: {
         backgroundColor: token(p.danger ? 'red' : p.primary ? 'primary' : p.active ? 'accent' : 'secondary'),
         opacity: p.disabled ? 0.55 : 1
       }}
-      focusVisibleStyle={{ borderColor: token('focus') }}
+      focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
       hoverStyle={{
         borderColor: token(p.danger ? 'destructive' : 'focus'),
         backgroundColor: token(p.danger ? 'red' : p.primary ? 'primaryHover' : 'hover')

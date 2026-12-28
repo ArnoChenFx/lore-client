@@ -9,10 +9,26 @@ import {
 } from '../src/features/workspace-files/workspaceFilesModel'
 import { binaryPreviewKind, formatBytes } from '../src/shared/portable'
 import type { WorkspaceDirectoryEntry } from '../src/types'
+import { CodeView } from './CodeView'
 import { AssetComparison, useRead } from './Preview'
-import { Icon, Tool, Filter, Badge } from './Surface'
+import { Icon, Tool, Filter, Badge, type Glyph } from './Surface'
 import { Action, Hint, Note, type UI } from './ui'
 import { Split, Reveal } from './Workspace'
+
+/** 按文件后缀区分 5 类图标，与 Tauri WorkspaceFilesPanel 保持一致。 */
+function fileIconForPath(path: string): Glyph {
+  const lower = path.toLowerCase()
+  if (/\.(png|jpe?g|gif|webp|bmp|ico|svg|tga|tiff?|dds|exr|ktx2)$/.test(lower)) return 'image'
+  if (/\.(json|jsonc|ya?ml|toml|xml|ini|cfg|conf|env|loreignore|view)$/.test(lower)) return 'settings'
+  if (
+    /\.(ts|tsx|js|jsx|mjs|cjs|rs|c|cc|cpp|h|hpp|cs|py|go|java|kt|swift|lua|sh|ps1|css|scss|html|hlsl|glsl|usf|ush)$/.test(
+      lower
+    )
+  )
+    return 'file-code'
+  if (/\.(zip|pak|7z|tar|gz)$/.test(lower)) return 'archive'
+  return 'file'
+}
 
 type Row = WorkspaceFileNode & { depth: number }
 /** 原生文件树只在展开时读取一层。磁盘已删除的路径来自当前 Status，同名的真实目录优先。
@@ -156,7 +172,10 @@ export function BrowserView(p: { ui: UI }) {
     if (double) openFile(row)
   }
   function menu(file: WorkspaceFileNode, point?: { x: number; y: number }) {
-    if (file.entry.kind === 'directory') return
+    if (file.entry.kind === 'directory') {
+      desk.context({ path: file.entry.path, directory: true }, point)
+      return
+    }
     selectedPath.set(file.entry.path)
     desk.context({ path: file.entry.path, files: file.change ? [file.change] : undefined }, point)
   }
@@ -276,7 +295,7 @@ export function BrowserView(p: { ui: UI }) {
                   when={row().entry.kind === 'directory'}
                   else={
                     <View style={{ paddingLeft: 18 }}>
-                      <Icon name="file-code" tone="muted-foreground" size={13} />
+                      <Icon name={fileIconForPath(row().entry.path)} tone="muted-foreground" size={13} />
                     </View>
                   }
                 >
@@ -385,29 +404,37 @@ export function BrowserView(p: { ui: UI }) {
                 when={file().deletedOnly}
                 else={
                   <If
-                    when={asset() || text.error()}
+                    when={asset() || text.error() === 'workspace_text_unavailable'}
                     else={
-                      <View class="pt-2 flex-1">
-                        <If when={text.loading()}>
-                          <Note text={word('loading')} />
-                        </If>
-                        <List each={lines()} style={{ flex: 1 }} estimatedItemSize={20}>
-                          {(line) => (
-                            <Text
-                              style={{
-                                paddingHorizontal: 14,
-                                fontFamily: 'monospace',
-                                fontSize: 12,
-                                lineHeight: 20,
-                                userSelect: 'text',
-                                color: token('foreground')
-                              }}
-                            >
-                              {line()}
-                            </Text>
-                          )}
-                        </List>
-                      </View>
+                      <If
+                        when={text.error() === 'workspace_text_too_large'}
+                        else={
+                          <If
+                            when={text.error() === 'workspace_text_decode_failed'}
+                            else={
+                              <If
+                                when={text.error()}
+                                else={
+                                  <View class="flex-1">
+                                    <If
+                                      when={text.loading()}
+                                      else={<CodeView ui={ui} content={text.value() ?? ''} filePath={path()} />}
+                                    >
+                                      <Note text={word('loading')} />
+                                    </If>
+                                  </View>
+                                }
+                              >
+                                <AssetComparison ui={ui} after={{ path: path() }} standalone />
+                              </If>
+                            }
+                          >
+                            <Note text={t('binaryPreviewUnsupportedSizeOnly')} />
+                          </If>
+                        }
+                      >
+                        <Note text={t('binaryPreviewSizeOnly')} />
+                      </If>
                     }
                   >
                     <AssetComparison ui={ui} after={{ path: path() }} standalone />

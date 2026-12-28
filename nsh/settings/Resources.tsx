@@ -207,7 +207,16 @@ export function Locks(p: { ui: UI }) {
       const result = await gateway.call('lore_lock_file_query', { repositoryPath, branch: current })
       return result.events
         .filter((event) => event.tagName === 'lockFileQuery')
-        .map(({ data }) => ({ path: readString(data.path), owner: readString(data.owner) }))
+        .map(({ data }) => ({
+          path: readString(data.path),
+          owner: readString(data.owner),
+          lockedAt:
+            typeof data.lockedAt === 'number'
+              ? data.lockedAt
+              : typeof data.timestamp === 'number'
+                ? data.timestamp
+                : null
+        }))
         .filter((row) => row.path)
     }
   )
@@ -242,9 +251,15 @@ export function Locks(p: { ui: UI }) {
             glyph="lock-keyhole"
             primary
             disabled={!path().trim() || !branch() || !!desk.busy()}
-            onPress={() =>
-              void desk.execute('lore_lock_file_acquire', { repositoryPath, branch: branch(), paths: [path()] })
-            }
+            onPress={() => {
+              const targetPath = path().trim()
+              if (!targetPath) return
+              void desk
+                .execute('lore_lock_file_acquire', { repositoryPath, branch: branch(), paths: [targetPath] })
+                .then((res) => {
+                  if (res) path.set('')
+                })
+            }}
           />
         </View>
       </View>
@@ -268,7 +283,15 @@ export function Locks(p: { ui: UI }) {
             <View class="gap-3 flex-row items-center">
               <View class="flex-1" style={{ minWidth: 0 }}>
                 <Caption text={row().path} strong />
-                <Caption text={(row().owner || t('unidentifiedFileLockOwnerDescription')) + ' · ' + branch()} muted />
+                <Caption
+                  text={
+                    (row().owner || t('unidentifiedFileLockOwnerDescription')) +
+                    ' · ' +
+                    branch() +
+                    (row().lockedAt != null ? ' · ' + new Date(row().lockedAt!).toLocaleString(p.ui.language()) : '')
+                  }
+                  muted
+                />
               </View>
               <Action
                 id="release-lock"

@@ -28,8 +28,13 @@ export function Storage(p: { ui: UI }) {
     async (request) => (await gateway.call('lore_shared_store_list', request)).value as LoreSharedStoreRegistry
   )
   const busy = () => !!desk.busy() || info.loading()
-  const valid = (value: string, min: number) =>
-    !value.trim() || (/^\d+$/.test(value.trim()) && Number.isSafeInteger(Number(value)) && Number(value) >= min)
+  const valid = (value: string, min: number) => {
+    const trimmed = value.trim()
+    if (!trimmed) return true
+    if (!/^\d+$/.test(trimmed)) return false
+    const num = Number(trimmed)
+    return Number.isSafeInteger(num) && (num === 0 || num >= min)
+  }
   const limitsValid = computed(() => valid(maxSize(), 1) && valid(capacity(), 1048576))
   const allowed = computed(() => /^lore:\/\/[^@/?#\s]+$/.test(remote().trim()) && limitsValid())
   async function pick() {

@@ -1,5 +1,6 @@
 import {
   appInfo,
+  Clipboard,
   Image,
   reduceMotion,
   keymap,
@@ -139,7 +140,7 @@ const toolIcons = {
   server: 'server'
 } satisfies Record<(typeof groups)[number][0], Glyph>
 
-function Search(p: { ui: UI; mode: 'commands' | 'search' | 'projects' }) {
+function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
   const { desk, word, t, command, state, controller } = p.ui
   const query = signal('')
   const active = signal(0)
@@ -157,7 +158,7 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' | 'projects' }) {
       items.push({ icon, label, description, run })
     }
     const ws = state().workspace
-    // 高频导航排在动作前。打开命令面板或搜索时不执行查询以外的副作用。
+    // 高频导航与专用工具页排在前列；仓库工具路由到对应的 RepositorySettings 分类，与 Tauri 对齐。
     if (palette) {
       if (ws) {
         add('history', word('history'), ws.branch, () => desk.activate('history'))
@@ -168,8 +169,23 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' | 'projects' }) {
         add('panel-left', t(state().prefs.sidebar ? 'hideBranchSidebar' : 'showBranchSidebar'), t('view'), () =>
           controller.configure({ sidebar: !state().prefs.sidebar })
         )
-        add('settings', t('repositoryTools'), ws.root, () => desk.popup.set({ kind: 'tools' }))
         add('refresh-cw', t('refresh'), ws.root, () => void desk.refresh())
+        const toolRoutes: ReadonlyArray<[number, Glyph, Parameters<typeof t>[0]]> = [
+          [0, 'settings-2', 'configuration'],
+          [1, 'sliders-horizontal', 'selectiveSyncView'],
+          [2, 'layers', 'layers'],
+          [3, 'link', 'links'],
+          [4, 'network', 'dependencies'],
+          [5, 'lock-keyhole', 'collaborativeLocks'],
+          [6, 'cloud-cog', 'branchCollaboration'],
+          [7, 'history', 'revisionRecovery'],
+          [8, 'database', 'metadata'],
+          [9, 'stethoscope', 'advancedDiagnostics'],
+          [10, 'shield-check', 'maintenance']
+        ]
+        for (const [index, iconName, titleKey] of toolRoutes) {
+          add(iconName, t(titleKey), t('repositoryTools'), () => desk.popup.set({ kind: 'tools', initial: index }))
+        }
       }
       add('folder-open', t('openAnotherRepository'), word('repositories'), () => desk.showingPicker.set(true))
       add('key-round', t('manageLoreAccounts'), t('clientSettings'), () =>
@@ -299,14 +315,14 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' | 'projects' }) {
                 width: 27,
                 height: 27,
                 borderWidth: 1,
-                borderColor: token(i() === active() ? 'brandBorder' : 'border'),
+                borderColor: token('border'),
                 borderRadius: 3,
                 backgroundColor: token('secondary'),
                 justifyContent: 'center',
                 alignItems: 'center'
               }}
             >
-              <Icon name={item().icon} tone={active() === i() ? 'brand' : 'muted-foreground'} />
+              <Icon name={item().icon} tone={active() === i() ? 'foreground' : 'muted-foreground'} />
             </View>
             <View class="gap-1 flex-1">
               <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
@@ -349,35 +365,45 @@ function Body(p: { ui: UI; panel: Popup }) {
   if (panel.kind === 'references') return <ObjectActions ui={p.ui} target={panel.target} />
   if (panel.kind === 'settings') return <ClientSettings ui={p.ui} initial={panel.page} />
   if (panel.kind === 'log') return <FileLog ui={p.ui} path={panel.path} />
-  if (panel.kind === 'search' || panel.kind === 'commands' || panel.kind === 'projects')
-    return <Search ui={p.ui} mode={panel.kind} />
+  if (panel.kind === 'search' || panel.kind === 'commands') return <Search ui={p.ui} mode={panel.kind} />
   if (panel.kind === 'activity')
     return (
-      <Scroll style={{ flex: 1 }} contentStyle={{ gap: 4 }}>
-        <Each of={desk.history()} key="index">
-          {(item) => (
-            <View class="border-border gap-1 py-2 border-b">
-              <View class="gap-3 flex-row">
-                <Text class="text-foreground text-sm flex-1">{command(item().command)}</Text>
-                <Text class="text-muted-foreground text-xs">{word(item().phase)}</Text>
+      <View class="flex-1" style={{ gap: 8 }}>
+        <View class="gap-2 flex-row items-center justify-end">
+          <Action
+            id="clear-activity"
+            compact
+            label={p.ui.t('clear')}
+            disabled={!desk.history().some((item) => !['queued', 'running', 'streaming'].includes(item.phase))}
+            onPress={() => desk.clearHistory()}
+          />
+        </View>
+        <Scroll style={{ flex: 1 }} contentStyle={{ gap: 4 }}>
+          <Each of={desk.history()} key="index">
+            {(item) => (
+              <View class="border-border gap-1 py-2 border-b">
+                <View class="gap-3 flex-row items-center">
+                  <Text class="text-foreground text-sm flex-1">{command(item().command)}</Text>
+                  <Text class="text-muted-foreground text-xs">{word(item().phase)}</Text>
+                </View>
+                <Text class="text-muted-foreground text-xs">{item().root}</Text>
+                <If when={item().detail}>
+                  <Text class="text-muted-foreground text-xs">
+                    {item().detail === 'conflict'
+                      ? word('conflictChanged')
+                      : item().detail === 'refresh'
+                        ? word('refreshFailure')
+                        : item().detail}
+                  </Text>
+                </If>
               </View>
-              <Text class="text-muted-foreground text-xs">{item().root}</Text>
-              <If when={item().detail}>
-                <Text class="text-muted-foreground text-xs">
-                  {item().detail === 'conflict'
-                    ? word('conflictChanged')
-                    : item().detail === 'refresh'
-                      ? word('refreshFailure')
-                      : item().detail}
-                </Text>
-              </If>
-            </View>
-          )}
-        </Each>
-        <If when={!desk.history().length}>
-          <Note text={word('empty')} />
-        </If>
-      </Scroll>
+            )}
+          </Each>
+          <If when={!desk.history().length}>
+            <Note text={word('empty')} />
+          </If>
+        </Scroll>
+      </View>
     )
   if (panel.kind === 'result')
     return (
@@ -441,8 +467,6 @@ export function Panels(p: { ui: UI }) {
         return command(panel.command)
       case 'confirm':
         return command(panel.action.command)
-      case 'projects':
-        return word('repositories')
       case 'activity':
         return word('operations')
       default:
@@ -579,11 +603,29 @@ export function Panels(p: { ui: UI }) {
             animation="none"
             style={{ width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}
           >
-            <View class="bg-card rounded-lg p-4" style={{ width: 460, gap: 14 }}>
-              <Text class="text-foreground text-sm">{word('authPrompt')}</Text>
-              <Text class="text-foreground text-lg" style={{ userSelect: 'text' }}>
-                {prompt().code}
-              </Text>
+            <View
+              class="bg-card rounded-lg p-4"
+              style={{ width: 460, gap: 12, borderWidth: 1, borderColor: token('lineStrong') }}
+            >
+              <View class="gap-2 flex-row items-center">
+                <Text class="text-foreground text-sm font-semibold flex-1">{word('authPrompt')}</Text>
+                <Tool id="close-auth-url" label={p.ui.t('close')} icon="x" onPress={() => desk.authUrl.set(null)} />
+              </View>
+              <View class="gap-2 flex-row items-center">
+                <Text
+                  class="text-foreground text-lg font-semibold flex-1"
+                  style={{ userSelect: 'text', fontFamily: 'monospace' }}
+                >
+                  {prompt().code}
+                </Text>
+                <Action
+                  id="copy-auth-code"
+                  compact
+                  glyph="copy"
+                  label={word('copy')}
+                  onPress={() => void Clipboard.writeText(prompt().code)}
+                />
+              </View>
               <Text class="text-muted-foreground text-xs" style={{ userSelect: 'text' }}>
                 {prompt().url}
               </Text>
@@ -602,9 +644,10 @@ function About(p: { ui: UI }) {
     async () => ({
       runtime: (await gateway.call('lore_runtime_info', {})).value as {
         libraryVersion: string
+        integrationMode?: string
         sourceRevision: string
       },
-      logs: await gateway.device<{ directory: string }>('application_log_info')
+      logs: await gateway.device<{ directoryPath?: string; directory?: string }>('application_log_info')
     })
   )
   const failed = signal(false)
@@ -657,6 +700,16 @@ function About(p: { ui: UI }) {
                   {data().runtime.libraryVersion}
                 </Text>
               </View>
+              <If when={data().runtime.integrationMode}>
+                <View class="gap-2 flex-row">
+                  <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
+                    {p.ui.field('integrationMode')}
+                  </Text>
+                  <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+                    {data().runtime.integrationMode}
+                  </Text>
+                </View>
+              </If>
               <View class="gap-2 flex-row">
                 <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
                   {t('sourceRevision')}
@@ -670,7 +723,7 @@ function About(p: { ui: UI }) {
                   {word('logs')}
                 </Text>
                 <Text class="text-foreground text-xs" style={{ flex: 1, userSelect: 'text' }}>
-                  {data().logs.directory}
+                  {data().logs.directoryPath ?? data().logs.directory ?? ''}
                 </Text>
               </View>
             </>

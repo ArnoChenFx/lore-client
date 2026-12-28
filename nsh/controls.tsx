@@ -1,8 +1,7 @@
-import { Text, View, token } from 'nsh'
-import { signal, type ViewRef } from 'nsh'
-import { Input, Button } from 'nsh/base'
+import { Overlay, Text, View, computed, signal, token, type ViewRef } from 'nsh'
+import { Button, Input } from 'nsh/base'
 
-import { Tool, Menu } from './Surface'
+import { Icon, Tool } from './Surface'
 import { type UI } from './ui'
 
 export function FieldInput(p: {
@@ -53,7 +52,11 @@ export function FieldInput(p: {
         borderColor: token('border'),
         backgroundColor: token('input')
       }}
-      focusStyle={{ borderColor: token('focus') }}
+      focusStyle={
+        p.embedded
+          ? { borderColor: token('focus') }
+          : { borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus'), outlineOffset: 0 }
+      }
       hoverStyle={{ borderColor: token('focus') }}
     />
   )
@@ -76,9 +79,9 @@ export function Check(p: {
       onPress={() => p.set(!p.active)}
       disabled={!!p.disabled}
       class="gap-2 flex-row items-center"
-      style={{ height: 29, opacity: p.disabled ? 0.55 : 1 }}
+      style={{ height: 29, paddingHorizontal: 2, borderRadius: 3, opacity: p.disabled ? 0.55 : 1 }}
       hoverStyle={{ backgroundColor: token('hover') }}
-      focusVisibleStyle={{ backgroundColor: token('chosen') }}
+      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus'), borderColor: token('focus') }}
       activeStyle={{ backgroundColor: token('press') }}
     >
       <View
@@ -101,10 +104,48 @@ export function Check(p: {
   )
 }
 
+/**
+ * Diff 选项浮层，与 Tauri `DiffOptionsControl` 对齐。
+ *
+ * 工作区与 Revision 变更共用同一套选项：Unified/Split 布局、展开全文、显示二进制 Diff、
+ * 上下文行数（0–100）、忽略行尾空白与忽略行内空白；修改上下文或空白选项后即时重读补丁。
+ */
 export function DiffControls(p: { ui: UI; workspace?: boolean }) {
   const { state, controller, t, desk } = p.ui
   const visible = signal(false)
   const anchor = signal<ViewRef | null>(null)
+  const opts = computed(() => desk.options())
+  const ignoreEol = () => opts().ignoreWhitespaceEol ?? opts().ignoreWhitespace
+  const ignoreInline = () => opts().ignoreWhitespaceInline ?? opts().ignoreWhitespace
+  const contextDraft = signal(String(opts().contextLines))
+
+  function openMenu() {
+    contextDraft.set(String(opts().contextLines))
+    visible.set(!visible())
+  }
+
+  function applyContextLines(raw: string) {
+    contextDraft.set(raw)
+    const parsed = Number.parseInt(raw.trim(), 10)
+    if (!Number.isFinite(parsed)) return
+    const clamped = Math.max(0, Math.min(100, parsed))
+    if (clamped !== opts().contextLines) {
+      desk.save({ contextLines: clamped })
+      if (!p.workspace) void controller.reloadPatch()
+    }
+  }
+
+  function toggleWhitespace(kind: 'eol' | 'inline') {
+    const nextEol = kind === 'eol' ? !ignoreEol() : ignoreEol()
+    const nextInline = kind === 'inline' ? !ignoreInline() : ignoreInline()
+    desk.save({
+      ignoreWhitespaceEol: nextEol,
+      ignoreWhitespaceInline: nextInline,
+      ignoreWhitespace: nextEol && nextInline
+    })
+    if (!p.workspace) void controller.reloadPatch()
+  }
+
   return (
     <View>
       <Tool
@@ -117,38 +158,136 @@ export function DiffControls(p: { ui: UI; workspace?: boolean }) {
           anchor.set(node)
         }}
         expanded={visible()}
-        onPress={() => visible.set(!visible())}
+        onPress={openMenu}
       />
       <If when={visible()}>
-        <Menu
-          id="diff-menu"
+        <Overlay
           anchor={anchor()!}
-          close={() => visible.set(false)}
-          items={[
-            {
-              id: 'diff-unified',
-              label: t('diffStyleUnified'),
-              checked: !state().prefs.split,
-              run: () => controller.configure({ split: false })
-            },
-            {
-              id: 'diff-split',
-              label: t('diffStyleSplit'),
-              checked: state().prefs.split,
-              run: () => controller.configure({ split: true })
-            },
-            ...(p.workspace
-              ? [
+          align="end"
+          placement="bottom"
+          margin={4}
+          onPressOutside={() => visible.set(false)}
+          onCancel={() => visible.set(false)}
+        >
+          <View
+            testID="diff-menu"
+            role="dialog"
+            accessibilityLabel={t('diffOptions')}
+            onFocusOut={() => visible.set(false)}
+            style={{
+              width: 268,
+              padding: 10,
+              gap: 6,
+              backgroundColor: token('sheet'),
+              borderWidth: 1,
+              borderColor: token('lineStrong'),
+              borderRadius: 5
+            }}
+          >
+            <Text class="text-muted-foreground font-semibold text-[11px]">{t('diffStyleLayout')}</Text>
+            <View class="gap-1">
+              <Each
+                of={[
                   {
-                    id: 'whitespace',
-                    label: p.ui.field('ignoreWhitespaceInline'),
-                    checked: desk.options().ignoreWhitespace,
-                    run: () => desk.save({ ignoreWhitespace: !desk.options().ignoreWhitespace })
+                    id: 'diff-unified',
+                    split: false,
+                    label: t('diffStyleUnified'),
+                    hint: t('diffStyleUnifiedDescription')
+                  },
+                  {
+                    id: 'diff-split',
+                    split: true,
+                    label: t('diffStyleSplit'),
+                    hint: t('diffStyleSplitDescription')
                   }
-                ]
-              : [])
-          ]}
-        />
+                ]}
+                key={(item) => item.id}
+              >
+                {(item) => {
+                  const selected = () => state().prefs.split === item().split
+                  return (
+                    <View
+                      testID={item().id}
+                      role="radio"
+                      focusable
+                      accessibilityLabel={item().label}
+                      accessibilityState={{ checked: selected() }}
+                      onPress={() => controller.configure({ split: item().split })}
+                      class="gap-2 px-2 py-1.5 flex-row items-start"
+                      style={{
+                        borderRadius: 3,
+                        borderWidth: 1,
+                        borderColor: selected() ? token('focus') : token('border'),
+                        backgroundColor: selected() ? token('accent') : token('subtle')
+                      }}
+                      hoverStyle={{ borderColor: token('focus') }}
+                      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+                    >
+                      <Icon
+                        name={item().split ? 'columns-3' : 'list'}
+                        size={13}
+                        tone={selected() ? 'brand' : 'muted-foreground'}
+                      />
+                      <View class="flex-1" style={{ gap: 1 }}>
+                        <Text class="text-foreground text-xs font-medium">{item().label}</Text>
+                        <Text class="text-muted-foreground text-[10px]">{item().hint}</Text>
+                      </View>
+                      <If when={selected()}>
+                        <Icon name="check" size={13} tone="brand" />
+                      </If>
+                    </View>
+                  )
+                }}
+              </Each>
+            </View>
+
+            <View style={{ height: 1, backgroundColor: token('border'), marginVertical: 2 }} />
+
+            <Check
+              id="diff-expand-full-file"
+              active={!!opts().expandFullFile}
+              label={t('expandFullFile')}
+              set={(next) => desk.save({ expandFullFile: next })}
+            />
+            <Check
+              id="diff-show-binary"
+              active={opts().binaryDiff}
+              label={t('showBinaryDiff')}
+              set={(next) => {
+                desk.save({ binaryDiff: next })
+                if (!p.workspace) void controller.reloadPatch()
+              }}
+            />
+
+            <View class="gap-2 flex-row items-center">
+              <Text class="text-foreground text-xs flex-1">{t('diffContextLines')}</Text>
+              <View style={{ width: 72 }}>
+                <FieldInput
+                  id="diff-context-lines"
+                  label={t('diffContextLines')}
+                  value={contextDraft()}
+                  set={applyContextLines}
+                  blur={() => contextDraft.set(String(opts().contextLines))}
+                  height={26}
+                  maxLength={3}
+                />
+              </View>
+            </View>
+
+            <Check
+              id="whitespace-eol"
+              active={ignoreEol()}
+              label={t('ignoreEndOfLineWhitespace')}
+              set={() => toggleWhitespace('eol')}
+            />
+            <Check
+              id="whitespace"
+              active={ignoreInline()}
+              label={t('ignoreInlineWhitespace')}
+              set={() => toggleWhitespace('inline')}
+            />
+          </View>
+        </Overlay>
       </If>
     </View>
   )

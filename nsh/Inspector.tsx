@@ -1,6 +1,6 @@
 import { List, effect, type ListRef, type ViewRef, View, Scroll, Text, computed, signal, token } from 'nsh'
 import { Clipboard } from 'nsh'
-import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
+import { ResizablePanel, ResizablePanelGroup, TextView } from 'nsh/base'
 
 import { canReadPatch } from '../src/features/native-reader'
 import { nativeTimestamp, pathName } from '../src/features/native-reader/layout'
@@ -17,7 +17,8 @@ import { parseCommitIdentity } from '../src/shared/portable'
 import type { NativeReaderChange, NativeReaderFile, NativeReaderPreferences } from '../src/types'
 import { Author } from './Author'
 import { DiffControls } from './controls'
-import { AssetComparison, TextPatch } from './Preview'
+import { AssetComparison, TextPatch, type FullFileDiffSource } from './Preview'
+import { Choice } from './settings/Shared'
 import { Badge, Count, Icon, Filter, Tool } from './Surface'
 import { Action, Hint, Note, scrollListItemIntoView, type UI, type Label } from './ui'
 import { Reveal } from './Workspace'
@@ -320,14 +321,38 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
               borderColor: token('border'),
               backgroundColor: token(!row().folder && chosen().has(row().path) ? 'accent' : 'background')
             }}
-            focusVisibleStyle={{ borderColor: token('focus') }}
+            focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
             hoverStyle={{ backgroundColor: token('hover') }}
             onContextMenu={(e) => {
-              if (!row().folder) menu(row().path, e.pagePosition)
+              if (row().folder) {
+                const prefix = row().path + '/'
+                const descendants = p.items.map((item) => item.path).filter((path) => path.startsWith(prefix))
+                if (descendants.length) {
+                  p.ui.desk.context(
+                    {
+                      path: row().path,
+                      directory: true,
+                      revisionPaths: descendants,
+                      revision: state().revision ?? undefined
+                    },
+                    e.pagePosition
+                  )
+                }
+              } else {
+                menu(row().path, e.pagePosition)
+              }
             }}
             onPress={(e) => {
               if (row().folder) toggle(row().path)
-              else pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift)
+              else {
+                pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift)
+                if (!p.changes && e.clickCount === 2) {
+                  const changed = state().changes?.find((c) => c.path === row().path)
+                  if (changed) {
+                    void controller.inspector('changes').then(() => controller.selectFile(changed))
+                  }
+                }
+              }
             }}
           >
             <If
@@ -336,6 +361,9 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
                 <View class="gap-1 flex-1 flex-row items-center">
                   <If when={p.changes && row().file}>
                     {(file) => <Badge action={(file() as NativeReaderChange).action} />}
+                  </If>
+                  <If when={!p.changes ? state().changes?.find((c) => c.path === row().path) : undefined}>
+                    {(change) => <Badge action={change().action} />}
                   </If>
                   <Icon
                     name={row().file?.contentClassification.kind === 'binary' ? 'file-code' : 'file'}
@@ -363,10 +391,17 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
                           textOverflow: 'ellipsis-start'
                         }}
                       >
-                        {(row().file as NativeReaderChange).sourcePath || row().path}
+                        {(row().file as NativeReaderChange).sourcePath
+                          ? (row().file as NativeReaderChange).sourcePath + ' → ' + row().path
+                          : row().path}
                       </Text>
                     </If>
                   </View>
+                  <If when={!p.changes ? row().file : undefined}>
+                    {(file) => (
+                      <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{formatBytes(file().size)}</Text>
+                    )}
+                  </If>
                 </View>
               }
             >
@@ -375,7 +410,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
                 size={11}
                 tone="muted-foreground"
               />
-              <Icon name={collapsed().has(row().path) ? 'folder' : 'folder-open'} size={13} tone="brand" />
+              <Icon name={collapsed().has(row().path) ? 'folder' : 'folder-open'} size={13} tone="muted-foreground" />
               <Text style={{ flex: 1, fontSize: 11, color: token('soft'), fontWeight: '600', numberOfLines: 1 }}>
                 {row().name}
               </Text>
@@ -417,15 +452,33 @@ function Files(props: { ui: UI }) {
 
 function Patch(props: { ui: UI }) {
   const ui = props.ui
-  const { state, t, controller } = ui
+  const { state, t, gateway, desk } = ui
   const selected = computed(() => state().selection)
   const patch = computed(() => state().patch)
+  const compareParent = computed(() => {
+    const rev = state().revision
+    return rev ? (rev.parentIds[state().compareParentIndex] ?? rev.parentIds[0]) : undefined
+  })
+  const liveStats = signal<{ additions: number; deletions: number } | null>(null)
   // 只有正文返回后才计算增删，列表阶段不把未知数字显示成零。
   const stats = computed(() => {
+    const live = liveStats()
+    if (live) return live
     const data = patch()
     if (!data || data.binary || !data.patch) return null
     return countUnifiedDiffLines(parseUnifiedDiff(data.patch))
   })
+  async function loadFullFiles(): Promise<FullFileDiffSource> {
+    const file = selected()
+    const rev = state().revision
+    const root = desk.root()
+    if (!file || !rev || !root) throw new Error('missing_revision')
+    const parent = compareParent()
+    const oldText =
+      file.action === 'add' || !parent ? '' : await gateway.content(root, file.sourcePath ?? file.path, parent)
+    const newText = file.action === 'delete' ? '' : await gateway.content(root, file.path, rev.revision)
+    return { oldText, newText }
+  }
   return (
     <View class="flex-1">
       <View
@@ -449,7 +502,7 @@ function Patch(props: { ui: UI }) {
             backgroundColor: token('secondary')
           }}
         >
-          <Icon name="file" size={14} tone="brand" />
+          <Icon name="file" size={14} tone="muted-foreground" />
         </View>
         <View
           class="flex-1"
@@ -480,10 +533,10 @@ function Patch(props: { ui: UI }) {
         </View>
         <DiffControls ui={ui} />
         <If when={stats()}>
-          {(stats) => (
+          {(s) => (
             <View class="gap-1 flex-row">
-              <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + stats().additions}</Text>
-              <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + stats().deletions}</Text>
+              <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + s().additions}</Text>
+              <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + s().deletions}</Text>
             </View>
           )}
         </If>
@@ -499,8 +552,8 @@ function Patch(props: { ui: UI }) {
         <AssetComparison
           ui={ui}
           before={
-            selected()?.action !== 'add' && state().revision?.parentIds[0]
-              ? { path: selected()?.sourcePath ?? selected()?.path ?? '', revision: state().revision?.parentIds[0] }
+            selected()?.action !== 'add' && compareParent()
+              ? { path: selected()?.sourcePath ?? selected()?.path ?? '', revision: compareParent() }
               : undefined
           }
           after={
@@ -514,7 +567,15 @@ function Patch(props: { ui: UI }) {
         <Note text={t('nativeEmptyPatch')} />
       </If>
       <If when={selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) ? patch()?.patch : undefined}>
-        {(body) => <TextPatch ui={ui} patch={body()} path={selected()?.path} />}
+        {(body) => (
+          <TextPatch
+            ui={ui}
+            patch={body()}
+            path={selected()?.path}
+            loadFullFiles={loadFullFiles}
+            onStats={(s) => liveStats.set(s)}
+          />
+        )}
       </If>
     </View>
   )
@@ -632,23 +693,38 @@ export function Inspector(props: { ui: UI }) {
         {(revision) => (
           <View class="flex-1" onContextMenu={(e) => desk.context({ revision: revision() }, e.pagePosition)}>
             <View
-              class="justify-center"
-              focusable
-              role="button"
-              accessibilityLabel={ui.word('displayMessage')}
-              onPress={() => full.set(!full())}
               style={{
                 minHeight: 46,
-                maxHeight: 118,
+                maxHeight: full() ? 220 : 88,
                 borderBottomWidth: 1,
                 borderColor: token('border'),
-                paddingHorizontal: 16,
-                paddingVertical: 7
+                paddingHorizontal: 14,
+                paddingVertical: 6
               }}
             >
-              <Text class="text-foreground" style={{ fontSize: 12, numberOfLines: full() ? 6 : 2, lineHeight: 17 }}>
-                {revision().message || t('nativeNoMessage')}
-              </Text>
+              <Scroll style={{ maxHeight: full() ? 204 : 72 }}>
+                <TextView
+                  markdown={revision().message || t('nativeNoMessage')}
+                  selectable
+                  links="report"
+                  styles={{
+                    paragraph: { fontSize: 12, lineHeight: 17, color: token('foreground') },
+                    code: { fontFamily: 'monospace', fontSize: 11, backgroundColor: token('subtle') }
+                  }}
+                />
+              </Scroll>
+              <If when={(revision().message?.length ?? 0) > 120 || (revision().message?.includes('\n') ?? false)}>
+                <View class="flex-row justify-end">
+                  <View
+                    role="button"
+                    focusable
+                    onPress={() => full.set(!full())}
+                    style={{ paddingHorizontal: 4, paddingVertical: 1 }}
+                  >
+                    <Text style={{ fontSize: 10, color: token('brand') }}>{full() ? t('collapse') : t('expand')}</Text>
+                  </View>
+                </View>
+              </If>
             </View>
             <View
               class="flex-row items-center"
@@ -670,7 +746,7 @@ export function Inspector(props: { ui: UI }) {
                       borderColor: state().prefs.inspector === id() ? token('primary') : 'transparent'
                     }}
                     hoverStyle={{ backgroundColor: token('hover') }}
-                    focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                    focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
                   >
                     <Text
                       style={{
@@ -688,6 +764,23 @@ export function Inspector(props: { ui: UI }) {
                 )}
               </Each>
               <View class="flex-1" />
+              <If when={revision().parentIds.length > 1 && state().prefs.inspector === 'changes'}>
+                <View class="gap-1 flex-row items-center" style={{ width: 170 }}>
+                  <Choice
+                    id="compare-parent-select"
+                    label={t('parentRevision')}
+                    value={String(state().compareParentIndex)}
+                    options={revision().parentIds.map((pid, idx) => ({
+                      value: String(idx),
+                      title: `P${idx + 1} · ${pid.slice(0, 8)}`
+                    }))}
+                    onChange={(value) => {
+                      const idx = Number.parseInt(value, 10)
+                      if (Number.isFinite(idx)) void controller.selectCompareParent(idx)
+                    }}
+                  />
+                </View>
+              </If>
               <If when={state().prefs.inspector === 'overview'}>
                 <Text class="text-muted-foreground text-xs">{t('overview')}</Text>
               </If>

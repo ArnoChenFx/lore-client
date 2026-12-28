@@ -18,5 +18,6 @@
   "sortTailwindcss": {
     "functions": ["cn", "clsx", "cva", "twMerge"],
     "stylesheet": "src/styles.css"
-  }
+  },
+  "ignorePatterns": ["nsh/ext/loreclient-native/themes/**"]
 }

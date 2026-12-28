@@ -1,5 +1,6 @@
 //! 两端共用 Rust 适配器。命令在原生层按类型校验，不能向宿主注入任意命令或 SQL。
 mod assets;
+mod highlight;
 mod renderer;
 use lore_client_lib::reader;
 use nsh_core::prelude::*;
@@ -135,5 +136,57 @@ impl LoreReader {
             .await,
         )
         .await
+    }
+
+    /// 返回配色方案解析后的表面色板，用于主题预览与背景同步。
+    pub async fn theme_palette(scheme_id: String, appearance: String) -> Result<String, String> {
+        blocking(move || serde_json::to_string(&highlight::theme_palette(&scheme_id, &appearance)))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+
+    /// 按 TextMate 配色方案高亮单份代码正文（用于工作区代码预览与行内冲突解决视图）。
+    pub async fn highlight_code(
+        language: String,
+        scheme_id: String,
+        appearance: String,
+        text: String,
+    ) -> Result<String, String> {
+        blocking(move || {
+            serde_json::to_string(&highlight::highlight_code(
+                &language,
+                &scheme_id,
+                &appearance,
+                &text,
+            ))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+    }
+
+    /// 按 TextMate 配色方案高亮 Diff（展开全文时传 oldText/newText，否则传 unified patch）。
+    pub async fn highlight_diff(
+        language: String,
+        scheme_id: String,
+        appearance: String,
+        old_text: Option<String>,
+        new_text: Option<String>,
+        patch: Option<String>,
+    ) -> Result<String, String> {
+        blocking(move || {
+            serde_json::to_string(&highlight::highlight_diff(
+                &language,
+                &scheme_id,
+                &appearance,
+                old_text.as_deref(),
+                new_text.as_deref(),
+                patch.as_deref(),
+            ))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
     }
 }

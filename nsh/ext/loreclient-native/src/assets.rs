@@ -5,14 +5,33 @@ use serde_json::{Value, json};
 use std::io::Cursor;
 
 pub(super) fn png(bytes: &[u8]) -> Result<String, String> {
-    if bytes.len() > 12 * 1024 * 1024 {
+    if bytes.len() > 24 * 1024 * 1024 {
         return Err("native_preview_limit".into());
     }
     // NSH Image 接受内联图片。只有这里栅格化后的有界 PNG 可以成为图片源。
     Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }
 
-fn raster(bytes: &[u8]) -> Result<String, String> {
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIG: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
+    if bytes.len() < 24 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+    Some((w, h))
+}
+
+fn raster(bytes: &[u8], mime: &str) -> Result<String, String> {
+    // SVG / TGA / TIFF / DDS / EXR 已在共享 asset_preview 边界安全转成 PNG；
+    // 尺寸已在合理范围内时直接透传，避免冗余解码与二次重编码。
+    if mime == "image/png" {
+        if let Some((w, h)) = png_dimensions(bytes) {
+            if w > 0 && h > 0 && w.max(h) <= 2048 && bytes.len() <= 24 * 1024 * 1024 {
+                return png(bytes);
+            }
+        }
+    }
     let mut decoder = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| "native_asset_invalid")?;
@@ -34,8 +53,23 @@ fn raster(bytes: &[u8]) -> Result<String, String> {
     png(out.get_ref())
 }
 
+fn looks_encrypted_pdf(bytes: &[u8]) -> bool {
+    let tail_start = bytes.len().saturating_sub(64 * 1024);
+    bytes[tail_start..].windows(8).any(|w| w == b"/Encrypt")
+        || bytes[..bytes.len().min(64 * 1024)]
+            .windows(8)
+            .any(|w| w == b"/Encrypt")
+}
+
 fn draw_page(bytes: Vec<u8>, page_index: u32) -> Result<(String, usize), String> {
-    let doc = hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| "native_asset_invalid")?;
+    let encrypted_hint = looks_encrypted_pdf(&bytes);
+    let doc = hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| {
+        if encrypted_hint {
+            "pdf_password_protected"
+        } else {
+            "native_asset_invalid"
+        }
+    })?;
     let pages = doc.pages();
     let page = pages
         .iter()
@@ -63,7 +97,7 @@ fn draw_page(bytes: Vec<u8>, page_index: u32) -> Result<(String, usize), String>
 }
 
 use crate::renderer::{Materials, Triangle};
-const MAX_FACES: usize = 8_000;
+const MAX_FACES: usize = 32_000;
 
 /// 三个顶点后跟线性基色，负值代表没有指定材质。只把有限数值交给光栅化器。
 fn triangle(
@@ -344,17 +378,30 @@ fn font_sample(bytes: &[u8]) -> Result<String, String> {
         }
     }
     let face = ttf_parser::Face::parse(bytes, 0).map_err(|_| "native_asset_invalid")?;
-    let mut image = tiny_skia::Pixmap::new(1280, 520).ok_or("native_preview_limit")?;
+    let mut image = tiny_skia::Pixmap::new(1280, 560).ok_or("native_preview_limit")?;
     image.fill(tiny_skia::Color::from_rgba8(249, 249, 247, 255));
     let mut paint = tiny_skia::Paint::default();
     paint.set_color_rgba8(35, 35, 35, 255);
+    let has_cjk = ['永', '和', '九', '年', '岁']
+        .iter()
+        .any(|&ch| face.glyph_index(ch).is_some());
+    let lines: &[(&str, f32, f32)] = if has_cjk {
+        &[
+            ("永和九年 岁在癸丑 Aa 0123", 148., 92.),
+            ("山川风月 日暮星河 字体预览", 268., 72.),
+            ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 374., 54.),
+            ("abcdefghijklmnopqrstuvwxyz 0123456789", 472., 52.),
+        ]
+    } else {
+        &[
+            ("Aa Bb Cc 0123", 156., 140.),
+            ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 288., 59.),
+            ("abcdefghijklmnopqrstuvwxyz", 374., 64.),
+            ("0123456789  ! ? + - @ # %", 470., 62.),
+        ]
+    };
     let mut drawn = 0;
-    for (sample, base, points) in [
-        ("Aa Bb Cc 0123", 156., 140.),
-        ("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 288., 59.),
-        ("abcdefghijklmnopqrstuvwxyz", 374., 64.),
-        ("0123456789  ! ? + - @ # %", 470., 62.),
-    ] {
+    for &(sample, base, points) in lines {
         let scale = points / face.units_per_em() as f32;
         let mut cursor = 48.;
         for ch in sample.chars() {
@@ -440,7 +487,7 @@ pub async fn preview(
         let decode=||->Result<Value,String>{
             if response["state"]=="available"&&!file.data.is_empty(){
                 match file.kind{
-                    "audio" if file.data.len()<=12*1024*1024=>{
+                    "audio" if file.data.len()<=64*1024*1024=>{
                         response["audio"]=json!(format!("data:{};base64,{}",file.mime_type,STANDARD.encode(&file.data)));
                     }
                     "audio"=>response["state"]=json!("tooLarge"),
@@ -454,7 +501,7 @@ pub async fn preview(
                     }
                     "csv"=>{let text=std::str::from_utf8(&file.data).map_err(|_|"native_asset_invalid")?;
                         response["csv"]=json!(text.chars().take(256*1024).collect::<String>());}
-                    _ if file.mime_type.starts_with("image/")=>{response["image"]=json!(raster(&file.data)?);}
+                    _ if file.mime_type.starts_with("image/")=>{response["image"]=json!(raster(&file.data,file.mime_type)?);}
                     _=>{}
                 }
             }

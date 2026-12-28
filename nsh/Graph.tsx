@@ -3,15 +3,23 @@ import { Canvas, token } from 'nsh'
 import type { RevisionGraphRowLayout } from '../src/shared/portable'
 
 const lanes = ['lane-0', 'lane-1', 'lane-2', 'lane-3', 'lane-4', 'lane-5', 'lane-6', 'lane-7'] as const
-// 直接消费原有 lane 的三个端点。行内交叉线由 Canvas 绘制，只有原来的 SVG 视图被替换。
-export function Graph(props: { row: RevisionGraphRowLayout; lanes: number; height: number; head?: boolean }) {
+
+/** 直接消费共享拓扑布局，与 Tauri `RevisionGraph` 对齐画布宽度、lane 间距与选中节点高亮。 */
+export function Graph(props: {
+  row: RevisionGraphRowLayout
+  lanes: number
+  height: number
+  head?: boolean
+  selected?: boolean
+}) {
   return (
     <Canvas
-      style={{ width: 54, height: props.height }}
+      style={{ width: 58, height: props.height }}
       draw={(cx) => {
         const row = props.row
         const color = (n: number) => token(lanes[n % lanes.length])
-        const x = (lane: number) => 17 + lane * Math.min(15, 30 / Math.max(1, props.lanes - 1))
+        const step = Math.min(22, 34 / Math.max(1, props.lanes - 1))
+        const x = (lane: number) => 17 + lane * step
         for (const line of row.lines) {
           const points: [number, number][] = []
           if (line.topLane !== undefined) points.push([x(line.topLane), 0])
@@ -21,24 +29,25 @@ export function Graph(props: { row: RevisionGraphRowLayout; lanes: number; heigh
           cx.beginPath()
           cx.moveTo(points[0][0], points[0][1])
           for (let i = 1; i < points.length; i++) {
-            const [ax, ay] = points[i - 1],
-              [bx, by] = points[i]
+            const [ax, ay] = points[i - 1]
+            const [bx, by] = points[i]
             cx.bezierCurveTo(ax, (ay + by) / 2, bx, (ay + by) / 2, bx, by)
           }
           cx.strokeStyle = color(line.colorIndex)
-          cx.lineWidth = 1.6
+          cx.lineWidth = line.topLane === 0 && line.bottomLane === 0 ? 1.7 : 1.6
           cx.stroke()
         }
+        const emphasized = Boolean(props.selected || props.head)
         cx.beginPath()
-        cx.arc(x(row.nodeLane), props.height / 2, props.head ? 5.5 : 4.5, 0, Math.PI * 2)
+        cx.arc(x(row.nodeLane), props.height / 2, emphasized ? 5.5 : 4.5, 0, Math.PI * 2)
         cx.fillStyle = token('background')
         cx.fill()
         cx.strokeStyle = color(row.nodeColorIndex)
-        cx.lineWidth = 1.8
+        cx.lineWidth = emphasized ? 2.0 : 1.8
         cx.stroke()
-        if (props.head || row.isMerge) {
+        if (props.selected || props.head || row.isMerge) {
           cx.beginPath()
-          cx.arc(x(row.nodeLane), props.height / 2, 2, 0, Math.PI * 2)
+          cx.arc(x(row.nodeLane), props.height / 2, props.selected ? 2.4 : 2, 0, Math.PI * 2)
           cx.fillStyle = color(row.nodeColorIndex)
           cx.fill()
         }

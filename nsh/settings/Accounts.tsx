@@ -29,11 +29,16 @@ export function Accounts(p: { ui: UI }) {
     type = signal('Bearer'),
     secret = signal('')
   const failed = signal(false)
-  const paths = computed(() =>
-    sortRepositoriesForAccountBinding(
-      desk.options().openRoots.map((path) => ({ id: path, path, name: pathName(path) }))
+  const paths = computed(() => {
+    const customs = desk.options().repositoryTabCustomizations ?? []
+    return sortRepositoriesForAccountBinding(
+      desk.options().openRoots.map((path) => ({
+        id: path,
+        path,
+        name: customs.find((c) => c.repositoryPath === path)?.name || pathName(path)
+      }))
     )
-  )
+  })
   const choices = computed(() => [
     { value: 'auto', title: t('automaticAccountSelection') },
     ...accounts().map((account) => ({

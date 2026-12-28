@@ -271,7 +271,16 @@ export function Metadata(p: { ui: UI }) {
       })
       return events
         .filter((e) => e.tagName === 'metadata')
-        .map((e) => ({ key: readString(e.data.key), value: readMetadataValue(e.data.value) }))
+        .map((e) => {
+          const parsed = readMetadataValue(e.data.value)
+          const rawType =
+            typeof e.data.type === 'string' && e.data.type
+              ? e.data.type
+              : e.data.value && typeof e.data.value === 'object' && !Array.isArray(e.data.value)
+                ? Object.keys(e.data.value as Record<string, unknown>)[0] || typeof parsed
+                : typeof parsed
+          return { key: readString(e.data.key), type: rawType, value: parsed }
+        })
     }
   )
   return (
@@ -365,8 +374,11 @@ export function Metadata(p: { ui: UI }) {
         <Each of={result.value() ?? []} key="index">
           {(item) => (
             <View class="gap-3 py-2 flex-row" style={{ borderBottomWidth: 1, borderColor: token('border') }}>
-              <View style={{ width: 180, flexShrink: 0, minWidth: 0 }}>
+              <View style={{ width: 160, flexShrink: 0, minWidth: 0 }}>
                 <Caption strong text={item().key} />
+              </View>
+              <View style={{ width: 84, flexShrink: 0, minWidth: 0 }}>
+                <Caption muted mono text={item().type} />
               </View>
               <Text
                 class="text-foreground text-xs flex-1"

@@ -39,7 +39,15 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
     if (!data) return rows
     const term = query().trim().toLowerCase()
     const open = (id: string) => !collapsed().has(id)
-    const matches = (v: Pointer) => v.name.toLowerCase().includes(term)
+    const matches = (v: Pointer) => {
+      if (!term) return true
+      if (v.name.toLowerCase().includes(term)) return true
+      if (v.revision?.toLowerCase().includes(term)) return true
+      if (v.tag) {
+        return v.tag.branch.toLowerCase().includes(term) || v.tag.message.toLowerCase().includes(term)
+      }
+      return false
+    }
     function directory(group: string, nodes: SidebarPathTreeNode<Pointer>[], level: number) {
       for (const node of nodes) {
         if (node.kind === 'folder') {
@@ -124,7 +132,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
     }
     selected.set(target.id)
     const b = target.branch
-    if (double && b && !b.archived && !b.remote && !b.current && !desk.status()?.conflict) {
+    if (double && b && !b.archived && !b.current && !desk.status()?.conflict) {
       p.dismiss?.()
       void desk.execute('lore_branch_switch', { repositoryPath: desk.root(), branch: b.name })
       return
@@ -352,7 +360,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
                 <Icon name={row().open ? 'chevron-down' : 'chevron-right'} size={11} tone="muted-foreground" />
               </If>
               <If when={row().type === 'folder'}>
-                <Icon name={row().open ? 'folder-open' : 'folder'} size={13} tone="brand" />
+                <Icon name={row().open ? 'folder-open' : 'folder'} size={13} tone="muted-foreground" />
               </If>
               <If when={row().pointer}>
                 {(pointer) => (
@@ -390,11 +398,23 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
               <If when={row().pointer?.branch?.current}>
                 <Icon name="circle-dot" tone="brand" size={11} />
                 <If when={ws()?.ahead}>
-                  {(n) => <Text style={{ fontSize: 10, color: token('brand'), marginRight: 6 }}>{'↑ ' + n()}</Text>}
+                  {(n) => <Text style={{ fontSize: 10, color: token('brand'), marginRight: 4 }}>{'↑' + n()}</Text>}
+                </If>
+                <If when={ws()?.behind}>
+                  {(n) => <Text style={{ fontSize: 10, color: token('alert'), marginRight: 4 }}>{'↓' + n()}</Text>}
                 </If>
               </If>
-              <If when={p.popup && row().pointer?.revision}>
-                <Text style={{ fontFamily: 'monospace', fontSize: 10, color: token('muted-foreground'), width: 72 }}>
+              <If when={row().pointer?.revision}>
+                <Text
+                  style={{
+                    fontFamily: 'monospace',
+                    fontSize: 10,
+                    color: token('muted-foreground'),
+                    width: p.popup ? 72 : 58,
+                    textAlign: 'right',
+                    marginRight: 4
+                  }}
+                >
                   {row().pointer?.revision?.slice(0, 8)}
                 </Text>
               </If>

@@ -143,7 +143,7 @@ fn pixels(
         }
     };
     // 极端重叠面和放大后的巨型三角形同样有开销上限。越界直接中止，不能把半帧当成正常结果。
-    let mut budget = 64_000_000usize;
+    let mut budget = 128_000_000usize;
     for (index, t) in scene.faces.iter().enumerate() {
         let [p, q, r] = [rotate(t), rotate(&t[3..]), rotate(&t[6..])];
         let [a, b, c] = [project(p), project(q), project(r)];

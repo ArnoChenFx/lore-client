@@ -1,0 +1,825 @@
+//! TextMate 语法高亮与配色方案解析引擎。
+//!
+//! 1. 内置与 Tauri `@pierre/theme` / `@shikijs/themes` 同源的 16 套精简 TextMate JSON 主题，
+//!    并按需从 `color_schemes` 配置目录加载用户导入的自定义 VS Code / TextMate 主题；
+//! 2. 使用 `syntect` + `two-face` 产生标准 TextMate 作用域栈，按 VS Code scope 权重匹配
+//!    `tokenColors`，输出紧凑去重颜色表与精确 UTF-16 列号，供 NSH `Editor` / `DiffView` 直接
+//!    渲染为 `decorations` 与表面 `styles`。
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use lore_client_lib::color_schemes::{COLOR_SCHEMES_DIR_NAME, list_color_schemes_in_dir};
+use lore_client_lib::reader;
+use serde::Serialize;
+use serde_json::Value;
+use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+
+const MAX_HIGHLIGHT_LINES: usize = 4_000;
+const MAX_HIGHLIGHT_SPANS: usize = 32_000;
+const MAX_LINE_BYTES: usize = 8_192;
+
+const STYLE_ITALIC: u32 = 1;
+const STYLE_BOLD: u32 = 2;
+const STYLE_UNDERLINE: u32 = 4;
+
+/// 传给 NSH 代码/Diff 视图的主题表面色板。
+///
+/// `is_default` 为真时表示当前使用 Lore 默认主题（`lore-diff-dark` / `lore-diff-light`），
+/// 前端应保持应用面板背景色；其余预设和自定义方案则使用主题自身的编辑器底色。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemePalette {
+    pub scheme_id: String,
+    pub appearance: String,
+    pub is_default: bool,
+    pub background: Option<String>,
+    pub foreground: Option<String>,
+    pub gutter_background: Option<String>,
+    pub line_number: Option<String>,
+    pub line_added: Option<String>,
+    pub line_deleted: Option<String>,
+    pub word_added: Option<String>,
+    pub word_deleted: Option<String>,
+    pub indicator_added: Option<String>,
+    pub indicator_deleted: Option<String>,
+}
+
+/// 紧凑语法高亮结果：颜色去重，每条 span 为 `[side, line, startUtf16, endUtf16, colorIdx, flags]`。
+///
+/// `side`: `0` 表示单文件或 Diff 旧侧，`1` 表示 Diff 新侧；`line` 为 0-based 文件行号。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightOutput {
+    pub palette: ThemePalette,
+    pub colors: Vec<String>,
+    pub spans: Vec<[u32; 6]>,
+}
+
+#[derive(Clone, Debug)]
+struct TokenRule {
+    /// 每个选择器是一条从祖先到目标的作用域链，如 `["meta.function", "entity.name.function"]`。
+    selectors: Vec<Vec<String>>,
+    foreground: Option<String>,
+    font_flags: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+struct CompiledTheme {
+    palette: ThemePalette,
+    rules: Vec<TokenRule>,
+}
+
+fn syntax_set() -> &'static SyntaxSet {
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SET.get_or_init(two_face::syntax::extra_newlines)
+}
+
+fn builtin_theme_json(id: &str) -> Option<&'static str> {
+    match id {
+        "lore-diff-dark" => Some(include_str!("../themes/lore-diff-dark.json")),
+        "lore-diff-light" => Some(include_str!("../themes/lore-diff-light.json")),
+        "dark-plus" => Some(include_str!("../themes/dark-plus.json")),
+        "github-dark-default" => Some(include_str!("../themes/github-dark-default.json")),
+        "one-dark-pro" => Some(include_str!("../themes/one-dark-pro.json")),
+        "monokai" => Some(include_str!("../themes/monokai.json")),
+        "dracula" => Some(include_str!("../themes/dracula.json")),
+        "nord" => Some(include_str!("../themes/nord.json")),
+        "catppuccin-mocha" => Some(include_str!("../themes/catppuccin-mocha.json")),
+        "tokyo-night" => Some(include_str!("../themes/tokyo-night.json")),
+        "solarized-dark" => Some(include_str!("../themes/solarized-dark.json")),
+        "light-plus" => Some(include_str!("../themes/light-plus.json")),
+        "github-light-default" => Some(include_str!("../themes/github-light-default.json")),
+        "one-light" => Some(include_str!("../themes/one-light.json")),
+        "catppuccin-latte" => Some(include_str!("../themes/catppuccin-latte.json")),
+        "solarized-light" => Some(include_str!("../themes/solarized-light.json")),
+        _ => None,
+    }
+}
+
+fn parse_font_flags(value: &str) -> u32 {
+    let mut flags = 0;
+    for part in value.split_whitespace() {
+        match part.to_ascii_lowercase().as_str() {
+            "italic" => flags |= STYLE_ITALIC,
+            "bold" => flags |= STYLE_BOLD,
+            "underline" => flags |= STYLE_UNDERLINE,
+            _ => {}
+        }
+    }
+    flags
+}
+
+fn sanitize_hex_color(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    if !trimmed.starts_with('#') {
+        return None;
+    }
+    let hex = &trimmed[1..];
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        3 => {
+            let b: Vec<char> = hex.chars().collect();
+            Some(format!("#{}{}{}{}{}{}", b[0], b[0], b[1], b[1], b[2], b[2]))
+        }
+        4 => {
+            let b: Vec<char> = hex.chars().collect();
+            Some(format!(
+                "#{}{}{}{}{}{}{}{}",
+                b[0], b[0], b[1], b[1], b[2], b[2], b[3], b[3]
+            ))
+        }
+        6 | 8 => Some(trimmed.to_owned()),
+        _ => None,
+    }
+}
+
+fn color_with_alpha(color: &str, alpha_hex: &str) -> String {
+    let base = if color.len() >= 7 { &color[..7] } else { color };
+    format!("{base}{alpha_hex}")
+}
+
+fn compile_theme_value(scheme_id: &str, appearance: &str, root: &Value) -> CompiledTheme {
+    let colors = root.get("colors").and_then(Value::as_object);
+    let pick = |keys: &[&str]| -> Option<String> {
+        let map = colors?;
+        for key in keys {
+            if let Some(hex) = sanitize_hex_color(map.get(*key).and_then(Value::as_str)) {
+                return Some(hex);
+            }
+        }
+        None
+    };
+
+    let is_dark = appearance != "light";
+    let is_default = scheme_id == "lore-diff-dark" || scheme_id == "lore-diff-light";
+    let background = pick(&["editor.background"]);
+    let foreground = pick(&["editor.foreground", "foreground"]);
+    let gutter_background = pick(&["editorGutter.background"]).or_else(|| background.clone());
+    let line_number = pick(&["editorLineNumber.foreground"]);
+    let indicator_added = pick(&["gitDecoration.addedResourceForeground"])
+        .or_else(|| Some(if is_dark { "#76bd90" } else { "#267b46" }.to_owned()));
+    let indicator_deleted = pick(&["gitDecoration.deletedResourceForeground"])
+        .or_else(|| Some(if is_dark { "#df7b73" } else { "#b74338" }.to_owned()));
+    let line_added = pick(&[
+        "diffEditor.insertedLineBackground",
+        "diffEditor.insertedTextBackground",
+    ])
+    .or_else(|| {
+        indicator_added
+            .as_deref()
+            .map(|c| color_with_alpha(c, if is_dark { "22" } else { "20" }))
+    });
+    let line_deleted = pick(&[
+        "diffEditor.removedLineBackground",
+        "diffEditor.deletedLineBackground",
+        "diffEditor.removedTextBackground",
+        "diffEditor.deletedTextBackground",
+    ])
+    .or_else(|| {
+        indicator_deleted
+            .as_deref()
+            .map(|c| color_with_alpha(c, if is_dark { "24" } else { "22" }))
+    });
+    let word_added = pick(&["diffEditor.insertedTextBackground"]).or_else(|| {
+        indicator_added
+            .as_deref()
+            .map(|c| color_with_alpha(c, if is_dark { "38" } else { "34" }))
+    });
+    let word_deleted = pick(&[
+        "diffEditor.removedTextBackground",
+        "diffEditor.deletedTextBackground",
+    ])
+    .or_else(|| {
+        indicator_deleted
+            .as_deref()
+            .map(|c| color_with_alpha(c, if is_dark { "38" } else { "34" }))
+    });
+
+    let mut rules = Vec::new();
+    let mut fallback_fg = foreground.clone();
+    if let Some(items) = root.get("tokenColors").and_then(Value::as_array) {
+        for item in items {
+            let Some(settings) = item.get("settings").and_then(Value::as_object) else {
+                continue;
+            };
+            let fg = sanitize_hex_color(settings.get("foreground").and_then(Value::as_str));
+            let font_flags = settings
+                .get("fontStyle")
+                .and_then(Value::as_str)
+                .map(parse_font_flags);
+            if fg.is_none() && font_flags.is_none() {
+                continue;
+            }
+            let Some(scope_val) = item.get("scope") else {
+                // 无 scope 的条目作为全局默认前景色。
+                if fallback_fg.is_none() {
+                    fallback_fg = fg;
+                }
+                continue;
+            };
+            let mut raw_selectors = Vec::new();
+            match scope_val {
+                Value::String(s) => {
+                    for part in s.split(',') {
+                        let trimmed = part.trim();
+                        if !trimmed.is_empty() {
+                            raw_selectors.push(trimmed.to_owned());
+                        }
+                    }
+                }
+                Value::Array(arr) => {
+                    for entry in arr {
+                        if let Some(s) = entry.as_str() {
+                            for part in s.split(',') {
+                                let trimmed = part.trim();
+                                if !trimmed.is_empty() {
+                                    raw_selectors.push(trimmed.to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => continue,
+            }
+            let selectors: Vec<Vec<String>> = raw_selectors
+                .into_iter()
+                .map(|s| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
+                .filter(|parts| !parts.is_empty())
+                .collect();
+            if !selectors.is_empty() {
+                rules.push(TokenRule {
+                    selectors,
+                    foreground: fg,
+                    font_flags,
+                });
+            }
+        }
+    }
+
+    CompiledTheme {
+        palette: ThemePalette {
+            scheme_id: scheme_id.to_owned(),
+            appearance: if is_dark { "dark" } else { "light" }.to_owned(),
+            is_default,
+            background,
+            foreground: fallback_fg,
+            gutter_background,
+            line_number,
+            line_added,
+            line_deleted,
+            word_added,
+            word_deleted,
+            indicator_added,
+            indicator_deleted,
+        },
+        rules,
+    }
+}
+
+fn builtin_cache() -> &'static Mutex<HashMap<String, Arc<CompiledTheme>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<CompiledTheme>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn custom_cache() -> &'static Mutex<HashMap<String, (String, Arc<CompiledTheme>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (String, Arc<CompiledTheme>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn load_builtin_theme(id: &str, appearance: &str) -> Arc<CompiledTheme> {
+    let resolved_id = if builtin_theme_json(id).is_some() {
+        id
+    } else if appearance == "light" {
+        "lore-diff-light"
+    } else {
+        "lore-diff-dark"
+    };
+    let mut cache = builtin_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = cache.get(resolved_id) {
+        return Arc::clone(existing);
+    }
+    let raw = builtin_theme_json(resolved_id).expect("builtin theme exists");
+    let value: Value = serde_json::from_str(raw).expect("valid bundled theme json");
+    let theme_appearance = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or(appearance);
+    let compiled = Arc::new(compile_theme_value(resolved_id, theme_appearance, &value));
+    cache.insert(resolved_id.to_owned(), Arc::clone(&compiled));
+    compiled
+}
+
+fn resolve_theme(scheme_id: &str, appearance: &str) -> Arc<CompiledTheme> {
+    if let Some(id) = scheme_id.strip_prefix("custom:") {
+        let full_id = format!("custom:{id}");
+        if let Ok(config_dir) = reader::config_directory() {
+            let schemes_dir = config_dir.join(COLOR_SCHEMES_DIR_NAME);
+            if let Ok(listed) = list_color_schemes_in_dir(&schemes_dir) {
+                if let Some(found) = listed.schemes.into_iter().find(|s| s.id == full_id) {
+                    let mut cache = custom_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some((rev, theme)) = cache.get(&full_id) {
+                        if rev == &found.revision {
+                            return Arc::clone(theme);
+                        }
+                    }
+                    let compiled = Arc::new(compile_theme_value(
+                        &found.id,
+                        &found.appearance,
+                        &found.theme_json,
+                    ));
+                    cache.insert(full_id, (found.revision, Arc::clone(&compiled)));
+                    return compiled;
+                }
+            }
+        }
+    }
+    load_builtin_theme(scheme_id, appearance)
+}
+
+/// 单个 scope 原子是否按 TextMate 前缀规则匹配（点号边界）。
+#[inline]
+fn scope_atom_matches(selector: &str, scope: &str) -> bool {
+    scope == selector
+        || (scope.len() > selector.len()
+            && scope.starts_with(selector)
+            && scope.as_bytes()[selector.len()] == b'.')
+}
+
+/// 计算一条选择器链在给定作用域栈上的匹配分值；越大表示越精确，0 表示不匹配。
+fn score_selector(selector: &[String], stack: &[String]) -> u64 {
+    let Some((target, ancestors)) = selector.split_last() else {
+        return 0;
+    };
+    let mut best = 0u64;
+    for depth in (0..stack.len()).rev() {
+        if !scope_atom_matches(target, &stack[depth]) {
+            continue;
+        }
+        // 检查祖先选择器按顺序出现在更浅层。
+        let mut cursor = depth;
+        let mut matched_ancestors = true;
+        for ancestor in ancestors.iter().rev() {
+            let mut found = false;
+            while cursor > 0 {
+                cursor -= 1;
+                if scope_atom_matches(ancestor, &stack[cursor]) {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                matched_ancestors = false;
+                break;
+            }
+        }
+        if !matched_ancestors {
+            continue;
+        }
+        // 深度权重 > 目标前缀段数 > 祖先数量，对齐 TextMate 规范。
+        let target_segments = target.bytes().filter(|&b| b == b'.').count() as u64 + 1;
+        let score = ((depth as u64 + 1) << 24)
+            | (target_segments << 12)
+            | ((ancestors.len() as u64 + 1) << 4);
+        if score > best {
+            best = score;
+        }
+        break;
+    }
+    best
+}
+
+fn resolve_scope_style<'a>(theme: &'a CompiledTheme, stack: &ScopeStack) -> (Option<&'a str>, u32) {
+    if stack.is_empty() {
+        return (None, 0);
+    }
+    let names: Vec<String> = stack.as_slice().iter().map(|s| s.build_string()).collect();
+    let mut best_fg_score = 0u64;
+    let mut best_fg: Option<&str> = None;
+    let mut best_font_score = 0u64;
+    let mut best_font = 0u32;
+
+    for rule in &theme.rules {
+        let mut rule_score = 0u64;
+        for selector in &rule.selectors {
+            let score = score_selector(selector, &names);
+            if score > rule_score {
+                rule_score = score;
+            }
+        }
+        if rule_score == 0 {
+            continue;
+        }
+        if let Some(fg) = rule.foreground.as_deref() {
+            if rule_score >= best_fg_score {
+                best_fg_score = rule_score;
+                best_fg = Some(fg);
+            }
+        }
+        if let Some(flags) = rule.font_flags {
+            if rule_score >= best_font_score {
+                best_font_score = rule_score;
+                best_font = flags;
+            }
+        }
+    }
+
+    (best_fg, best_font)
+}
+
+fn find_syntax<'a>(set: &'a SyntaxSet, language_or_path: &str) -> Option<&'a SyntaxReference> {
+    let trimmed = language_or_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let stripped = normalized
+        .strip_prefix("a/")
+        .or_else(|| normalized.strip_prefix("b/"))
+        .unwrap_or(&normalized);
+    // 剥离 Lore `@<revision>` 标签后缀。
+    let clean = match stripped.rsplit_once('@') {
+        Some((head, tail)) if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) => head,
+        _ => stripped,
+    };
+    let path = Path::new(clean);
+    if let Some(file_name) = path.file_name().and_then(|s| s.to_str()) {
+        if let Some(found) = set.find_syntax_by_token(file_name) {
+            return Some(found);
+        }
+    }
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        let mapped = match ext.to_ascii_lowercase().as_str() {
+            "jsonc" | "jsonl" => "json",
+            "mts" | "cts" => "ts",
+            "mjs" | "cjs" => "js",
+            "inl" | "ipp" => "cpp",
+            "hlsl" | "fx" | "ush" | "usf" => "hlsl",
+            "glsl" | "vert" | "frag" | "comp" => "glsl",
+            "uproject" | "uplugin" => "json",
+            "meta" | "asset" | "prefab" | "unity" | "mat" => "yaml",
+            "tscn" | "tres" | "cfg" | "ini" => "ini",
+            _ => ext,
+        };
+        if let Some(found) = set.find_syntax_by_extension(mapped) {
+            return Some(found);
+        }
+        if let Some(found) = set.find_syntax_by_token(mapped) {
+            return Some(found);
+        }
+    }
+    set.find_syntax_by_token(clean)
+}
+
+struct SpanBuilder<'a> {
+    theme: &'a CompiledTheme,
+    colors: Vec<String>,
+    color_index: HashMap<String, u32>,
+    spans: Vec<[u32; 6]>,
+    default_fg: Option<String>,
+}
+
+impl<'a> SpanBuilder<'a> {
+    fn new(theme: &'a CompiledTheme) -> Self {
+        Self {
+            theme,
+            colors: Vec::new(),
+            color_index: HashMap::new(),
+            spans: Vec::new(),
+            default_fg: theme
+                .palette
+                .foreground
+                .as_deref()
+                .map(|c| c.to_ascii_lowercase()),
+        }
+    }
+
+    fn intern_color(&mut self, color: &str) -> u32 {
+        if let Some(&idx) = self.color_index.get(color) {
+            return idx;
+        }
+        let idx = self.colors.len() as u32;
+        self.colors.push(color.to_owned());
+        self.color_index.insert(color.to_owned(), idx);
+        idx
+    }
+
+    fn push_line_tokens(
+        &mut self,
+        side: u32,
+        line_index: u32,
+        line_text: &str,
+        tokens: &[(u32, u32, Option<&str>, u32)],
+    ) {
+        if line_text.is_empty() || self.spans.len() >= MAX_HIGHLIGHT_SPANS {
+            return;
+        }
+        for &(start_u16, end_u16, fg, flags) in tokens {
+            if self.spans.len() >= MAX_HIGHLIGHT_SPANS {
+                break;
+            }
+            if start_u16 >= end_u16 {
+                continue;
+            }
+            let effective_fg = fg.filter(|c| {
+                self.default_fg
+                    .as_deref()
+                    .is_none_or(|def| !def.eq_ignore_ascii_case(c))
+            });
+            if effective_fg.is_none() && flags == 0 {
+                continue;
+            }
+            let color_idx = match effective_fg {
+                Some(c) => self.intern_color(c),
+                None => u32::MAX,
+            };
+            self.spans
+                .push([side, line_index, start_u16, end_u16, color_idx, flags]);
+        }
+    }
+}
+
+fn tokenize_line<'a>(
+    set: &SyntaxSet,
+    state: &mut ParseState,
+    stack: &mut ScopeStack,
+    theme: &'a CompiledTheme,
+    line_with_newline: &str,
+) -> Vec<(u32, u32, Option<&'a str>, u32)> {
+    let mut out = Vec::new();
+    if line_with_newline.len() > MAX_LINE_BYTES {
+        return out;
+    }
+    let Ok(ops) = state.parse_line(line_with_newline, set) else {
+        return out;
+    };
+    let visible = line_with_newline.trim_end_matches(['\r', '\n']);
+    let visible_len = visible.len();
+    let mut byte_cursor = 0usize;
+    let mut utf16_cursor = 0u32;
+
+    for (offset, op) in ops {
+        let clamped = offset.min(visible_len);
+        if clamped > byte_cursor {
+            let slice = &visible[byte_cursor..clamped];
+            let delta_u16 = slice.encode_utf16().count() as u32;
+            if !slice.trim().is_empty() {
+                let (fg, flags) = resolve_scope_style(theme, stack);
+                if fg.is_some() || flags != 0 {
+                    out.push((utf16_cursor, utf16_cursor + delta_u16, fg, flags));
+                }
+            }
+            byte_cursor = clamped;
+            utf16_cursor += delta_u16;
+        }
+        let _ = stack.apply(&op);
+    }
+    if visible_len > byte_cursor {
+        let slice = &visible[byte_cursor..visible_len];
+        let delta_u16 = slice.encode_utf16().count() as u32;
+        if !slice.trim().is_empty() {
+            let (fg, flags) = resolve_scope_style(theme, stack);
+            if fg.is_some() || flags != 0 {
+                out.push((utf16_cursor, utf16_cursor + delta_u16, fg, flags));
+            }
+        }
+    }
+    out
+}
+
+/// 仅返回指定配色方案的表面色板（无需语法分词）。
+pub fn theme_palette(scheme_id: &str, appearance: &str) -> ThemePalette {
+    resolve_theme(scheme_id, appearance).palette.clone()
+}
+
+/// 高亮单份代码正文（用于工作区代码预览或行内冲突视图）。
+pub fn highlight_code(
+    language_or_path: &str,
+    scheme_id: &str,
+    appearance: &str,
+    text: &str,
+) -> HighlightOutput {
+    let theme = resolve_theme(scheme_id, appearance);
+    let set = syntax_set();
+    let mut builder = SpanBuilder::new(&theme);
+    let Some(syntax) = find_syntax(set, language_or_path) else {
+        return HighlightOutput {
+            palette: theme.palette.clone(),
+            colors: Vec::new(),
+            spans: Vec::new(),
+        };
+    };
+
+    let mut state = ParseState::new(syntax);
+    let mut stack = ScopeStack::new();
+    for (line_idx, raw_line) in text
+        .split_inclusive('\n')
+        .take(MAX_HIGHLIGHT_LINES)
+        .enumerate()
+    {
+        let tokens = tokenize_line(set, &mut state, &mut stack, &theme, raw_line);
+        builder.push_line_tokens(0, line_idx as u32, raw_line, &tokens);
+        if builder.spans.len() >= MAX_HIGHLIGHT_SPANS {
+            break;
+        }
+    }
+
+    HighlightOutput {
+        palette: theme.palette.clone(),
+        colors: builder.colors,
+        spans: builder.spans,
+    }
+}
+
+fn parse_hunk_start(line: &str) -> Option<(u32, u32)> {
+    // @@ -oldStart[,oldCount] +newStart[,newCount] @@
+    let rest = line.strip_prefix("@@ ")?;
+    let mut parts = rest.split_whitespace();
+    let old_part = parts.next()?.strip_prefix('-')?;
+    let new_part = parts.next()?.strip_prefix('+')?;
+    let old_start = old_part.split(',').next()?.parse::<u32>().ok()?;
+    let new_start = new_part.split(',').next()?.parse::<u32>().ok()?;
+    Some((old_start.saturating_sub(1), new_start.saturating_sub(1)))
+}
+
+/// 高亮 Diff：
+/// - 若传入 `old_text` / `new_text`（展开全文模式），分别高亮两侧正文；
+/// - 否则高亮 unified `patch`，按 hunk 行号输出到 `side = 0`（旧）和 `side = 1`（新）。
+pub fn highlight_diff(
+    language_or_path: &str,
+    scheme_id: &str,
+    appearance: &str,
+    old_text: Option<&str>,
+    new_text: Option<&str>,
+    patch: Option<&str>,
+) -> HighlightOutput {
+    let theme = resolve_theme(scheme_id, appearance);
+    let set = syntax_set();
+    let mut builder = SpanBuilder::new(&theme);
+    let Some(syntax) = find_syntax(set, language_or_path) else {
+        return HighlightOutput {
+            palette: theme.palette.clone(),
+            colors: Vec::new(),
+            spans: Vec::new(),
+        };
+    };
+
+    if old_text.is_some() || new_text.is_some() {
+        for (side, content) in [
+            (0u32, old_text.unwrap_or("")),
+            (1u32, new_text.unwrap_or("")),
+        ] {
+            let mut state = ParseState::new(syntax);
+            let mut stack = ScopeStack::new();
+            for (line_idx, raw_line) in content
+                .split_inclusive('\n')
+                .take(MAX_HIGHLIGHT_LINES)
+                .enumerate()
+            {
+                let tokens = tokenize_line(set, &mut state, &mut stack, &theme, raw_line);
+                builder.push_line_tokens(side, line_idx as u32, raw_line, &tokens);
+                if builder.spans.len() >= MAX_HIGHLIGHT_SPANS {
+                    break;
+                }
+            }
+        }
+    } else if let Some(patch_text) = patch {
+        let mut old_state = ParseState::new(syntax);
+        let mut old_stack = ScopeStack::new();
+        let mut new_state = ParseState::new(syntax);
+        let mut new_stack = ScopeStack::new();
+        let mut old_line = 0u32;
+        let mut new_line = 0u32;
+        let mut in_hunk = false;
+        let mut processed = 0usize;
+
+        for raw_line in patch_text.split_inclusive('\n') {
+            if processed >= MAX_HIGHLIGHT_LINES || builder.spans.len() >= MAX_HIGHLIGHT_SPANS {
+                break;
+            }
+            if raw_line.starts_with("@@ ") {
+                if let Some((o, n)) = parse_hunk_start(raw_line) {
+                    old_line = o;
+                    new_line = n;
+                    in_hunk = true;
+                    // 每个不连续 hunk 重置解析态，避免前一个截断块的未闭合状态污染后续 hunk。
+                    old_state = ParseState::new(syntax);
+                    old_stack = ScopeStack::new();
+                    new_state = ParseState::new(syntax);
+                    new_stack = ScopeStack::new();
+                }
+                continue;
+            }
+            if !in_hunk {
+                continue;
+            }
+            if raw_line.starts_with("diff ")
+                || raw_line.starts_with("--- ")
+                || raw_line.starts_with("+++ ")
+            {
+                in_hunk = false;
+                continue;
+            }
+            if raw_line.starts_with('\\') {
+                continue;
+            }
+            processed += 1;
+            if let Some(body) = raw_line.strip_prefix('-') {
+                let tokens = tokenize_line(set, &mut old_state, &mut old_stack, &theme, body);
+                builder.push_line_tokens(0, old_line, body, &tokens);
+                old_line += 1;
+            } else if let Some(body) = raw_line.strip_prefix('+') {
+                let tokens = tokenize_line(set, &mut new_state, &mut new_stack, &theme, body);
+                builder.push_line_tokens(1, new_line, body, &tokens);
+                new_line += 1;
+            } else if let Some(body) = raw_line.strip_prefix(' ') {
+                let tokens = tokenize_line(set, &mut old_state, &mut old_stack, &theme, body);
+                builder.push_line_tokens(0, old_line, body, &tokens);
+                let new_tokens = tokenize_line(set, &mut new_state, &mut new_stack, &theme, body);
+                builder.push_line_tokens(1, new_line, body, &new_tokens);
+                old_line += 1;
+                new_line += 1;
+            }
+        }
+    }
+
+    HighlightOutput {
+        palette: theme.palette.clone(),
+        colors: builder.colors,
+        spans: builder.spans,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_all_sixteen_builtin_themes_and_marks_lore_defaults() {
+        let all = [
+            ("lore-diff-dark", "dark", true),
+            ("lore-diff-light", "light", true),
+            ("dark-plus", "dark", false),
+            ("github-dark-default", "dark", false),
+            ("one-dark-pro", "dark", false),
+            ("monokai", "dark", false),
+            ("dracula", "dark", false),
+            ("nord", "dark", false),
+            ("catppuccin-mocha", "dark", false),
+            ("tokyo-night", "dark", false),
+            ("solarized-dark", "dark", false),
+            ("light-plus", "light", false),
+            ("github-light-default", "light", false),
+            ("one-light", "light", false),
+            ("catppuccin-latte", "light", false),
+            ("solarized-light", "light", false),
+        ];
+        for (id, appearance, expected_default) in all {
+            let palette = theme_palette(id, appearance);
+            assert_eq!(palette.scheme_id, id);
+            assert_eq!(palette.is_default, expected_default);
+            assert!(palette.foreground.is_some(), "{id} should have foreground");
+        }
+    }
+
+    #[test]
+    fn highlights_rust_code_with_utf16_columns_and_lore_revision_suffix() {
+        let code = "let 标题 = \"hello\";\nfn main() { println!(\"{标题}\"); }\n";
+        let output = highlight_code("b/src/main.rs@42", "dracula", "dark", code);
+        assert_eq!(output.palette.scheme_id, "dracula");
+        assert!(!output.palette.is_default);
+        assert!(
+            !output.spans.is_empty(),
+            "expected syntax tokens for Rust code"
+        );
+        // 第一行 `let` 在 UTF-16 [0..3]
+        assert!(
+            output
+                .spans
+                .iter()
+                .any(|s| s[1] == 0 && s[2] == 0 && s[3] == 3)
+        );
+    }
+
+    #[test]
+    fn highlights_unified_patch_with_real_file_line_numbers() {
+        let patch = "--- a/src/app.ts@1\n+++ b/src/app.ts@2\n@@ -10,2 +10,2 @@\n-const a = 1;\n+const a = 2;\n export default a;\n";
+        let output = highlight_diff(
+            "src/app.ts@2",
+            "one-dark-pro",
+            "dark",
+            None,
+            None,
+            Some(patch),
+        );
+        // 第 10 行（0-based = 9）旧侧和新侧都应有高亮 span
+        assert!(output.spans.iter().any(|s| s[0] == 0 && s[1] == 9));
+        assert!(output.spans.iter().any(|s| s[0] == 1 && s[1] == 9));
+        // 上下文行第 11 行（0-based = 10）两侧都应有高亮
+        assert!(output.spans.iter().any(|s| s[0] == 0 && s[1] == 10));
+        assert!(output.spans.iter().any(|s| s[0] == 1 && s[1] == 10));
+    }
+}

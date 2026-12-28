@@ -3,7 +3,7 @@
   "packages": [
     {
       "name": "loreclient-native",
-      "version": "0.1.0",
+      "version": "0.2.24",
       "path": "ext/loreclient-native",
       "module": "loreclient-native"
     }

@@ -73,12 +73,24 @@ export function RepositoryConfig(p: { ui: UI }) {
           // 发布接口仅接收 userId。选择器仍按认证端点与用户 ID 区分同号账户。
           const publisher = () => accountList.value()?.find((a) => authIdentityKey(a) === account())
           const branch = () => state().workspace?.branch ?? ''
+          const validRemoteRepoName = (raw: string) => {
+            const trimmed = raw.trim()
+            if (
+              !trimmed ||
+              trimmed.startsWith('/') ||
+              trimmed.endsWith('/') ||
+              trimmed.includes('//') ||
+              trimmed.includes('..')
+            )
+              return false
+            return /^[a-zA-Z0-9._/-]+$/.test(trimmed)
+          }
           const publishable = () =>
             (account() === 'auto' || !!publisher()) &&
             !!state().workspace?.head &&
             !!branch() &&
             valid() &&
-            /^[a-zA-Z0-9_-]+$/.test(name().trim()) &&
+            validRemoteRepoName(name()) &&
             !desk.busy()
           return (
             <View class="gap-3">
@@ -117,7 +129,17 @@ export function RepositoryConfig(p: { ui: UI }) {
                       style={{ minHeight: 28, borderWidth: 1, borderRadius: 4, borderColor: token('border') }}
                     >
                       <View class="flex-1">
-                        <Caption text={t('active')} muted />
+                        <Caption
+                          text={
+                            t('active') +
+                            (identity()
+                              ? ` (${t('repository')})`
+                              : desk.options().identity
+                                ? ` (${t('defaultCommitIdentity')})`
+                                : '')
+                          }
+                          muted
+                        />
                       </View>
                       <Caption
                         text={identity() || desk.options().identity || t('notConfiguredCannotCreateARevision')}
@@ -298,7 +320,7 @@ export function RepositoryConfig(p: { ui: UI }) {
                     <Action
                       id="rename-remote"
                       label={t('renameRemoteRepository')}
-                      disabled={!/^[a-zA-Z0-9_-]+$/.test(renamed().trim()) || changed()}
+                      disabled={!validRemoteRepoName(renamed()) || changed()}
                       onPress={() =>
                         void desk.execute('lore_repository_rename', { repositoryPath, newName: renamed().trim() })
                       }
@@ -407,17 +429,75 @@ export function ViewRules(p: { ui: UI }) {
       <If when={preview()}>
         {(data) => (
           <Box title={t('repositoryViewImpactPreview')}>
-            <View class="gap-3 flex-row">
+            <View class="gap-3 flex-row" style={{ flexWrap: 'wrap' }}>
               <Caption text={t('includedFiles') + ' · ' + data().includedFiles} />
               <Caption text={t('filesToMaterialize') + ' · ' + data().materializeFiles} />
               <Caption text={t('filesToDematerialize') + ' · ' + data().dematerializeFiles} />
-              <Caption text={formatBytes(data().materializeBytes)} />
+              <Caption text={formatBytes(data().includedBytes ?? data().materializeBytes)} />
             </View>
-            <If when={!data().valid}>
+            <If when={(data().diagnostics?.length ?? 0) > 0}>
+              <View class="gap-1">
+                <Each of={data().diagnostics ?? []} key="index">
+                  {(diag) => (
+                    <View
+                      class="px-2 py-1 flex-row items-center"
+                      style={{
+                        gap: 8,
+                        borderRadius: 3,
+                        borderWidth: 1,
+                        borderColor: token(diag().severity === 'error' ? 'destructive' : 'alert'),
+                        backgroundColor: token(diag().severity === 'error' ? 'red' : 'orange')
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontFamily: 'monospace',
+                          color: token(diag().severity === 'error' ? 'destructive' : 'alert')
+                        }}
+                      >
+                        {`L${diag().line}`}
+                      </Text>
+                      <Text
+                        style={{
+                          fontSize: 11,
+                          flex: 1,
+                          color: token(diag().severity === 'error' ? 'destructive' : 'alert')
+                        }}
+                      >
+                        {t(diag().code)}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </If>
+            <If when={!data().valid && !(data().diagnostics?.length ?? 0)}>
               <Problem ui={p.ui} />
             </If>
+            <If when={data().impactFiles.length === 0 && data().valid}>
+              <Caption text={t('repositoryViewNoMaterializationChanges')} muted />
+            </If>
             <Each of={data().impactFiles} key="index">
-              {(item) => <Text class="text-xs text-foreground">{t(item().action) + ' · ' + item().path}</Text>}
+              {(item) => (
+                <View class="gap-2 py-0.5 flex-row items-center">
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      fontWeight: '600',
+                      color: token(item().action === 'materialize' ? 'plusInk' : 'minusInk')
+                    }}
+                  >
+                    {t(item().action)}
+                  </Text>
+                  <Text class="text-xs text-foreground flex-1" style={{ numberOfLines: 1 }}>
+                    {item().path}
+                  </Text>
+                  <If when={item().size != null}>
+                    <Text class="text-muted-foreground text-[10px]">{formatBytes(item().size)}</Text>
+                  </If>
+                </View>
+              )}
             </Each>
           </Box>
         )}

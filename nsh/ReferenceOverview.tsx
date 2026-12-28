@@ -13,14 +13,44 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
     selected = signal('')
   const ws = () => state().workspace
   const visible = (name: string) => name.toLowerCase().includes(search().trim().toLowerCase())
+  const visibleTag = (tag: LoreTag) => {
+    const term = search().trim().toLowerCase()
+    if (!term) return true
+    return [tag.name, tag.branch, tag.message, tag.revision].some((text) => text.toLowerCase().includes(term))
+  }
   const branches = computed(() =>
     [...(ws()?.branches ?? [])]
       .filter((b) => !b.archived && visible(b.name))
       .sort((a, b) => compareEnglishNames(a.name, b.name))
   )
   const tags = computed(() =>
-    [...(ws()?.tags ?? [])].filter((tag) => visible(tag.name)).sort((a, b) => compareEnglishNames(a.name, b.name))
+    [...(ws()?.tags ?? [])].filter(visibleTag).sort((a, b) => compareEnglishNames(a.name, b.name))
   )
+  const remoteByName = computed(() => {
+    const map = new Map<string, { latest: string | null }>()
+    for (const b of ws()?.branches ?? []) {
+      if (!b.archived && b.remote) map.set(b.name, { latest: b.latest })
+    }
+    return map
+  })
+  function syncStatusText(b: { name: string; current: boolean; remote: boolean; latest: string | null }) {
+    if (b.remote) return t('remotePointer')
+    const data = ws()
+    if (b.current) {
+      const ahead = data?.ahead ?? 0
+      const behind = data?.behind ?? 0
+      if (ahead > 0 && behind > 0) return `↑${ahead} ↓${behind}`
+      if (ahead > 0) return `↑${ahead}`
+      if (behind > 0) return `↓${behind}`
+      if (data?.remoteState === 'online') return t('synced')
+      return t('workspaceAttached')
+    }
+    if (data?.remoteState !== 'online') return t('branchPointer')
+    const remote = remoteByName().get(b.name)
+    if (!remote) return t('localOnlyBranch')
+    if (remote.latest && b.latest && remote.latest === b.latest) return t('synced')
+    return t('branchPointer')
+  }
   const current = () => ws()?.branches.find((b) => b.current && !b.archived)
   function locate(id: string, revision: string | null) {
     selected.set(id)
@@ -87,7 +117,7 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
               }}
               onPress={(e) => {
                 locate(b().id, b().latest)
-                if (e.clickCount === 2 && !b().remote && !b().current && !desk.status()?.conflict)
+                if (e.clickCount === 2 && !b().current && !desk.status()?.conflict)
                   void desk.execute('lore_branch_switch', { repositoryPath: desk.root(), branch: b().name })
               }}
             >
@@ -106,7 +136,7 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
               <Text style={{ fontSize: 11, color: token('muted-foreground') }}>{b().latest?.slice(0, 8) ?? '—'}</Text>
               <View class="flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('lineSoft') }}>
                 <Text style={{ fontSize: 10, flex: 1, color: token(b().current ? 'brand' : 'soft') }}>
-                  {remote ? t('remotePointer') : b().current ? t('workspaceAttached') : t('branchPointer')}
+                  {syncStatusText(b())}
                 </Text>
                 <Tool
                   id={'manage-' + b().id}
@@ -123,10 +153,15 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
       </View>
     )
   }
+  function formatTagTime(stamp: number | null | undefined) {
+    if (stamp == null) return '—'
+    const raw = nativeTimestamp(stamp)
+    return raw.length >= 16 ? raw.slice(5, 16).replace('-', '/') : raw
+  }
   // 表头和数据行共用完全相同的比例和边框。长内容只截断本列，选中背景不覆盖列线。
   function tagCells(tag?: LoreTag) {
     const data = tag
-      ? [tag.name, tag.branch, tag.message || t('noTagDescription'), nativeTimestamp(tag.updatedAt)]
+      ? [tag.name, tag.branch, tag.message || t('noTagDescription'), formatTagTime(tag.updatedAt)]
       : [t('tags'), t('target'), t('description'), t('updated')]
     return (
       <Each of={data} key="index">
@@ -221,42 +256,53 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
         >
           {tagCells()}
         </View>
-        <List
-          testID="tag-table"
-          style={{ flex: 1 }}
-          each={tags()}
-          keyExtractor={(tag) => tag.id}
-          estimatedItemSize={52}
-        >
-          {(tag) => (
-            <View
-              testID={'overview-tag-' + tag().id}
-              role="button"
-              focusable
-              accessibilityLabel={tag().name}
-              tooltip={<Hint text={tag().name + ' · ' + tag().message} />}
-              class="flex-row"
-              style={{
-                height: 52,
-                borderBottomWidth: 1,
-                borderColor: token('border'),
-                backgroundColor: token(selected() === tag().id ? 'accent' : 'background')
-              }}
-              hoverStyle={{ backgroundColor: token('hover') }}
-              focusVisibleStyle={{ backgroundColor: token('chosen') }}
-              onPress={(e) => {
-                locate(tag().id, tag().revision)
-                if (e.clickCount === 2) desk.activate('history')
-              }}
-              onContextMenu={(e) => {
-                selected.set(tag().id)
-                desk.context({ tag: tag() }, e.pagePosition)
-              }}
-            >
-              {tagCells(tag())}
+        <If
+          when={tags().length > 0}
+          else={
+            <View class="gap-3 p-6 flex-1 items-center justify-center">
+              <Icon name="tags" size={26} tone="muted-foreground" />
+              <Text class="text-muted-foreground text-xs">{t('thisRepositoryHasNoTags')}</Text>
+              <Action id="create-first-tag" primary label={t('newTag')} disabled={!ws()?.head} onPress={add} />
             </View>
-          )}
-        </List>
+          }
+        >
+          <List
+            testID="tag-table"
+            style={{ flex: 1 }}
+            each={tags()}
+            keyExtractor={(tag) => tag.id}
+            estimatedItemSize={52}
+          >
+            {(tag) => (
+              <View
+                testID={'overview-tag-' + tag().id}
+                role="button"
+                focusable
+                accessibilityLabel={tag().name}
+                tooltip={<Hint text={tag().name + ' · ' + tag().message} />}
+                class="flex-row"
+                style={{
+                  height: 52,
+                  borderBottomWidth: 1,
+                  borderColor: token('border'),
+                  backgroundColor: token(selected() === tag().id ? 'accent' : 'background')
+                }}
+                hoverStyle={{ backgroundColor: token('hover') }}
+                focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+                onPress={(e) => {
+                  locate(tag().id, tag().revision)
+                  if (e.clickCount === 2) desk.activate('history')
+                }}
+                onContextMenu={(e) => {
+                  selected.set(tag().id)
+                  desk.context({ tag: tag() }, e.pagePosition)
+                }}
+              >
+                {tagCells(tag())}
+              </View>
+            )}
+          </List>
+        </If>
       </If>
     </View>
   )

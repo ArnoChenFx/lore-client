@@ -46,7 +46,7 @@ export function Tool(p: {
         opacity: p.disabled ? 0.45 : 1,
         backgroundColor: p.selected ? token('accent') : p.outline ? token('input') : 'transparent'
       }}
-      focusVisibleStyle={{ borderColor: token('focus') }}
+      focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
       hoverStyle={{ backgroundColor: token('hover') }}
       activeStyle={{ backgroundColor: token('press') }}
     >
@@ -164,7 +164,7 @@ export function RailButton(p: {
         backgroundColor: p.active ? token('accent') : 'transparent'
       }}
       hoverStyle={{ backgroundColor: token('hover') }}
-      focusVisibleStyle={{ backgroundColor: token('chosen') }}
+      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus'), backgroundColor: token('chosen') }}
     >
       <If when={p.active}>
         <View

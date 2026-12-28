@@ -112,6 +112,9 @@ fn native_reader_browses_exact_revisions_and_never_changes_the_worktree() {
         Some(first.clone()),
         second.clone(),
         relative.into(),
+        None,
+        None,
+        None,
     ))
     .unwrap();
     assert!(patch.patch.contains("-exposure=1") && patch.patch.contains("+exposure=2"));
@@ -121,6 +124,9 @@ fn native_reader_browses_exact_revisions_and_never_changes_the_worktree() {
         None,
         first,
         relative.into(),
+        None,
+        None,
+        None,
     ))
     .unwrap();
     assert!(initial.patch.contains("+exposure=1"));
@@ -130,6 +136,9 @@ fn native_reader_browses_exact_revisions_and_never_changes_the_worktree() {
             None,
             second.clone(),
             unsafe_path.into(),
+            None,
+            None,
+            None,
         ));
         assert_eq!(
             result.err().unwrap().code,

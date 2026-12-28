@@ -12,6 +12,7 @@ import type icon from './assets/lore.png'
 import { BrowserView } from './BrowserView'
 import { ChangesView } from './ChangesView'
 import { Chrome, StatusBar } from './Chrome'
+import { createColorSchemeStore } from './colorSchemes'
 import { createDesk, type Field, type Word } from './desk'
 import { History } from './History'
 import { Inspector } from './Inspector'
@@ -19,7 +20,7 @@ import { Panels } from './Panels'
 import { ReferenceOverview } from './ReferenceOverview'
 import { References } from './References'
 import { Icon, Tool } from './Surface'
-import { Action, reason, type UI, type Label } from './ui'
+import { Action, Hint, reason, type UI, type Label } from './ui'
 import { Split } from './Workspace'
 
 /** 每个宿主拥有自己的 i18next 实例，只引入资源和纯逻辑，不导入 React Provider。 */
@@ -53,6 +54,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   const t = (key: Label) => tr.t(key, { lng: language() })
   const gateway = props.gateway
   const desk = createDesk(state, controller, gateway)
+  const colorSchemes = createColorSchemeStore(gateway, desk.options, () => state().prefs.theme)
   const word = (key: Word) => tr.t('nativeUi.' + key, { lng: language() })
   const field = (key: Field) => tr.t('nativeFields.' + key, { lng: language() })
   const command = (key: Command) => tr.t('nativeCommands.' + key, { lng: language() })
@@ -60,9 +62,11 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     state,
     controller,
     t,
+    fmt: (key, params) => String(tr.t(key, params ? { lng: language(), ...params } : { lng: language() })),
     language,
     desk,
     gateway,
+    colorSchemes,
     word,
     field,
     command,
@@ -104,6 +108,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     if (!mounted) return
     setColorScheme(state().prefs.theme)
     desk.detectTools()
+    void colorSchemes.reload()
     const last = state().prefs.lastRoot
     if (last && options().openRoots.includes(last)) void open(last)
   })
@@ -254,15 +259,17 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                   height: 38,
                   borderRadius: 4,
                   borderWidth: 1,
-                  borderColor: token('lineStrong'),
-                  backgroundColor: token('secondary')
+                  borderColor: token('primary'),
+                  backgroundColor: token('primary')
                 }}
-                hoverStyle={{ backgroundColor: token('hover'), borderColor: token('focus') }}
-                focusVisibleStyle={{ borderColor: token('focus') }}
+                hoverStyle={{ backgroundColor: token('primaryHover'), borderColor: token('primaryHover') }}
+                focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
                 onPress={() => void choose()}
               >
-                <Icon name="folder-open" size={16} />
-                <Text class="text-foreground text-xs font-semibold">{t('chooseAProjectDirectory')}</Text>
+                <Icon name="folder-open" size={16} tone="primary-foreground" />
+                <Text style={{ fontSize: 12, fontWeight: '600', color: token('primary-foreground') }}>
+                  {t('chooseAProjectDirectory')}
+                </Text>
               </View>
               <View
                 testID="server"
@@ -379,16 +386,17 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
       <If when={errorVisible()}>
         <View
           testID="notice"
-          class="gap-2 p-3 flex-row items-center"
+          class="gap-2 p-3 flex-row items-start"
           role="alert"
+          tooltip={<Hint text={error() ? errorText() : word(desk.notice() ?? 'done')} />}
           style={{
             position: 'absolute',
             bottom: 38,
             right: 16,
-            width: 376,
+            width: 396,
             borderRadius: 5,
             borderWidth: 1,
-            borderColor: token('lineStrong'),
+            borderColor: token(error() ? 'destructive' : desk.notice() === 'conflictChanged' ? 'alert' : 'lineStrong'),
             backgroundColor: token('sheet'),
             zIndex: 5
           }}
@@ -397,9 +405,14 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
             name={error() || desk.notice() === 'conflictChanged' ? 'triangle-alert' : 'circle-check'}
             tone={error() ? 'destructive' : desk.notice() === 'conflictChanged' ? 'alert' : 'success'}
           />
-          <Text style={{ flex: 1, fontSize: 12, lineHeight: 18, color: token('foreground') }}>
-            {error() ? errorText() : word(desk.notice() ?? 'done')}
-          </Text>
+          <View class="flex-1" style={{ gap: 2 }}>
+            <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+              {error() ? word('failed') : desk.notice() === 'conflictChanged' ? word('conflicting') : word('done')}
+            </Text>
+            <Text style={{ fontSize: 11, lineHeight: 16, color: token('soft'), numberOfLines: 3 }}>
+              {error() ? errorText() : word(desk.notice() ?? 'done')}
+            </Text>
+          </View>
           <Tool id="dismiss" label={t('close')} icon="x" onPress={dismiss} />
         </View>
       </If>

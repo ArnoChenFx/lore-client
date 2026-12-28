@@ -35,6 +35,7 @@ export type Target = {
   revision?: LoreRevisionHistoryEntry
   files?: ChangeFile[]
   path?: string
+  directory?: boolean
   revisionPaths?: string[]
 }
 export interface Form {
@@ -54,7 +55,7 @@ export type Popup =
   | { kind: 'references'; target: Target; point?: { x: number; y: number } }
   | { kind: 'result'; command: Command; result: NativeResult; server?: string }
   | {
-      kind: 'activity' | 'search' | 'commands' | 'about' | 'projects'
+      kind: 'activity' | 'search' | 'commands' | 'about'
     }
   | { kind: 'log'; path: string }
   | {
@@ -276,6 +277,9 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     overview.set(null)
     tab.set(view)
     if (options().view !== view) save({ view })
+  }
+  function clearHistory() {
+    history.set(history().filter((item) => ['queued', 'running', 'streaming'].includes(item.phase)))
   }
   function track(command: Command, phase: Word, owner: string, start: number, detail?: string) {
     history.set(
@@ -716,6 +720,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     loading,
     progress,
     history,
+    clearHistory,
     authUrl,
     epoch,
     fileFocus,

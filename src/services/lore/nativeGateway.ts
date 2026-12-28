@@ -4,7 +4,16 @@ import {
   changeFileOperationPaths,
   changeFilePath
 } from '../../shared/portable'
-import type { ChangeFile, ConflictSession, LoreEvent, LoreOperationResult, WorkspaceDirectoryEntry } from '../../types'
+import type {
+  ChangeFile,
+  ConflictSession,
+  CustomColorScheme,
+  CustomColorSchemeListResult,
+  LoreEvent,
+  LoreOperationResult,
+  ResolvedTheme,
+  WorkspaceDirectoryEntry
+} from '../../types'
 import { resolveAuthIdentities } from './authProjection'
 import { collectFileDependencyGraph, parseFileDependencies } from './dependencyProjection'
 import { parseChanges, parseFileHistory, parseWorkingTreeDiffs } from './fileProjection'
@@ -43,6 +52,27 @@ export type DeviceCommand =
   | 'color_schemes_open_directory'
   | 'lore_revision_author_cache_get'
   | 'lore_revision_author_cache_store'
+export interface NativeThemePalette {
+  schemeId: string
+  appearance: ResolvedTheme
+  isDefault: boolean
+  background?: string | null
+  foreground?: string | null
+  gutterBackground?: string | null
+  lineNumber?: string | null
+  lineAdded?: string | null
+  lineDeleted?: string | null
+  wordAdded?: string | null
+  wordDeleted?: string | null
+  indicatorAdded?: string | null
+  indicatorDeleted?: string | null
+}
+export interface NativeHighlightOutput {
+  palette: NativeThemePalette
+  colors: string[]
+  /** `[side(0=old/single,1=new), line0, startUtf16, endUtf16, colorIdx(u32::MAX=none), flags(1=italic,2=bold,4=underline)]` */
+  spans: [number, number, number, number, number, number][]
+}
 export interface NativeBinding {
   device(command: string, json: string): Promise<string>
   preview(
@@ -57,6 +87,16 @@ export interface NativeBinding {
   events(): string
   modelFrame(id: string, yaw: number, pitch: number, zoom: number, side: number, wire: boolean): Promise<string>
   releaseModel(id: string): void
+  highlightCode?(language: string, schemeId: string, appearance: string, text: string): Promise<string>
+  highlightDiff?(
+    language: string,
+    schemeId: string,
+    appearance: string,
+    oldText?: string | null,
+    newText?: string | null,
+    patch?: string | null
+  ): Promise<string>
+  themePalette?(schemeId: string, appearance: string): Promise<string>
 }
 
 export interface StatusSnapshot {
@@ -321,6 +361,54 @@ export function createGateway(binding: NativeBinding) {
       }
     }
   }
+  async function highlightCode(
+    language: string,
+    schemeId: string,
+    appearance: ResolvedTheme,
+    text: string
+  ): Promise<NativeHighlightOutput | null> {
+    if (!binding.highlightCode) return null
+    try {
+      return JSON.parse(await binding.highlightCode(language, schemeId, appearance, text)) as NativeHighlightOutput
+    } catch {
+      return null
+    }
+  }
+  async function highlightDiff(
+    language: string,
+    schemeId: string,
+    appearance: ResolvedTheme,
+    input: { oldText?: string; newText?: string; patch?: string }
+  ): Promise<NativeHighlightOutput | null> {
+    if (!binding.highlightDiff) return null
+    try {
+      return JSON.parse(
+        await binding.highlightDiff(
+          language,
+          schemeId,
+          appearance,
+          input.oldText ?? null,
+          input.newText ?? null,
+          input.patch ?? null
+        )
+      ) as NativeHighlightOutput
+    } catch {
+      return null
+    }
+  }
+  async function themePalette(schemeId: string, appearance: ResolvedTheme): Promise<NativeThemePalette | null> {
+    if (!binding.themePalette) return null
+    try {
+      return JSON.parse(await binding.themePalette(schemeId, appearance)) as NativeThemePalette
+    } catch {
+      return null
+    }
+  }
+  const listColorSchemes = () => device<CustomColorSchemeListResult>('color_schemes_list')
+  const importColorScheme = (sourcePath: string) => device<CustomColorScheme>('color_schemes_import', [sourcePath])
+  const deleteColorScheme = (id: string) => device<null>('color_schemes_delete', [id])
+  const openColorSchemesDirectory = () => device<null>('color_schemes_open_directory')
+
   return {
     call,
     accounts,
@@ -333,7 +421,14 @@ export function createGateway(binding: NativeBinding) {
     preview,
     device,
     dependencies,
-    openModel
+    openModel,
+    highlightCode,
+    highlightDiff,
+    themePalette,
+    listColorSchemes,
+    importColorScheme,
+    deleteColorScheme,
+    openColorSchemesDirectory
   }
 }
 

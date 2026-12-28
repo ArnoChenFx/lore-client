@@ -15,12 +15,13 @@ import {
   countUnifiedDiffLines,
   type ChangeTreeRow
 } from '../src/shared/portable'
-import type { ChangeFile } from '../src/types'
+import type { ChangeFile, ConflictSession } from '../src/types'
+import { ConflictView } from './ConflictView'
 import { DiffControls, FieldInput, Check } from './controls'
-import { AssetComparison, TextPatch, useRead } from './Preview'
+import { AssetComparison, TextPatch, useRead, type FullFileDiffSource } from './Preview'
 import { Tool, Icon, Filter, Count, Badge } from './Surface'
 import { Action, Hint, Note, scrollListItemIntoView, type UI } from './ui'
-import { Split, Reveal } from './Workspace'
+import { Split } from './Workspace'
 
 const label = {
   added: 'nativeAdded',
@@ -47,20 +48,48 @@ function sectionRows(files: ChangeFile[], tree: boolean, folded: Set<string>, st
 }
 
 type Selection = { staged: boolean; ids: string[]; anchor: string | null; primary: string }
+
 export function ChangesView(p: { ui: UI }) {
   const ui = p.ui
   const { desk, state, word, t, command } = ui
   const query = signal('')
-  const tree = () => desk.options().localTree ?? true
-  const push = signal(false)
-  const folded = [signal(new Set<string>()), signal(new Set<string>())]
+  const unstagedTree = () => desk.options().localTree ?? true
+  const stagedTree = () => desk.options().localStagedTree ?? desk.options().localTree ?? true
+  const pushAfterCommit = () => desk.options().localChangesPushAfterCommit ?? true
+
+  // 按仓库从偏好派生目录折叠集合，避免在 effect 内同步写 signal 引发二次计算。
+  const savedCollapsed = computed(() => {
+    const entry = (desk.options().localChangesCollapsedDirectories ?? []).find(
+      (item) => item.repositoryPath === desk.root()
+    )
+    return [new Set(entry?.unstaged ?? []), new Set(entry?.staged ?? [])] as const
+  })
+  const folded = [computed(() => savedCollapsed()[0]), computed(() => savedCollapsed()[1])] as const
+  function persistFolded(side: number, nextSet: Set<string>) {
+    const root = desk.root()
+    if (!root) return
+    const existing = (desk.options().localChangesCollapsedDirectories ?? []).filter(
+      (item) => item.repositoryPath !== root
+    )
+    const unstaged = [...(side === 0 ? nextSet : folded[0]())].slice(0, 4096)
+    const staged = [...(side === 1 ? nextSet : folded[1]())].slice(0, 4096)
+    desk.save({
+      localChangesCollapsedDirectories:
+        unstaged.length || staged.length
+          ? [...existing, { repositoryPath: root, unstaged, staged }].slice(-256)
+          : existing
+    })
+  }
+
   const draft = signal({ text: desk.drafts.get(desk.root()) ?? '', version: desk.committed() })
   const selection = signal<Selection>({ staged: false, ids: [], anchor: null, primary: '' })
   const snapshot = computed(() => (desk.status()?.root === desk.root() ? desk.status() : null))
   const session = computed(() => snapshot()?.conflict)
-  const unresolved = computed(
-    () => !!(snapshot()?.changes.some((f) => f.conflictUnresolved) || session()?.linkConflicts?.length)
+  const conflictFiles = computed(() => (snapshot()?.changes ?? []).filter((f) => f.conflict))
+  const unresolvedCount = computed(
+    () => conflictFiles().filter((f) => f.conflictUnresolved).length + (session()?.linkConflicts?.length ?? 0)
   )
+  const unresolved = computed(() => unresolvedCount() > 0)
   const blocked = () => !!session() || !!desk.busy() || desk.loading()
   const all = computed(() => snapshot()?.changes ?? [])
   const sides = computed(() => [all().filter((f) => !f.staged), all().filter((f) => f.staged)])
@@ -69,7 +98,7 @@ export function ChangesView(p: { ui: UI }) {
     sides().map((files, side) =>
       sectionRows(
         files.filter((f) => changeFilePath(f).toLowerCase().includes(query().trim().toLowerCase())),
-        tree(),
+        side === 0 ? unstagedTree() : stagedTree(),
         folded[side](),
         side === 1
       )
@@ -83,23 +112,32 @@ export function ChangesView(p: { ui: UI }) {
       all()[0]
   )
   const chosen = computed(() => {
-    const s = selection(),
-      i = Number(s.staged)
+    const s = selection()
+    const i = Number(s.staged)
     return resolveSelectedChangeFiles(s.ids, sides()[i], objects()[i])
   })
+  const primaryRow = computed(() => {
+    const s = selection()
+    return objects()[Number(s.staged)].find((r) => r.id === s.primary) ?? null
+  })
   const primary = computed(() => {
-    const s = selection(),
-      row = objects()[Number(s.staged)].find((r) => r.id === s.primary)
-    return row?.file ?? row?.descendantFiles?.[0] ?? chosen()[0] ?? focus()
+    const row = primaryRow()
+    if (row?.kind === 'directory') return null
+    return row?.file ?? chosen()[0] ?? focus() ?? null
   })
   const files = () => (chosen().length ? chosen() : primary() ? [primary()!] : [])
+  const selectedConflictFiles = computed(() => files().filter((f) => f.conflict))
+  const hasSelectedUnresolved = computed(() => selectedConflictFiles().some((f) => f.conflictUnresolved))
+  const hasSelectedResolved = computed(() => selectedConflictFiles().some((f) => !f.conflictUnresolved))
+
   const toggle = (row: ChangeTreeRow, index: number) => {
     const set = new Set(folded[index]())
     if (set.has(row.path)) set.delete(row.path)
     else set.add(row.path)
-    folded[index].set(set)
+    persistFolded(index, set)
   }
-  function select(staged: boolean, row: ChangeTreeRow, toggle: boolean, range: boolean, context: boolean) {
+
+  function select(staged: boolean, row: ChangeTreeRow, toggleMode: boolean, range: boolean, context: boolean) {
     const old = selection()
     const ids = old.staged === staged ? old.ids : []
     const next = context
@@ -109,7 +147,7 @@ export function ChangesView(p: { ui: UI }) {
           ids,
           row.id,
           old.staged === staged ? old.anchor : null,
-          { toggle, range }
+          { toggle: toggleMode, range }
         )
     selection.set({
       staged,
@@ -119,21 +157,44 @@ export function ChangesView(p: { ui: UI }) {
     })
     desk.fileFocus.set('')
   }
+
   function menu(staged: boolean, row: ChangeTreeRow, point: { x: number; y: number }) {
     select(staged, row, false, false, true)
-    const main = primary()
-    if (main)
-      desk.context({ path: changeFilePath(main), files: [main, ...files().filter((f) => f.id !== main.id)] }, point)
+    const selectedFiles = files()
+    const main = primary() ?? selectedFiles[0]
+    if (main) {
+      desk.context(
+        {
+          path: row.kind === 'directory' ? row.path : changeFilePath(main),
+          directory: row.kind === 'directory',
+          files: [main, ...selectedFiles.filter((f) => f.id !== main.id)]
+        },
+        point
+      )
+    }
   }
+
+  function discardSelected() {
+    if (blocked()) return
+    const selectedFiles = files()
+    if (!selectedFiles.length) return
+    const paths = changeFileOperationPaths(selectedFiles)
+    if (!paths.length) return
+    void desk.execute('lore_discard_workspace_files', {
+      repositoryPath: desk.root(),
+      paths,
+      revision: snapshot()?.head ?? ''
+    })
+  }
+
   function group(staged: boolean) {
     const hover = signal('')
     const index = Number(staged)
     const sectionClosed = signal(false)
+    const isTree = () => (staged ? stagedTree() : unstagedTree())
     const rows = computed(() => visible()[index])
     const list = signal<ListRef | null>(null)
     const rowRefs = new Map<string, ViewRef>()
-    // 从浏览器或冲突状态跳到某个文件后，将其滚动进当前分区的可见范围。
-    // 已折叠的目录仍保持折叠，不用一个临时空列表清空选区。
     effect(() => {
       const target = primary()
       if (!target || target.staged !== staged || sectionClosed()) return
@@ -167,7 +228,7 @@ export function ChangesView(p: { ui: UI }) {
           <Text style={{ fontSize: 11, color: token('muted-foreground') }}>{t(staged ? 'staged' : 'unstaged')}</Text>
           <Count value={sides()[index].length} />
           <View class="flex-1" />
-          <If when={tree()}>
+          <If when={isTree()}>
             <Tool
               id={prefix + '-expand'}
               icon="chevrons-down"
@@ -178,7 +239,7 @@ export function ChangesView(p: { ui: UI }) {
               outline
               onPress={() => {
                 sectionClosed.set(false)
-                folded[index].set(new Set())
+                persistFolded(index, new Set())
               }}
             />
             <Tool
@@ -189,7 +250,7 @@ export function ChangesView(p: { ui: UI }) {
               width={22}
               size={12}
               outline
-              onPress={() => folded[index].set(directoryPaths())}
+              onPress={() => persistFolded(index, directoryPaths())}
             />
           </If>
           <Tool
@@ -200,8 +261,8 @@ export function ChangesView(p: { ui: UI }) {
             width={22}
             size={12}
             outline
-            selected={tree()}
-            onPress={() => desk.save({ localTree: true })}
+            selected={isTree()}
+            onPress={() => desk.save(staged ? { localStagedTree: true } : { localTree: true })}
           />
           <Tool
             id={prefix + '-flat'}
@@ -211,8 +272,8 @@ export function ChangesView(p: { ui: UI }) {
             width={22}
             size={12}
             outline
-            selected={!tree()}
-            onPress={() => desk.save({ localTree: false })}
+            selected={!isTree()}
+            onPress={() => desk.save(staged ? { localStagedTree: false } : { localTree: false })}
           />
           <View
             role="button"
@@ -224,14 +285,14 @@ export function ChangesView(p: { ui: UI }) {
             class="px-1 justify-center"
             style={{ height: 22, opacity: blocked() || !sides()[index].length ? 0.45 : 1, borderRadius: 3 }}
             hoverStyle={{ backgroundColor: token('hover') }}
-            focusVisibleStyle={{ backgroundColor: token('chosen') }}
+            focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
           >
             <Text class="text-foreground" style={{ fontSize: 11 }}>
               {staged ? t('cancelAll') : word('stageAll')}
             </Text>
           </View>
         </View>
-        <If when={sides()[index].length && tree()}>
+        <If when={sides()[index].length && isTree()}>
           <View
             testID={prefix + '-group'}
             class="gap-1 px-2 flex-row items-center"
@@ -242,7 +303,7 @@ export function ChangesView(p: { ui: UI }) {
             onPress={() => sectionClosed.set(!sectionClosed())}
             style={{ height: 28, backgroundColor: token('panel') }}
             hoverStyle={{ backgroundColor: token('hover') }}
-            focusVisibleStyle={{ backgroundColor: token('chosen') }}
+            focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
           >
             <Icon name={sectionClosed() ? 'chevron-right' : 'chevron-down'} size={12} />
             <Text class="text-foreground text-xs font-semibold">{t(staged ? 'pendingCommit' : 'workspace')}</Text>
@@ -257,7 +318,7 @@ export function ChangesView(p: { ui: UI }) {
             list.set(node)
           }}
           testID={staged ? 'staged' : 'unstaged'}
-          each={tree() && sectionClosed() ? [] : rows()}
+          each={isTree() && sectionClosed() ? [] : rows()}
           estimatedItemSize={30}
           keyExtractor={(r) => r.id}
           style={{ flex: 1 }}
@@ -266,9 +327,16 @@ export function ChangesView(p: { ui: UI }) {
             if ((e.modifiers.control || e.modifiers.platform) && e.key.toLowerCase() === 'a') {
               const ids = rows().map((r) => r.id)
               selection.set({ staged, ids, primary: ids[0] ?? '', anchor: ids[0] ?? null })
+              return
             }
-            if (e.key === 'Enter' && selection().staged === staged && !blocked() && chosen().length)
+            if (e.key === 'Delete' && !blocked() && files().length) {
+              discardSelected()
+              return
+            }
+            if (e.key === 'Enter' && selection().staged === staged && !blocked() && chosen().length) {
               void desk.stage(chosen(), staged)
+              return
+            }
             const i = rows().findIndex((r) => r.id === selection().primary)
             const next =
               e.key === 'Home'
@@ -333,7 +401,7 @@ export function ChangesView(p: { ui: UI }) {
                     </View>
                   }
                 >
-                  <Icon name={folded[index]().has(row().path) ? 'folder' : 'folder-open'} tone="brand" />
+                  <Icon name={folded[index]().has(row().path) ? 'folder' : 'folder-open'} tone="muted-foreground" />
                 </If>
                 <View class="flex-1">
                   <Text
@@ -345,9 +413,9 @@ export function ChangesView(p: { ui: UI }) {
                       fontWeight: row().kind === 'directory' ? '600' : '400'
                     }}
                   >
-                    {tree() ? row().name : pathName(row().name)}
+                    {isTree() ? row().name : pathName(row().name)}
                   </Text>
-                  <If when={row().file?.previousPath || !tree()}>
+                  <If when={row().file?.previousPath || !isTree()}>
                     <Text
                       style={{
                         fontSize: 10,
@@ -362,6 +430,20 @@ export function ChangesView(p: { ui: UI }) {
                 </View>
                 <If when={row().kind === 'directory'}>
                   <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{row().descendantIds.length}</Text>
+                </If>
+                <If when={row().file?.conflict}>
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      paddingHorizontal: 4,
+                      borderWidth: 1,
+                      borderRadius: 3,
+                      borderColor: token(row().file?.conflictUnresolved ? 'destructive' : 'success'),
+                      color: token(row().file?.conflictUnresolved ? 'destructive' : 'success')
+                    }}
+                  >
+                    {row().file?.conflictUnresolved ? ui.field('unresolved') : word('resolved')}
+                  </Text>
                 </If>
                 <If when={row().file?.contentClassification?.kind === 'binary'}>
                   <Text
@@ -394,12 +476,15 @@ export function ChangesView(p: { ui: UI }) {
       </View>
     )
   }
-  const sessionMessage = () =>
-    session()?.kind === 'merge'
-      ? word('finishMerge')
-      : session()?.kind === 'revert'
-        ? word('finishRevert')
-        : word('finishPick')
+
+  const sessionMessage = () => {
+    const s = session()
+    if (!s) return ''
+    const refLabel = s.incomingRevision ? s.incomingRevision.slice(0, 8) : ''
+    if (s.kind === 'merge') return refLabel ? `${word('finishMerge')} (${refLabel})` : word('finishMerge')
+    if (s.kind === 'revert') return refLabel ? `${word('finishRevert')} (${refLabel})` : word('finishRevert')
+    return refLabel ? `${word('finishPick')} (${refLabel})` : word('finishPick')
+  }
   const message = () =>
     draft().version === desk.committed() && draft().text ? draft().text : session() ? sessionMessage() : ''
   function submit() {
@@ -408,7 +493,10 @@ export function ChangesView(p: { ui: UI }) {
       kind: 'confirm',
       root,
       impact: 'commitImpact',
-      pushBranch: push() ? state().workspace?.branch : undefined,
+      pushBranch:
+        pushAfterCommit() && state().workspace?.branch && state().workspace?.remoteState !== 'local'
+          ? state().workspace?.branch
+          : undefined,
       action: {
         command: 'lore_commit',
         args: { repositoryPath: root, message: message().trim(), defaultIdentity: desk.options().identity }
@@ -422,20 +510,24 @@ export function ChangesView(p: { ui: UI }) {
     !!unresolved() ||
     session()?.kind === 'unknown' ||
     (!session() && !sides()[1].length)
+
   function conflict(action: 'resolve' | 'mine' | 'theirs' | 'unresolve' | 'restart' | 'abort') {
     const c = session()
     if (!c || c.kind === 'unknown') return
-    const global = action === 'restart' || action === 'abort'
-    const paths = global ? [] : changeFileOperationPaths(files().filter((f) => f.conflict))
-    if (!global && !paths.length) return
+    const selectedPaths = changeFileOperationPaths(selectedConflictFiles())
+    const paths = action === 'abort' ? [] : action === 'restart' ? selectedPaths : selectedPaths
+    if (action !== 'abort' && action !== 'restart' && !paths.length) return
     void desk.execute(
       'lore_conflict_action',
       { repositoryPath: desk.root(), operation: c.kind, action, paths },
       action === 'abort' ? 'abortImpact' : action === 'restart' ? 'restartImpact' : 'writeImpact'
     )
   }
+
   const height = signal(500)
   const split = () => desk.options().stageSplit
+  const commitHeight = () => Math.max(88, Math.min(240, desk.options().localChangesCommitMessageHeight ?? 104))
+
   return (
     <Split
       ui={ui}
@@ -459,6 +551,11 @@ export function ChangesView(p: { ui: UI }) {
                 value={query()}
                 change={(s) => query.set(s)}
               />
+              <If when={files().length > 1}>
+                <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
+                  {ui.fmt('status.selectedItemsCount', { count: files().length })}
+                </Text>
+              </If>
               <Tool
                 id="changes-refresh"
                 label={t('refresh')}
@@ -468,8 +565,113 @@ export function ChangesView(p: { ui: UI }) {
                 disabled={!!desk.busy() || desk.loading()}
                 onPress={() => void desk.refresh()}
               />
-              <Reveal ui={ui} />
             </View>
+
+            <If when={session()}>
+              {(activeSession) => (
+                <View
+                  class="px-3 py-2 gap-2"
+                  style={{
+                    backgroundColor: token(unresolved() ? 'orange' : 'green'),
+                    borderBottomWidth: 1,
+                    borderColor: token('border')
+                  }}
+                >
+                  <View class="gap-2 flex-row items-center">
+                    <Icon
+                      name={unresolved() ? 'triangle-alert' : 'circle-check'}
+                      size={14}
+                      tone={unresolved() ? 'alert' : 'success'}
+                    />
+                    <Text class="text-foreground text-xs font-semibold flex-1">
+                      {word(
+                        activeSession().kind === 'unknown'
+                          ? 'unknownConflict'
+                          : unresolved()
+                            ? 'conflicting'
+                            : 'resolved'
+                      ) + (conflictFiles().length ? ` (${unresolvedCount()}/${conflictFiles().length})` : '')}
+                    </Text>
+                  </View>
+                  <Each of={activeSession().linkConflicts ?? []}>
+                    {(link) => (
+                      <View class="gap-1">
+                        <Text class="text-foreground text-xs">{word('linksConflict') + ' · ' + link().linkPath}</Text>
+                        <Each of={['mine', 'theirs'] as const}>
+                          {(side) => (
+                            <View class="gap-2 flex-row items-center">
+                              <Text class="text-muted-foreground text-xs flex-1">
+                                {link()[side()].branch + ' · ' + link()[side()].revision}
+                              </Text>
+                              <Action
+                                id={'link-' + side()}
+                                compact
+                                label={word(side())}
+                                disabled={!!desk.busy() || activeSession().kind !== 'merge'}
+                                onPress={() =>
+                                  void desk.execute('lore_conflict_action', {
+                                    repositoryPath: desk.root(),
+                                    operation: 'merge',
+                                    action: side(),
+                                    paths: [link().linkPath]
+                                  })
+                                }
+                              />
+                            </View>
+                          )}
+                        </Each>
+                      </View>
+                    )}
+                  </Each>
+                  <View class="gap-1 flex-row" style={{ flexWrap: 'wrap' }}>
+                    <Action
+                      id="conflict-mine"
+                      compact
+                      label={word('mine')}
+                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
+                      onPress={() => conflict('mine')}
+                    />
+                    <Action
+                      id="conflict-theirs"
+                      compact
+                      label={word('theirs')}
+                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
+                      onPress={() => conflict('theirs')}
+                    />
+                    <Action
+                      id="conflict-resolve"
+                      compact
+                      label={word('resolve')}
+                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
+                      onPress={() => conflict('resolve')}
+                    />
+                    <Action
+                      id="conflict-unresolve"
+                      compact
+                      label={word('unresolve')}
+                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedResolved()}
+                      onPress={() => conflict('unresolve')}
+                    />
+                    <Action
+                      id="conflict-restart"
+                      compact
+                      label={word('restart')}
+                      disabled={!!desk.busy() || activeSession().kind === 'unknown'}
+                      onPress={() => conflict('restart')}
+                    />
+                    <Action
+                      id="conflict-abort"
+                      compact
+                      danger
+                      label={word('abort')}
+                      disabled={!!desk.busy() || activeSession().kind === 'unknown'}
+                      onPress={() => conflict('abort')}
+                    />
+                  </View>
+                </View>
+              )}
+            </If>
+
             <View class="flex-1" onLayout={(e) => height.set(e.bounds.size.height)}>
               <ResizablePanelGroup
                 axis="vertical"
@@ -479,152 +681,126 @@ export function ChangesView(p: { ui: UI }) {
               >
                 <ResizablePanel
                   minSize={94}
-                  size={height() * split()}
-                  onResize={(e) => desk.resize({ stageSplit: Math.max(0.1, Math.min(0.9, e.size / height())) })}
+                  size={Math.max(94, (height() - commitHeight()) * split())}
+                  onResize={(e) => {
+                    const available = Math.max(188, height() - commitHeight())
+                    desk.resize({ stageSplit: Math.max(0.15, Math.min(0.85, e.size / available)) })
+                  }}
                 >
                   {group(false)}
                 </ResizablePanel>
                 <ResizablePanel minSize={94}>{group(true)}</ResizablePanel>
-              </ResizablePanelGroup>
-            </View>
-            <View
-              class="gap-2 flex-row"
-              style={{
-                height: 101,
-                padding: 9,
-                borderTopWidth: 1,
-                borderColor: token('border'),
-                backgroundColor: token('subtle')
-              }}
-            >
-              <View style={{ width: desk.width() > 1480 ? 130 : 74, gap: 4, paddingTop: 5 }}>
-                <Text class="text-foreground text-xs font-semibold">{t('createRevision')}</Text>
-                <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
-                  {ui.count('nativeFileCount', sides()[1].length)}
-                </Text>
-              </View>
-              <View
-                class="flex-1"
-                style={{
-                  backgroundColor: token('input'),
-                  borderRadius: 4,
-                  borderWidth: 1,
-                  borderColor: token('border')
-                }}
-                focusWithinStyle={{ borderColor: token('focus') }}
-              >
-                <FieldInput
-                  id="commit-message"
-                  embedded
-                  label={word('commitHint')}
-                  multi
-                  height={48}
-                  value={message()}
-                  set={(v) => {
-                    draft.set({ version: desk.committed(), text: v })
-                    desk.drafts.set(desk.root(), v)
-                  }}
-                />
-                <View
-                  class="gap-2 px-1 flex-row items-center"
-                  style={{ height: 32, borderTopWidth: 1, borderColor: token('lineSoft') }}
+                <ResizablePanel
+                  minSize={88}
+                  maxSize={240}
+                  size={commitHeight()}
+                  onResize={(e) => desk.resize({ localChangesCommitMessageHeight: Math.round(e.size) })}
                 >
                   <View
-                    role="button"
-                    testID="commit-settings"
-                    focusable
-                    class="gap-1 flex-1 flex-row items-center"
-                    accessibilityLabel={word('settings')}
-                    onPress={() => desk.popup.set({ kind: 'settings' })}
+                    class="gap-2 flex-1 flex-row"
+                    style={{
+                      padding: 9,
+                      borderTopWidth: 1,
+                      borderColor: token('border'),
+                      backgroundColor: token('subtle')
+                    }}
                   >
-                    <Icon name="user-round" size={12} />
-                    <Text style={{ fontSize: 11, numberOfLines: 1, color: token('soft'), flex: 1 }}>
-                      {desk.options().identity || ui.field('repositoryIdentity')}
-                    </Text>
+                    <View style={{ width: desk.width() > 1480 ? 130 : 74, gap: 4, paddingTop: 5 }}>
+                      <Text class="text-foreground text-xs font-semibold">{t('createRevision')}</Text>
+                      <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
+                        {ui.count('nativeFileCount', sides()[1].length)}
+                      </Text>
+                    </View>
+                    <View
+                      class="flex-1"
+                      style={{
+                        backgroundColor: token('input'),
+                        borderRadius: 4,
+                        borderWidth: 1,
+                        borderColor: token('border')
+                      }}
+                      focusWithinStyle={{ borderColor: token('focus') }}
+                    >
+                      <View class="flex-1">
+                        <FieldInput
+                          id="commit-message"
+                          embedded
+                          label={word('commitHint')}
+                          multi
+                          height={Math.max(44, commitHeight() - 52)}
+                          value={message()}
+                          set={(v) => {
+                            draft.set({ version: desk.committed(), text: v })
+                            desk.drafts.set(desk.root(), v)
+                          }}
+                        />
+                      </View>
+                      <View
+                        class="gap-2 px-1 flex-row items-center"
+                        style={{ height: 32, borderTopWidth: 1, borderColor: token('lineSoft') }}
+                      >
+                        <View
+                          role="button"
+                          testID="commit-settings"
+                          focusable
+                          class="gap-1 flex-1 flex-row items-center"
+                          accessibilityLabel={word('settings')}
+                          onPress={() => desk.popup.set({ kind: 'settings', page: 'identity' })}
+                        >
+                          <Icon name="user-round" size={12} />
+                          <Text style={{ fontSize: 11, numberOfLines: 1, color: token('soft'), flex: 1 }}>
+                            {desk.options().identity || ui.field('repositoryIdentity')}
+                          </Text>
+                        </View>
+                        <Check
+                          id="push-after-commit"
+                          label={t('push')}
+                          active={pushAfterCommit()}
+                          disabled={!state().workspace?.branch || state().workspace?.remoteState === 'local'}
+                          set={(value) => desk.save({ localChangesPushAfterCommit: value })}
+                        />
+                        <Action
+                          id="commit"
+                          compact
+                          label={t('createRevision')}
+                          onPress={submit}
+                          disabled={commitDisabled()}
+                          primary
+                        />
+                      </View>
+                    </View>
                   </View>
-                  <Check
-                    id="push-after-commit"
-                    label={t('push')}
-                    active={push()}
-                    disabled={!state().workspace?.branch || state().workspace?.remoteState === 'local'}
-                    set={(value) => push.set(value)}
-                  />
-                  <Action
-                    id="commit"
-                    compact
-                    label={t('createRevision')}
-                    onPress={submit}
-                    disabled={commitDisabled()}
-                    primary
-                  />
-                </View>
-              </View>
+                </ResizablePanel>
+              </ResizablePanelGroup>
             </View>
           </View>
         </View>
       )}
       right={() => (
         <View class="flex-1">
-          <If when={session()}>
-            <View class="px-3 py-2 gap-2 border-border border-b">
-              <Text class="text-foreground text-sm">
-                {word(session()?.kind === 'unknown' ? 'unknownConflict' : unresolved() ? 'conflicting' : 'resolved')}
-              </Text>
-              <Each of={session()?.linkConflicts ?? []}>
-                {(link) => (
-                  <View class="gap-2">
-                    <Text class="text-foreground text-xs">{word('linksConflict') + ' · ' + link().linkPath}</Text>
-                    <Each of={['mine', 'theirs'] as const}>
-                      {(side) => (
-                        <View class="gap-2 flex-row items-center">
-                          <Text class="text-muted-foreground text-xs flex-1">
-                            {link()[side()].branch + ' · ' + link()[side()].revision}
-                          </Text>
-                          <Action
-                            id={'link-' + side()}
-                            label={word(side())}
-                            disabled={!!desk.busy() || session()?.kind !== 'merge'}
-                            onPress={() =>
-                              void desk.execute('lore_conflict_action', {
-                                repositoryPath: desk.root(),
-                                operation: 'merge',
-                                action: side(),
-                                paths: [link().linkPath]
-                              })
-                            }
-                          />
-                        </View>
-                      )}
-                    </Each>
-                  </View>
+          <If
+            when={primaryRow()?.kind === 'directory'}
+            else={
+              <If when={primary()} else={<Note text={word(desk.loading() ? 'loading' : 'noLocal')} />}>
+                {(file) => (
+                  <LocalDiff
+                    ui={ui}
+                    file={file()}
+                    session={session() ?? null}
+                    selectedCount={files().length}
+                    menu={() => desk.context({ files: files(), path: changeFilePath(file()) })}
+                  />
                 )}
-              </Each>
-              <View class="gap-1 flex-row" style={{ flexWrap: 'wrap' }}>
-                <Each of={['mine', 'theirs', 'resolve', 'unresolve', 'restart', 'abort'] as const}>
-                  {(a) => (
-                    <Action
-                      id={'conflict-' + a()}
-                      label={word(a())}
-                      disabled={
-                        !!desk.busy() ||
-                        session()?.kind === 'unknown' ||
-                        (!['restart', 'abort'].includes(a()) && !files().some((f) => f.conflict))
-                      }
-                      onPress={() => conflict(a())}
-                    />
-                  )}
-                </Each>
-              </View>
+              </If>
+            }
+          >
+            <View class="gap-2 p-6 flex-1 items-center justify-center">
+              <Icon name="folder-open" size={28} tone="muted-foreground" />
+              <Text class="text-foreground text-sm font-semibold">{primaryRow()?.path ?? ''}</Text>
+              <Text class="text-muted-foreground text-xs">
+                {ui.count('nativeFileCount', primaryRow()?.descendantIds.length ?? 0)}
+              </Text>
             </View>
-          </If>
-          <If when={primary()} else={<Note text={word(desk.loading() ? 'loading' : 'noLocal')} />}>
-            {(file) => (
-              <LocalDiff
-                ui={ui}
-                file={file()}
-                menu={() => desk.context({ files: files(), path: changeFilePath(file()) })}
-              />
-            )}
           </If>
         </View>
       )}
@@ -632,28 +808,71 @@ export function ChangesView(p: { ui: UI }) {
   )
 }
 
-function LocalDiff(p: { ui: UI; file: ChangeFile; menu: () => void }) {
-  const { desk, gateway, word } = p.ui
+function LocalDiff(p: {
+  ui: UI
+  file: ChangeFile
+  session: ConflictSession | null
+  selectedCount: number
+  menu: () => void
+}) {
+  const { desk, gateway, word, t } = p.ui
   const path = () => changeFilePath(p.file)
-  const binary = () => !shouldLoadRepositoryTextDiff(p.file, path(), desk.options().binaryDiff)
+  const opts = () => desk.options()
+  const ignoreEol = () => opts().ignoreWhitespaceEol ?? opts().ignoreWhitespace
+  const ignoreInline = () => opts().ignoreWhitespaceInline ?? opts().ignoreWhitespace
+  // 未解决文本冲突（包含 CSV/SVG）优先进入行内冲突解决器，与 Tauri WorkingTreeDiff 一致。
+  const inlineConflict = () =>
+    Boolean(
+      p.file.conflict && p.file.conflictUnresolved && p.file.contentClassification?.kind !== 'binary' && p.session
+    )
+  const binary = () => !inlineConflict() && !shouldLoadRepositoryTextDiff(p.file, path(), opts().binaryDiff)
+
+  const conflictText = useRead(
+    () => (inlineConflict() ? JSON.stringify([desk.root(), path(), desk.epoch(), 'conflict']) : null),
+    () => gateway.content(desk.root(), path())
+  )
+
   const query = useRead(
     () =>
-      binary()
+      inlineConflict() || binary()
         ? null
         : JSON.stringify([
             desk.root(),
             path(),
             p.file.staged,
             desk.epoch(),
-            desk.options().contextLines,
-            desk.options().ignoreWhitespace
+            opts().contextLines,
+            ignoreEol(),
+            ignoreInline()
           ]),
-    () => gateway.patch(desk.root(), p.file, desk.options().contextLines, desk.options().ignoreWhitespace)
+    () => gateway.patch(desk.root(), p.file, opts().contextLines, ignoreEol(), ignoreInline())
   )
+
+  const diffStats = signal<{ additions: number; deletions: number } | null>(null)
   const counts = computed(() => {
+    const live = diffStats()
+    if (live) return live
     const d = query.value()
     return d?.patch ? countUnifiedDiffLines(parseUnifiedDiff(d.patch)) : null
   })
+
+  async function loadFullFiles(): Promise<FullFileDiffSource> {
+    const root = desk.root()
+    const head = desk.status()?.head ?? ''
+    const currentPath = path()
+    const oldPath = p.file.previousPath ?? currentPath
+    const oldText =
+      p.file.status === 'added'
+        ? ''
+        : head
+          ? await gateway.content(root, oldPath, head)
+          : (() => {
+              throw new Error('missing_head')
+            })()
+    const newText = p.file.status === 'deleted' ? '' : await gateway.content(root, currentPath)
+    return { oldText, newText }
+  }
+
   return (
     <View class="flex-1">
       <View
@@ -668,10 +887,13 @@ function LocalDiff(p: { ui: UI; file: ChangeFile; menu: () => void }) {
           <Text
             style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis-start' }}
           >
-            {path() + ' · ' + p.ui.t(label[p.file.status])}
+            {path() +
+              ' · ' +
+              t(label[p.file.status]) +
+              (p.selectedCount > 1 ? ` · ${p.ui.fmt('status.selectedItemsCount', { count: p.selectedCount })}` : '')}
           </Text>
         </View>
-        <If when={counts()}>
+        <If when={!inlineConflict() ? counts() : null}>
           {(v) => (
             <View class="gap-1 flex-row">
               <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + v().additions}</Text>
@@ -680,31 +902,75 @@ function LocalDiff(p: { ui: UI; file: ChangeFile; menu: () => void }) {
           )}
         </If>
         <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{word('workspaceDiff')}</Text>
-        <DiffControls ui={p.ui} workspace />
+        <If when={!inlineConflict()}>
+          <DiffControls ui={p.ui} workspace />
+        </If>
       </View>
-      <If when={query.loading()}>
-        <Note text={word('loading')} />
+
+      <If when={inlineConflict()}>
+        <If when={conflictText.loading()}>
+          <Note text={t('conflictContentChecking')} />
+        </If>
+        <If when={conflictText.error()}>
+          <Note text={word('unavailable')} />
+        </If>
+        <If when={!conflictText.loading() && !conflictText.error() && conflictText.value() !== undefined}>
+          <ConflictView
+            ui={p.ui}
+            content={conflictText.value() ?? ''}
+            filePath={path()}
+            disabled={!!desk.busy()}
+            onResolved={({ expectedContent, resolvedContent }) => {
+              if (!p.session) return
+              void desk.run(
+                {
+                  command: 'lore_write_conflict_resolution',
+                  args: {
+                    repositoryPath: desk.root(),
+                    relativePath: path(),
+                    expectedSession: p.session,
+                    expectedContent,
+                    content: resolvedContent
+                  }
+                },
+                true
+              )
+            }}
+          />
+        </If>
       </If>
-      <If when={query.error()}>
-        <Note text={word('unavailable')} />
-      </If>
-      <If
-        when={binary() || query.value()?.contentClassification?.kind === 'binary'}
-        else={
-          <If when={!query.loading() && !query.error()}>
-            <TextPatch ui={p.ui} path={path()} patch={query.value()?.patch ?? ''} />
-          </If>
-        }
-      >
-        <AssetComparison
-          ui={p.ui}
-          before={
-            p.file.status !== 'added' && desk.status()?.head
-              ? { path: p.file.previousPath ?? path(), revision: desk.status()?.head }
-              : undefined
+
+      <If when={!inlineConflict()}>
+        <If when={query.loading()}>
+          <Note text={word('loading')} />
+        </If>
+        <If when={query.error()}>
+          <Note text={word('unavailable')} />
+        </If>
+        <If
+          when={binary() || query.value()?.contentClassification?.kind === 'binary'}
+          else={
+            <If when={!query.loading() && !query.error()}>
+              <TextPatch
+                ui={p.ui}
+                path={path()}
+                patch={query.value()?.patch ?? ''}
+                loadFullFiles={loadFullFiles}
+                onStats={(s) => diffStats.set(s)}
+              />
+            </If>
           }
-          after={p.file.status === 'deleted' ? undefined : { path: path() }}
-        />
+        >
+          <AssetComparison
+            ui={p.ui}
+            before={
+              p.file.status !== 'added' && desk.status()?.head
+                ? { path: p.file.previousPath ?? path(), revision: desk.status()?.head }
+                : undefined
+            }
+            after={p.file.status === 'deleted' ? undefined : { path: path() }}
+          />
+        </If>
       </If>
     </View>
   )

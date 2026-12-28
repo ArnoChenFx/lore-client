@@ -607,7 +607,7 @@ fn preferences_path() -> Result<PathBuf, LoreCommandError> {
     Ok(config_directory()?.join("client-preferences.json"))
 }
 
-pub(crate) fn config_directory() -> Result<PathBuf, LoreCommandError> {
+pub fn config_directory() -> Result<PathBuf, LoreCommandError> {
     directories::BaseDirs::new()
         .map(|dirs| dirs.config_dir().join("com.arnochenfx.loreclient.native"))
         .ok_or_else(|| {

@@ -20,3 +20,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # 不把仓库内字体安装到操作系统，只从内存读取字形轮廓并绘制为 PNG。
 ttf-parser = "0.25"
 tiny-skia = "0.12"
+# 与 NSH 宿主共享同一套 syntect / two-face 版本，用于 TextMate 语法作用域分词与 16 套+自定义配色方案高亮。
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
+two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }

@@ -127,7 +127,10 @@ export function resetLayout(ui: UI) {
   ui.desk.save({
     primaryWidth: null,
     inspectorCollapsed: false,
-    stageSplit: 0.56,
+    localChangesDiffVisible: true,
+    revisionChangesDiffVisible: true,
+    stageSplit: 0.58,
+    localChangesCommitMessageHeight: 104,
     changesWidth: 385,
     browserWidth: 345
   })
