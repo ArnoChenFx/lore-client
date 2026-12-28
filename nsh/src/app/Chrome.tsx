@@ -1,0 +1,1049 @@
+import { View, Text, Scroll, Overlay, signal, computed, token, setColorScheme, colorScheme, type ViewRef } from 'nsh'
+import { Input } from 'nsh/base'
+import { currentWindow } from 'nsh/desktop'
+
+import { pathName, rail } from '../../../src/features/native-reader/layout'
+import { reorderProjects } from '../../../src/features/native-reader/navigation'
+import {
+  DEFAULT_REPOSITORY_ICON_ID,
+  REPOSITORY_ICON_IDS,
+  isRepositoryIconId
+} from '../../../src/shared/lib/repositoryIcons'
+import {
+  isRepositoryAccentColor,
+  REPOSITORY_TAB_COLOR_MATRIX,
+  repositoryAccentFromIndex
+} from '../../../src/shared/portable'
+import type { RepositoryIconId } from '../../../src/types'
+import { Count, Filter, Icon, Menu, Tool, type MenuItem, type Glyph } from '../ui/Surface'
+import { Hint, type UI } from '../ui/ui'
+import { useRead } from '../views/Preview'
+import { References } from '../views/References'
+import { resetLayout } from './Workspace'
+
+type Top = 'file' | 'view' | 'repository' | 'branch' | 'help'
+const top: Top[] = ['file', 'view', 'repository', 'branch', 'help']
+type Flyout = Top | 'projects' | 'pointers' | 'create'
+const titleLabels = { file: 'files', view: 'view', repository: 'repository', branch: 'branch', help: 'help' } as const
+export function changeTheme(ui: UI) {
+  const theme = colorScheme() === 'dark' ? 'light' : 'dark'
+  setColorScheme(theme)
+  ui.controller.configure({ theme })
+}
+export function changeLanguage(ui: UI) {
+  ui.controller.configure({ language: ui.language() === 'zh-CN' ? 'en-US' : 'zh-CN' })
+}
+
+function Projects(p: { ui: UI; close: () => void; add: () => void }) {
+  const { desk, word, t } = p.ui
+  const filter = signal('')
+  const menuPath = signal<string | null>(null)
+  const menuPoint = signal<{ x: number; y: number } | null>(null)
+  const renamePath = signal<string | null>(null)
+  const renameValue = signal('')
+  const menuSelection = computed(() => {
+    const path = menuPath(),
+      point = menuPoint()
+    return path && point ? { path, point } : null
+  })
+  const roots = computed(() =>
+    desk.options().openRoots.filter((path) => path.toLowerCase().includes(filter().trim().toLowerCase()))
+  )
+  const customization = (path: string) =>
+    (desk.options().repositoryTabCustomizations ?? []).find((item) => item.repositoryPath === path)
+  const displayName = (path: string) => customization(path)?.name || pathName(path)
+  const displayColor = (path: string, index: number) => {
+    const selected = customization(path)?.color
+    return isRepositoryAccentColor(selected) ? selected : repositoryAccentFromIndex(index)
+  }
+  function saveCustomization(
+    path: string,
+    patch: { name?: string | null; color?: string | null; icon?: RepositoryIconId | null }
+  ) {
+    const current = desk.options().repositoryTabCustomizations ?? []
+    const existing = current.find((item) => item.repositoryPath === path)
+    const name = patch.name === undefined ? existing?.name : patch.name?.trim().slice(0, 80) || undefined
+    const color =
+      patch.color === undefined ? existing?.color : isRepositoryAccentColor(patch.color) ? patch.color : undefined
+    let icon: RepositoryIconId | undefined = existing?.icon
+    if (patch.icon !== undefined)
+      icon = isRepositoryIconId(patch.icon) && patch.icon !== DEFAULT_REPOSITORY_ICON_ID ? patch.icon : undefined
+    const next = current.filter((item) => item.repositoryPath !== path)
+    if (name || color || icon) next.push({ repositoryPath: path, name, color, icon })
+    desk.save({ repositoryTabCustomizations: next })
+  }
+  function closeMenu() {
+    menuPath.set(null)
+    menuPoint.set(null)
+    renamePath.set(null)
+  }
+  function rename(path: string) {
+    renamePath.set(path)
+    renameValue.set(displayName(path))
+    menuPath.set(path)
+  }
+  function finishRename(path: string) {
+    saveCustomization(path, { name: renameValue() })
+    closeMenu()
+  }
+  const displayIcon = (path: string): RepositoryIconId => {
+    const icon = customization(path)?.icon
+    return isRepositoryIconId(icon) ? icon : DEFAULT_REPOSITORY_ICON_ID
+  }
+  const choose = (path: string) => {
+    closeMenu()
+    p.close()
+    if (path !== desk.root()) void desk.open(path)
+  }
+  function move(source: unknown, target: string, after: boolean) {
+    const original = desk.options().openRoots
+    const next = reorderProjects(original, source, target, after)
+    if (original !== next) desk.save({ openRoots: next })
+  }
+  return (
+    <View
+      testID="projects-picker"
+      style={{
+        width: 368,
+        padding: 7,
+        backgroundColor: token('sheet'),
+        borderColor: token('lineStrong'),
+        borderWidth: 1,
+        borderBottomLeftRadius: 5,
+        borderBottomRightRadius: 5
+      }}
+    >
+      <View
+        class="gap-2 flex-row items-center"
+        style={{ paddingBottom: 8, marginBottom: 7, borderBottomWidth: 1, borderColor: token('border') }}
+      >
+        <Filter
+          ui={p.ui}
+          id="project-filter"
+          value={filter()}
+          change={(s) => filter.set(s)}
+          label={t('filterRepositories')}
+          auto
+          submit={() => {
+            const path = roots()[0]
+            if (path) choose(path)
+          }}
+        />
+        <View
+          role="button"
+          focusable
+          accessibilityLabel={t('addRepositoryMenu')}
+          testID="add-repository"
+          onPress={p.add}
+          class="gap-1 px-2 flex-row items-center"
+          style={{
+            height: 28,
+            borderWidth: 1,
+            borderColor: token('lineStrong'),
+            borderRadius: 4,
+            backgroundColor: token('secondary')
+          }}
+          hoverStyle={{ borderColor: token('focus') }}
+          focusVisibleStyle={{ borderColor: token('focus') }}
+        >
+          <Icon name="plus" size={12} />
+          <Text class="text-foreground text-xs">{t('addRepositoryMenu')}</Text>
+          <Icon name="chevron-down" size={11} />
+        </View>
+      </View>
+      <Scroll style={{ maxHeight: 375 }}>
+        <Each of={roots()}>
+          {(path, index) => (
+            <View
+              testID={'repo-' + path()}
+              role="button"
+              focusable
+              accessibilityLabel={displayName(path())}
+              onPress={() => choose(path())}
+              onContextMenu={(e) => {
+                menuPath.set(path())
+                menuPoint.set(e.pagePosition)
+              }}
+              dragValue={path()}
+              canDrop={(source) =>
+                typeof source === 'string' && source !== path() && desk.options().openRoots.includes(source)
+              }
+              onDrop={(e) => move(e.value, path(), e.y >= e.height / 2)}
+              onKeyDown={(e) => {
+                if (!e.modifiers.alt || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
+                const down = e.key === 'ArrowDown'
+                const target = roots()[index() + (down ? 1 : -1)]
+                if (target) move(path(), target, down)
+              }}
+              tooltip={<Hint text={t('repositorySortHint')} />}
+              class="gap-2 flex-row items-center"
+              style={{
+                height: 42,
+                paddingHorizontal: 8,
+                borderRadius: 4,
+                backgroundColor: path() === desk.root() ? token('chosen') : 'transparent'
+              }}
+              hoverStyle={{ backgroundColor: token('hover') }}
+              focusVisibleStyle={{ backgroundColor: token('chosen') }}
+            >
+              <View
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: 4,
+                  backgroundColor: displayColor(path(), index())
+                }}
+              />
+              <Icon name={displayIcon(path())} />
+              <View class="flex-1">
+                <Text style={{ color: token('foreground'), fontSize: 13, fontWeight: '600', numberOfLines: 1 }}>
+                  {displayName(path())}
+                </Text>
+                <Text
+                  style={{
+                    color: token('muted-foreground'),
+                    fontSize: 11,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis-start'
+                  }}
+                >
+                  {path()}
+                </Text>
+              </View>
+              <If when={path() === desk.root()}>
+                <Icon name="check" tone="brand" />
+              </If>
+              <Tool
+                id={'close-' + path()}
+                label={word('closeTab')}
+                icon="x"
+                size={12}
+                width={18}
+                onPress={() => {
+                  p.close()
+                  void desk.closeTab(path())
+                }}
+              />
+            </View>
+          )}
+        </Each>
+      </Scroll>
+      <If when={!roots().length}>
+        <Text class="p-3 text-muted-foreground text-xs">{t('nativeNoMatches')}</Text>
+      </If>
+      <If when={menuSelection()}>
+        {(selection) => {
+          const path = selection().path
+          const custom = customization(path)
+          const items: MenuItem[] = [
+            {
+              id: 'tab-close',
+              label: t('closeRepositoryTab'),
+              icon: 'x',
+              run: () => {
+                closeMenu()
+                p.close()
+                void desk.closeTab(path)
+              }
+            },
+            {
+              id: 'tab-close-others',
+              label: t('closeOtherRepositoryTabs'),
+              icon: 'files',
+              disabled: roots().length <= 1,
+              run: () => {
+                closeMenu()
+                p.close()
+                desk.save({ openRoots: [path] })
+                if (desk.root() !== path) void desk.open(path)
+              }
+            },
+            {
+              id: 'tab-close-all',
+              label: t('closeAllRepositoryTabs'),
+              icon: 'x',
+              separate: true,
+              run: () => {
+                closeMenu()
+                p.close()
+                void desk.closeAllTabs()
+              }
+            },
+            {
+              id: 'tab-rename',
+              label: t('renameRepositoryTab'),
+              icon: 'pencil',
+              separate: true,
+              run: () => rename(path)
+            }
+          ]
+          if (custom?.name) {
+            items.push({
+              id: 'tab-restore-name',
+              label: t('restoreRepositoryTabName'),
+              icon: 'history',
+              run: () => {
+                saveCustomization(path, { name: null })
+                closeMenu()
+              }
+            })
+          }
+          return (
+            <Menu
+              anchor={selection().point}
+              id="repository-tab-menu"
+              width={260}
+              close={closeMenu}
+              items={items}
+              keyboard
+            >
+              <View style={{ padding: 8, borderTopWidth: 1, borderColor: token('border') }}>
+                <Text style={{ fontSize: 11, color: token('muted-foreground'), marginBottom: 6 }}>
+                  {t('repositoryTabColor')}
+                </Text>
+                <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
+                  <Each of={REPOSITORY_TAB_COLOR_MATRIX.flat()} key={(color) => color}>
+                    {(color) => (
+                      <View
+                        role="button"
+                        focusable
+                        testID={'repository-tab-color-' + color().slice(1)}
+                        accessibilityLabel={color()}
+                        style={{
+                          width: 22,
+                          height: 22,
+                          borderRadius: 11,
+                          backgroundColor: color(),
+                          borderWidth: 2,
+                          borderColor: custom?.color === color() ? token('foreground') : 'transparent'
+                        }}
+                        hoverStyle={{ borderColor: token('foreground') }}
+                        focusVisibleStyle={{ borderColor: token('focus') }}
+                        onPress={() => {
+                          saveCustomization(path, { color: color() })
+                          closeMenu()
+                        }}
+                      />
+                    )}
+                  </Each>
+                </View>
+                <View
+                  role="button"
+                  focusable
+                  testID="repository-tab-color-auto"
+                  accessibilityLabel={t('automaticRepositoryTabColor')}
+                  class="gap-2 flex-row items-center"
+                  style={{ height: 30, marginTop: 7, borderTopWidth: 1, borderColor: token('border') }}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                  onPress={() => {
+                    saveCustomization(path, { color: null })
+                    closeMenu()
+                  }}
+                >
+                  <Icon name="history" size={14} />
+                  <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+                    {t('automaticRepositoryTabColor')}
+                  </Text>
+                  <If when={!custom?.color}>
+                    <Icon name="check" tone="brand" size={14} />
+                  </If>
+                </View>
+                <Text style={{ fontSize: 11, color: token('muted-foreground'), marginTop: 10, marginBottom: 6 }}>
+                  {t('workspaceIcon')}
+                </Text>
+                <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
+                  <Each of={REPOSITORY_ICON_IDS} key={(icon) => icon}>
+                    {(icon) => {
+                      const iconId = icon() as RepositoryIconId
+                      return (
+                        <View
+                          role="button"
+                          focusable
+                          testID={'repository-tab-icon-' + iconId}
+                          accessibilityLabel={t('workspaceIcon') + ' · ' + iconId}
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: 4,
+                            borderWidth: 1,
+                            borderColor: displayIcon(path) === iconId ? token('foreground') : token('border'),
+                            backgroundColor: displayIcon(path) === iconId ? token('accent') : token('secondary')
+                          }}
+                          hoverStyle={{ borderColor: token('focus'), backgroundColor: token('hover') }}
+                          focusVisibleStyle={{ borderColor: token('focus'), backgroundColor: token('chosen') }}
+                          onPress={() => {
+                            saveCustomization(path, { icon: iconId })
+                            closeMenu()
+                          }}
+                        >
+                          <Icon name={iconId} size={15} />
+                        </View>
+                      )
+                    }}
+                  </Each>
+                </View>
+                <View
+                  role="button"
+                  focusable
+                  testID="repository-tab-icon-auto"
+                  accessibilityLabel={t('automaticWorkspaceIcon')}
+                  class="gap-2 flex-row items-center"
+                  style={{ height: 30, marginTop: 7, borderTopWidth: 1, borderColor: token('border') }}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                  onPress={() => {
+                    saveCustomization(path, { icon: null })
+                    closeMenu()
+                  }}
+                >
+                  <Icon name="history" size={14} />
+                  <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+                    {t('automaticWorkspaceIcon')}
+                  </Text>
+                  <If when={!custom?.icon}>
+                    <Icon name="check" tone="brand" size={14} />
+                  </If>
+                </View>
+                <If when={renamePath() === path}>
+                  <View class="gap-2" style={{ paddingTop: 7, borderTopWidth: 1, borderColor: token('border') }}>
+                    <Input
+                      testID="repository-tab-rename"
+                      value={renameValue()}
+                      accessibilityLabel={t('renameRepositoryTab')}
+                      autoCorrect={false}
+                      style={{
+                        height: 30,
+                        paddingHorizontal: 8,
+                        borderWidth: 1,
+                        borderRadius: 3,
+                        borderColor: token('border'),
+                        color: token('foreground'),
+                        backgroundColor: token('input'),
+                        fontSize: 12
+                      }}
+                      focusStyle={{ borderColor: token('focus') }}
+                      hoverStyle={{ borderColor: token('focus') }}
+                      onChange={(e) => renameValue.set(e.value)}
+                      onSubmit={() => finishRename(path)}
+                    />
+                    <View
+                      role="button"
+                      focusable
+                      accessibilityLabel={word('save')}
+                      class="items-center justify-center"
+                      style={{
+                        height: 28,
+                        borderWidth: 1,
+                        borderRadius: 3,
+                        borderColor: token('focus'),
+                        backgroundColor: token('primary')
+                      }}
+                      hoverStyle={{ backgroundColor: token('primaryHover') }}
+                      onPress={() => finishRename(path)}
+                    >
+                      <Text style={{ fontSize: 12, color: token('primary-foreground') }}>{word('save')}</Text>
+                    </View>
+                  </View>
+                </If>
+              </View>
+            </Menu>
+          )
+        }}
+      </If>
+    </View>
+  )
+}
+
+export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
+  const { t, desk, word, state, controller, command } = p.ui
+  const win = currentWindow()
+  const active = signal<Flyout | null>(null)
+  const keyboard = signal(false)
+  const anchors = new Map<Flyout, ViewRef>()
+  const busy = () => !!desk.busy() || state().busy === 'opening'
+  const close = () => active.set(null)
+  // Windows 可能在新按钮已经打开面板后才送达旧浮层的外部点击。只允许关闭事件所属的那一层。
+  const dismiss = (owner: Flyout) => () => {
+    if (active() === owner) active.set(null)
+  }
+  const open = (menu: Flyout, byKey = false) => {
+    keyboard.set(byKey)
+    active.set(active() === menu ? null : menu)
+  }
+  const root = desk.root
+  const name = () => pathName(root())
+  const branch = () => state().workspace?.branch || t('noAttachedBranch')
+  const side = () => state().prefs.sidebar
+  const pinned = () => controller.configure({ sidebar: !side() })
+  const remote = () => state().workspace?.remoteState ?? 'local'
+  const maximize = () => win.setMode(win.state()?.mode === 'maximized' ? 'normal' : 'maximized')
+  const popup = (kind: 'settings' | 'about' | 'activity' | 'commands' | 'search' | 'tools') => desk.popup.set({ kind })
+  const create = (tag: boolean) => {
+    const ws = state().workspace
+    if (!ws?.head) return
+    if (tag) desk.form('lore_tag_create', { branch: ws.branch, revision: ws.head }, ['branch', 'revision'])
+    else
+      desk.form('lore_branch_create_from', { branch: '', sourceBranch: ws.branch, sourceRevision: ws.head }, [
+        'sourceBranch',
+        'sourceRevision'
+      ])
+  }
+  const cycle = (id: Top, direction: number) => {
+    keyboard.set(true)
+    active.set(top[(top.indexOf(id) + direction + top.length) % top.length])
+  }
+  function items(id: Top | 'create'): MenuItem[] {
+    const unavailable = !root() || p.welcome || busy()
+    switch (id) {
+      case 'file':
+        return [
+          { id: 'open-local', label: t('openLocalRepository'), run: p.choose },
+          {
+            id: 'open-server',
+            label: t('browseOrCloneRemoteRepositories_2'),
+            run: () => desk.form('lore_repository_list')
+          },
+          { id: 'file-new', label: word('newTab'), run: () => desk.showingPicker.set(true) },
+          {
+            id: 'file-close',
+            label: t('closeRepositoryTab'),
+            run: () => void desk.closeTab(root()),
+            disabled: unavailable
+          },
+          { id: 'file-settings', separate: true, label: t('optionsEllipsis'), run: () => popup('settings') }
+        ]
+      case 'view':
+        return [
+          { id: 'toggle-theme', label: t('toggleDarkLightTheme'), run: () => changeTheme(p.ui) },
+          { id: 'sidebar', label: t('showBranchSidebar'), checked: side(), run: pinned },
+          { id: 'reset-layout', label: t('restoreDefaultPaneWidths'), run: () => resetLayout(p.ui) },
+          { id: 'palette', separate: true, label: t('openCommandPalette'), run: () => popup('commands') },
+          { id: 'window-minimize', separate: true, label: t('minimize'), run: () => win.minimize() },
+          { id: 'window-maximize', label: t('maximizeRestore'), run: maximize }
+        ]
+      case 'repository':
+        return [
+          {
+            id: 'menu-sync',
+            label: t('syncCurrentRepository'),
+            disabled: unavailable || !!desk.status()?.conflict,
+            run: () => desk.form('lore_sync')
+          },
+          { id: 'menu-push', label: t('pushCurrentBranch'), disabled: unavailable, run: () => desk.form('lore_push') },
+          { id: 'refresh', label: t('refresh'), disabled: unavailable, separate: true, run: () => void desk.refresh() },
+          {
+            id: 'verify',
+            label: t('verifyRepositoryStatus'),
+            disabled: unavailable,
+            run: () => desk.form('lore_repository_verify')
+          },
+          {
+            id: 'repo-settings',
+            label: t('settingsMenuItem'),
+            disabled: unavailable,
+            separate: true,
+            run: () => popup('tools')
+          }
+        ]
+      case 'branch':
+        return [
+          {
+            id: 'all-branches',
+            label: t('branchOverview'),
+            disabled: unavailable,
+            run: () => desk.showOverview('allBranches')
+          },
+          { id: 'all-tags', label: t('tagList'), disabled: unavailable, run: () => desk.showOverview('allTags') },
+          {
+            id: 'new-branch',
+            label: t('newBranch_2'),
+            disabled: unavailable || !state().workspace?.head,
+            separate: true,
+            run: () => create(false)
+          },
+          {
+            id: 'new-tag',
+            label: t('newTag_2'),
+            disabled: unavailable || !state().workspace?.head,
+            run: () => create(true)
+          }
+        ]
+      case 'help':
+        return [
+          { id: 'about-menu', label: t('aboutLoreClient'), run: () => popup('about') },
+          { id: 'operations', label: t('viewOperationHistory'), run: () => popup('activity') }
+        ]
+      case 'create':
+        return [
+          { id: 'new-tab', label: word('newTab'), run: () => desk.showingPicker.set(true) },
+          { id: 'add-folder', label: t('openLocalRepository'), run: p.choose },
+          { id: 'add-clone', label: word('clone'), run: () => desk.form('lore_repository_clone') },
+          { id: 'add-init', label: word('initialize'), run: () => desk.form('lore_repository_initialize') }
+        ]
+    }
+  }
+  return (
+    <View>
+      <View
+        testID="titlebar"
+        class="flex-row items-center"
+        style={{
+          height: 30,
+          paddingLeft: 5,
+          backgroundColor: token('chrome'),
+          borderBottomWidth: 1,
+          borderColor: token('lineSoft')
+        }}
+      >
+        <Each of={top}>
+          {(item) => (
+            <View
+              ref={(node) => anchors.set(item(), node)}
+              testID={'menu-' + item()}
+              role="button"
+              focusable
+              accessibilityLabel={t(titleLabels[item()])}
+              accessibilityState={{ expanded: active() === item() }}
+              onPress={(e) => open(item(), e.clickCount === 0)}
+              onMouseEnter={() => {
+                const id = active()
+                if (id && top.some((k) => k === id) && id !== item()) active.set(item())
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown' && !active()) open(item(), true)
+                if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') cycle(item(), e.key === 'ArrowRight' ? 1 : -1)
+              }}
+              style={{
+                height: 29,
+                paddingHorizontal: 8,
+                justifyContent: 'center',
+                backgroundColor: active() === item() ? token('accent') : 'transparent'
+              }}
+              hoverStyle={{ backgroundColor: token('chrome-hover') }}
+              focusVisibleStyle={{ backgroundColor: token('chosen') }}
+            >
+              <Text class="text-foreground" style={{ fontSize: 12 }}>
+                {t(titleLabels[item()])}
+              </Text>
+            </View>
+          )}
+        </Each>
+        <View
+          desktop={{ windowDrag: true }}
+          class="gap-2 flex-1 flex-row items-center justify-center"
+          style={{ height: 29 }}
+        >
+          <Icon name="panels-top-left" tone="faint" size={13} />
+          <Text class="text-foreground text-xs font-semibold">Lore</Text>
+          <If when={!p.welcome}>
+            <Text class="text-muted-foreground text-xs" style={{ maxWidth: 275, numberOfLines: 1 }}>
+              {'/  ' + name()}
+            </Text>
+          </If>
+        </View>
+        <If when={!p.welcome}>
+          <View class="gap-1 px-2 flex-row items-center">
+            <View
+              style={{
+                width: 5,
+                height: 5,
+                borderRadius: 3,
+                backgroundColor: token(
+                  remote() === 'online' ? 'success' : remote() === 'local' ? 'muted-foreground' : 'alert'
+                )
+              }}
+            />
+            <Text style={{ fontSize: 10, color: token('soft') }}>
+              {t(
+                (
+                  {
+                    online: 'remoteAvailable',
+                    local: 'localMode',
+                    unauthorized: 'remoteAuthenticationRequired',
+                    offline: 'offline'
+                  } as const
+                )[remote()]
+              )}
+            </Text>
+          </View>
+        </If>
+        <If when={p.welcome}>
+          <Tool
+            id="language"
+            label={t('nativeLanguage')}
+            icon="globe"
+            width={30}
+            onPress={() => changeLanguage(p.ui)}
+          />
+        </If>
+        <Tool
+          id="theme"
+          icon={colorScheme() === 'dark' ? 'sun' : 'moon'}
+          width={29}
+          label={t(colorScheme() === 'dark' ? 'switchToLightTheme' : 'switchToDarkTheme')}
+          onPress={() => changeTheme(p.ui)}
+        />
+        <View class="flex-row items-center">
+          <Tool id="activity" icon="bell" width={29} label={t('operationHistory')} onPress={() => popup('activity')} />
+          <If when={desk.busy() ? 1 : 0}>
+            {(count) => (
+              <View style={{ marginLeft: -8, marginRight: 4, pointerEvents: 'none' }}>
+                <Count value={count()} blue />
+              </View>
+            )}
+          </If>
+        </View>
+        <Tool
+          id="about"
+          icon="circle-question-mark"
+          width={29}
+          label={t('aboutLoreClient')}
+          onPress={() => popup('about')}
+        />
+        <If when={p.welcome}>
+          <Tool id="settings" label={t('clientSettings')} icon="sliders-horizontal" onPress={() => popup('settings')} />
+        </If>
+        <Each of={['minimize', 'maximize', 'close'] as const}>
+          {(key) => (
+            <View
+              desktop={{ windowControl: key() }}
+              testID={'caption-' + key()}
+              role="button"
+              accessibilityLabel={t(
+                ({ minimize: 'minimizeWindow', maximize: 'maximizeOrRestoreWindow', close: 'closeWindow' } as const)[
+                  key()
+                ]
+              )}
+              tooltip={
+                <Hint
+                  text={t(
+                    (
+                      { minimize: 'minimizeWindow', maximize: 'maximizeOrRestoreWindow', close: 'closeWindow' } as const
+                    )[key()]
+                  )}
+                />
+              }
+              style={{ height: 29, width: 44, alignItems: 'center', justifyContent: 'center' }}
+              hoverStyle={{ backgroundColor: token(key() === 'close' ? 'red' : 'hover') }}
+            >
+              <Icon
+                name={
+                  key() === 'minimize'
+                    ? 'minus'
+                    : key() === 'close'
+                      ? 'x'
+                      : win.state()?.mode === 'maximized'
+                        ? 'minimize-2'
+                        : 'maximize-2'
+                }
+                size={13}
+              />
+            </View>
+          )}
+        </Each>
+      </View>
+      <If when={!p.welcome}>
+        <View
+          testID="toolbar"
+          class="flex-row items-center"
+          style={{ height: 46, backgroundColor: token('chrome'), borderBottomWidth: 1, borderColor: token('border') }}
+        >
+          {/* 桌面菜单在鼠标按下时切换锚点，避免旧层卸载使整次点击被取消。键盘和辅助技术只发出默认激活。 */}
+          <Each of={side() ? (['projects'] as const) : (['projects', 'pointers'] as const)}>
+            {(kind) => (
+              <View onFocusOut={dismiss(kind())}>
+                {/* 锚点和浮层属于同一焦点范围。输入框将焦点交还锚点时不能先关闭再重新打开。 */}
+                <View
+                  role="button"
+                  focusable
+                  testID={kind() === 'projects' ? 'switch-repository' : 'current-branch'}
+                  ref={(r) => anchors.set(kind(), r)}
+                  accessibilityLabel={t(kind() === 'projects' ? 'currentRepository' : 'currentBranch')}
+                  accessibilityState={{ expanded: active() === kind() }}
+                  tooltip={<Hint text={kind() === 'projects' ? root() : branch()} />}
+                  class="flex-row items-center"
+                  style={{
+                    width:
+                      kind() === 'projects' ? (side() ? state().prefs.sidebarWidth + 1 : rail.repository) : rail.branch,
+                    height: 45,
+                    paddingLeft: 16,
+                    paddingRight: 11,
+                    gap: 13,
+                    borderRightWidth: 1,
+                    borderColor: token('border'),
+                    backgroundColor: active() === kind() ? token('sheet') : 'transparent'
+                  }}
+                  hoverStyle={{ backgroundColor: token('chrome-hover') }}
+                  focusVisibleStyle={{ backgroundColor: token('accent') }}
+                  onPressDown={(e) => {
+                    if (e.clickCount > 0) open(kind())
+                  }}
+                  onPress={(e) => {
+                    if (e.clickCount === 0) open(kind(), true)
+                  }}
+                >
+                  <Icon
+                    name={
+                      kind() === 'projects'
+                        ? (() => {
+                            const customIcon = (desk.options().repositoryTabCustomizations ?? []).find(
+                              (item) => item.repositoryPath === root()
+                            )?.icon
+                            return isRepositoryIconId(customIcon) ? customIcon : DEFAULT_REPOSITORY_ICON_ID
+                          })()
+                        : 'git-branch'
+                    }
+                    size={16}
+                  />
+                  <View class="flex-1">
+                    <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
+                      {t(kind() === 'projects' ? 'currentRepository' : 'currentBranch')}
+                    </Text>
+                    <View class="gap-1 flex-row items-center">
+                      <If when={kind() === 'projects'}>
+                        <View
+                          style={{
+                            height: 7,
+                            width: 7,
+                            borderRadius: 4,
+                            backgroundColor: (() => {
+                              const selectedColor = (desk.options().repositoryTabCustomizations ?? []).find(
+                                (item) => item.repositoryPath === root()
+                              )?.color
+                              if (isRepositoryAccentColor(selectedColor)) return selectedColor
+                              const idx = Math.max(0, desk.options().openRoots.indexOf(root()))
+                              return repositoryAccentFromIndex(idx)
+                            })()
+                          }}
+                        />
+                      </If>
+                      <Text
+                        class="text-foreground font-semibold"
+                        style={{ fontSize: 14, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}
+                      >
+                        {kind() === 'projects'
+                          ? (desk.options().repositoryTabCustomizations ?? []).find(
+                              (item) => item.repositoryPath === root()
+                            )?.name || name()
+                          : branch()}
+                      </Text>
+                    </View>
+                  </View>
+                  <Icon name={active() === kind() ? 'chevron-up' : 'chevron-down'} size={13} tone="muted-foreground" />
+                </View>
+                <If when={active() === kind()}>
+                  <Overlay
+                    anchor={anchors.get(kind())}
+                    align="start"
+                    onPressOutside={dismiss(kind())}
+                    onCancel={dismiss(kind())}
+                  >
+                    <If
+                      when={kind() === 'projects'}
+                      else={
+                        <View
+                          testID="branch-picker"
+                          style={{
+                            width: 368,
+                            height: 520,
+                            backgroundColor: token('sheet'),
+                            borderWidth: 1,
+                            borderColor: token('lineStrong'),
+                            borderBottomLeftRadius: 5,
+                            borderBottomRightRadius: 5
+                          }}
+                        >
+                          <References ui={p.ui} popup dismiss={close} />
+                        </View>
+                      }
+                    >
+                      <Projects ui={p.ui} close={close} add={() => open('create')} />
+                    </If>
+                  </Overlay>
+                </If>
+              </View>
+            )}
+          </Each>
+          <Each of={['sync', 'push'] as const}>
+            {(action) => {
+              const count = () => (action() === 'sync' ? state().workspace?.behind : state().workspace?.ahead)
+              return (
+                <View
+                  class="gap-1 flex-row items-center justify-center"
+                  testID={action()}
+                  role="button"
+                  focusable
+                  accessibilityLabel={t(action() === 'sync' ? 'syncCurrentRepository' : 'pushCurrentBranch')}
+                  disabled={busy() || (action() === 'sync' && !!desk.status()?.conflict)}
+                  style={{
+                    height: 45,
+                    width: rail[action()],
+                    borderRightWidth: 1,
+                    borderColor: token('border'),
+                    backgroundColor: (count() ?? 0) > 0 ? token('brandSurface') : 'transparent'
+                  }}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+                  onPress={() => desk.form(action() === 'sync' ? 'lore_sync' : 'lore_push')}
+                >
+                  <Icon
+                    name={action() === 'sync' ? 'arrow-down' : 'arrow-up'}
+                    tone={(count() ?? 0) > 0 ? 'brand' : 'soft'}
+                    size={15}
+                  />
+                  <Text class="text-foreground text-xs font-semibold">{t(action())}</Text>
+                  <If when={count()}>{(value) => <Count value={value()} blue />}</If>
+                </View>
+              )
+            }}
+          </Each>
+          <View class="flex-1" />
+          <Tool
+            id="show-project"
+            label={t('openProjectDirectory')}
+            icon="folder-open"
+            tone="soft"
+            width={42}
+            height={34}
+            size={16}
+            onPress={() => void desk.execute('lore_open_workspace', { repositoryPath: root() })}
+          />
+          <View style={{ height: 23, width: 1, backgroundColor: token('border'), marginHorizontal: 9 }} />
+          <View
+            testID="commands"
+            role="button"
+            focusable
+            accessibilityLabel={t('openCommandPalette')}
+            class="gap-1 px-2 flex-row items-center"
+            style={{ height: 32, borderRadius: 4 }}
+            hoverStyle={{ backgroundColor: token('hover') }}
+            focusVisibleStyle={{ backgroundColor: token('chosen') }}
+            onPress={() => popup('commands')}
+          >
+            <Icon name="command" size={15} />
+            <Text class="text-xs" style={{ color: token('soft') }}>
+              {t('command')}
+            </Text>
+          </View>
+          <Tool
+            id="search"
+            width={46}
+            height={34}
+            size={16}
+            tone="soft"
+            label={t('globalSearch')}
+            icon="search"
+            onPress={() => popup('search')}
+          />
+          <Tool
+            id="server"
+            width={50}
+            height={34}
+            size={16}
+            tone="soft"
+            label={t('serverSettings')}
+            icon="cloud-cog"
+            onPress={() => desk.form('lore_repository_list')}
+          />
+          <Tool
+            id="settings"
+            width={50}
+            height={34}
+            size={16}
+            tone="soft"
+            label={t('clientSettings')}
+            icon="sliders-horizontal"
+            onPress={() => popup('settings')}
+          />
+          <View style={{ width: 6 }} />
+        </View>
+      </If>
+      <Each of={active() && active() !== 'projects' && active() !== 'pointers' ? [active()!] : []} key={(id) => id}>
+        {(key) => (
+          <Menu
+            anchor={anchors.get(key() === 'create' ? 'projects' : key())!}
+            id={'popup-' + key()}
+            close={dismiss(key())}
+            items={items(key() as Top | 'create')}
+            keyboard={keyboard()}
+            switchMenu={(dir) => cycle(key() as Top, dir)}
+          />
+        )}
+      </Each>
+    </View>
+  )
+}
+
+export function StatusBar(p: { ui: UI; pending: string }) {
+  const { t, word, desk, state, command } = p.ui
+  const remote = () => state().workspace?.remoteState ?? 'local'
+  const info = useRead(
+    () => true,
+    async () => (await p.ui.gateway.call('lore_runtime_info', {})).value as { libraryVersion: string }
+  )
+  const cell = (icon: Glyph, text: string, action: () => void) => (
+    <View
+      class="gap-1 flex-row items-center"
+      role="button"
+      focusable
+      accessibilityLabel={text}
+      tooltip={<Hint text={text} />}
+      style={{ paddingHorizontal: 9, height: 24, borderRightWidth: 1, borderColor: token('lineSoft') }}
+      onPress={action}
+      hoverStyle={{ backgroundColor: token('hover') }}
+      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+    >
+      <Icon name={icon} size={12} tone="muted-foreground" />
+      <Text style={{ fontSize: 10, color: token('soft'), numberOfLines: 1, maxWidth: 295 }}>{text}</Text>
+    </View>
+  )
+  const conflictLabel = () => {
+    const snap = desk.status()
+    if (!snap?.conflict) return t('noActiveConflicts')
+    const unresolved =
+      snap.changes.filter((f) => f.conflictUnresolved).length + (snap.conflict.linkConflicts?.length ?? 0)
+    if (unresolved > 0) return `${word('conflicting')} (${unresolved})`
+    return word('resolved')
+  }
+  return (
+    <View
+      testID="statusbar"
+      class="flex-row items-center"
+      style={{ height: 25, backgroundColor: token('chrome'), borderTopWidth: 1, borderColor: token('border') }}
+    >
+      <If when={!!desk.root()}>
+        {cell('git-branch', state().workspace?.branch || t('noAttachedBranch'), () => desk.showOverview('allBranches'))}
+        {cell(
+          'cloud',
+          t(
+            (
+              {
+                online: 'remoteAuthorized',
+                offline: 'offline',
+                unauthorized: 'remoteAuthenticationRequired',
+                local: 'localMode'
+              } as const
+            )[remote()]
+          ),
+          () => desk.popup.set({ kind: 'settings', page: 'accounts' })
+        )}
+      </If>
+      {cell(
+        'activity',
+        desk.busy()
+          ? command(desk.busy()!) + ' ' + word('running') + (desk.progress() ? ' · ' + desk.progress() : '')
+          : p.pending || t('idle'),
+        () => desk.popup.set({ kind: 'activity' })
+      )}
+      <View class="flex-1" />
+      <If when={!!desk.root()}>
+        {cell('database', t('storeIsManagedByLoreCore'), () => desk.popup.set({ kind: 'tools' }))}
+        {cell('lock-keyhole', conflictLabel(), () => desk.activate('changes'))}
+      </If>
+      <Text style={{ fontSize: 10, color: token('muted-foreground'), paddingHorizontal: 10 }}>
+        {'Lore Core ' + (info.value()?.libraryVersion ?? t('checking'))}
+      </Text>
+    </View>
+  )
+}

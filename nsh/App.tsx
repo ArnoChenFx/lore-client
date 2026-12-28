@@ -5,7 +5,7 @@ import { Window } from 'nsh/desktop'
 import { createGateway } from '../src/services/lore/nativeGateway'
 import { nativeReader } from '../src/services/lore/nativeReader'
 import icon from './assets/lore.png'
-import { ReaderApp } from './ReaderApp'
+import { ReaderApp } from './src/app/ReaderApp'
 
 // 单独的原生窗口，既不加载 React 入口，也不创建用于承载旧界面的 WebView。
 const reader = nativeReader(LoreReader)
