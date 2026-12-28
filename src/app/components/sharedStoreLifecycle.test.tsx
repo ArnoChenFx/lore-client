@@ -54,6 +54,16 @@ vi.doMock('react', () => ({
     if (!sameDependencies(previous?.dependencies, dependencies)) hooks.slots[index] = { dependencies, callback }
     return (hooks.slots[index] as { callback: T }).callback
   },
+  // 展开的 reactActual 会带入需要渲染分发器的真实 useMemo，这里必须由测试容器接管。
+  useMemo: <T,>(factory: () => T, dependencies: readonly unknown[]) => {
+    const hooks = currentHooks
+    const index = hooks.cursor++
+    const previous = hooks.slots[index] as { dependencies: readonly unknown[]; value: T } | undefined
+    if (previous && sameDependencies(previous.dependencies, dependencies)) return previous.value
+    const value = factory()
+    hooks.slots[index] = { dependencies, value }
+    return value
+  },
   useEffect: (effect: () => void | (() => void), dependencies?: readonly unknown[]) => {
     const hooks = currentHooks
     const index = hooks.cursor++

@@ -4,7 +4,9 @@
 //! 同级；解析层允许标准 JSONC 注释与尾随逗号，兼容常见 VS Code 主题文件，同时限制文件体积
 //! 与数量并阻止路径穿越。
 
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +19,7 @@ use crate::lore_adapter::LoreCommandError;
 const COLOR_SCHEMES_DIR_NAME: &str = "color-schemes";
 const MAX_COLOR_SCHEME_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_COLOR_SCHEME_FILES: usize = 128;
+const MAX_UNIQUE_SCHEME_ATTEMPTS: usize = 1000;
 const MAX_SCHEME_SLUG_LEN: usize = 80;
 const MAX_SCHEME_NAME_LEN: usize = 120;
 
@@ -59,14 +62,14 @@ fn color_schemes_directory(app: &AppHandle) -> Result<PathBuf, LoreCommandError>
     Ok(config_dir.join(COLOR_SCHEMES_DIR_NAME))
 }
 
-/// 读取配置目录中的全部自定义配色方案；目录尚不存在时返回空列表，不额外创建空目录。
+/// 读取配置目录中的自定义配色方案，超出数量上限的多余 JSON 会以告警报告；目录尚不存在时返回空列表，不额外创建空目录。
 #[tauri::command]
 pub fn color_schemes_list(app: AppHandle) -> Result<CustomColorSchemeListResult, LoreCommandError> {
     let directory = color_schemes_directory(&app)?;
     list_color_schemes_in_dir(&directory)
 }
 
-/// 导入一份本地 VS Code / TextMate `.json` 主题到客户端配置目录，同名文件执行原子替换。
+/// 导入一份本地 VS Code / TextMate `.json` 主题到客户端配置目录；文件名已被占用时不覆盖，改用 `-2`、`-3` 等后缀。
 #[tauri::command]
 pub fn color_schemes_import(
     app: AppHandle,
@@ -132,16 +135,12 @@ fn list_color_schemes_in_dir(
     let mut json_paths = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-            && path.is_file()
-        {
+        if is_json_scheme_file(&path) {
             json_paths.push(path);
         }
     }
     json_paths.sort();
+    let total_json_files = json_paths.len();
 
     let mut schemes = Vec::new();
     let mut warnings = Vec::new();
@@ -158,6 +157,15 @@ fn list_color_schemes_in_dir(
                 reason: error.message,
             }),
         }
+    }
+    if total_json_files > MAX_COLOR_SCHEME_FILES {
+        warnings.push(ColorSchemeLoadWarning {
+            file_name: COLOR_SCHEMES_DIR_NAME.to_owned(),
+            reason: format!(
+                "The color schemes folder holds {total_json_files} JSON files, but only the first {MAX_COLOR_SCHEME_FILES} are loaded; {} were skipped. Remove unused color schemes to load the rest.",
+                total_json_files - MAX_COLOR_SCHEME_FILES
+            ),
+        });
     }
     schemes.sort_by(|left, right| {
         left.name
@@ -195,7 +203,6 @@ fn import_color_scheme_to_dir(
         )
     })?;
 
-    let destination = directory.join(&parsed.file_name);
     // 落盘写入清洗后的标准 JSON，保证再次读取与外部工具编辑都不受非标准语法影响。
     let serialized = serde_json::to_string_pretty(&parsed.theme_json).map_err(|error| {
         LoreCommandError::new(
@@ -203,17 +210,84 @@ fn import_color_scheme_to_dir(
             format!("Failed to serialize color scheme: {error}"),
         )
     })?;
-    write_file_atomically(&destination, format!("{serialized}\n").as_bytes()).map_err(|error| {
-        LoreCommandError::new(
-            "color_scheme_write_failed",
-            format!(
-                "Failed to write color scheme to {}: {error}",
-                destination.display()
-            ),
-        )
-    })?;
+    let destination = claim_unique_scheme_file(directory, &slug)?;
+    let imported = write_file_atomically(&destination, format!("{serialized}\n").as_bytes())
+        .map_err(|error| {
+            LoreCommandError::new(
+                "color_scheme_write_failed",
+                format!(
+                    "Failed to write color scheme to {}: {error}",
+                    destination.display()
+                ),
+            )
+        })
+        .and_then(|()| load_color_scheme_file(&destination));
+    if imported.is_err() {
+        let _ = fs::remove_file(&destination);
+    }
+    imported
+}
 
-    load_color_scheme_file(&destination)
+fn is_json_scheme_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        && path.is_file()
+}
+
+fn existing_scheme_stems(directory: &Path) -> HashSet<String> {
+    fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| is_json_scheme_file(path))
+        .filter_map(|path| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+/// 先尝试原始 slug，冲突时依次使用 `slug-2`、`slug-3`……。占用判断同时覆盖扩展名大小写不同的同名文件，
+/// 并以 `create_new` 原子占位，避免并发导入抢到同一个文件名、也避免覆盖已有方案。
+fn claim_unique_scheme_file(directory: &Path, slug: &str) -> Result<PathBuf, LoreCommandError> {
+    let taken_stems = existing_scheme_stems(directory);
+    for ordinal in 1..=MAX_UNIQUE_SCHEME_ATTEMPTS {
+        let stem = unique_scheme_stem(slug, ordinal);
+        if taken_stems.contains(&stem) {
+            continue;
+        }
+        let path = directory.join(format!("{stem}.json"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(LoreCommandError::new(
+                    "color_scheme_write_failed",
+                    format!(
+                        "Failed to create color scheme file {}: {error}",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Err(LoreCommandError::new(
+        "color_scheme_name_exhausted",
+        format!("No free file name is available for the color scheme {slug}"),
+    ))
+}
+
+/// 后缀会占用 slug 的长度预算，因此基础名需要截断，保证生成的 stem 仍能通过 `is_safe_scheme_stem`。
+fn unique_scheme_stem(slug: &str, ordinal: usize) -> String {
+    if ordinal == 1 {
+        return slug.to_owned();
+    }
+    let suffix = format!("-{ordinal}");
+    let base_len = slug.len().min(MAX_SCHEME_SLUG_LEN - suffix.len());
+    format!("{}{suffix}", slug[..base_len].trim_end_matches('-'))
 }
 
 fn delete_color_scheme_in_dir(directory: &Path, id: &str) -> Result<(), LoreCommandError> {
@@ -234,12 +308,8 @@ fn delete_color_scheme_in_dir(directory: &Path, id: &str) -> Result<(), LoreComm
         .ok()
         .and_then(|entries| {
             entries.flatten().map(|entry| entry.path()).find(|path| {
-                path.is_file()
+                is_json_scheme_file(path)
                     && path.file_stem().and_then(|value| value.to_str()) == Some(slug)
-                    && path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
             })
         })
         .ok_or_else(|| {
@@ -681,5 +751,138 @@ mod tests {
                 .code,
             "color_scheme_id_invalid"
         );
+    }
+
+    fn theme_json(background: &str) -> String {
+        format!(
+            r##"{{ "name": "Zen Dark", "colors": {{ "editor.background": "{background}" }}, "tokenColors": [] }}"##
+        )
+    }
+
+    #[test]
+    fn import_never_overwrites_an_existing_scheme_and_numbers_the_new_one() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let source = source_dir.path().join("Zen Dark.json");
+
+        fs::write(&source, theme_json("#1c1e22")).unwrap();
+        let first = import_color_scheme_to_dir(store_dir.path(), &source).unwrap();
+        let original_bytes = fs::read(store_dir.path().join("zen-dark.json")).unwrap();
+
+        fs::write(&source, theme_json("#252526")).unwrap();
+        let second = import_color_scheme_to_dir(store_dir.path(), &source).unwrap();
+        let third = import_color_scheme_to_dir(store_dir.path(), &source).unwrap();
+
+        assert_eq!(first.id, "custom:zen-dark");
+        assert_eq!(second.id, "custom:zen-dark-2");
+        assert_eq!(second.file_name, "zen-dark-2.json");
+        assert_eq!(third.id, "custom:zen-dark-3");
+        assert_eq!(
+            fs::read(store_dir.path().join("zen-dark.json")).unwrap(),
+            original_bytes
+        );
+
+        let listed = list_color_schemes_in_dir(store_dir.path()).unwrap();
+        assert_eq!(listed.schemes.len(), 3);
+        assert!(listed.warnings.is_empty());
+
+        delete_color_scheme_in_dir(store_dir.path(), &second.id).unwrap();
+        assert_eq!(
+            fs::read(store_dir.path().join("zen-dark.json")).unwrap(),
+            original_bytes
+        );
+        assert_eq!(
+            list_color_schemes_in_dir(store_dir.path())
+                .unwrap()
+                .schemes
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn import_avoids_a_stem_already_used_by_a_differently_cased_extension() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            store_dir.path().join("zen-dark.JSON"),
+            theme_json("#1c1e22"),
+        )
+        .unwrap();
+        let source = source_dir.path().join("Zen Dark.json");
+        fs::write(&source, theme_json("#1c1e22")).unwrap();
+
+        let imported = import_color_scheme_to_dir(store_dir.path(), &source).unwrap();
+
+        assert_eq!(imported.id, "custom:zen-dark-2");
+        let listed = list_color_schemes_in_dir(store_dir.path()).unwrap();
+        let mut ids: Vec<&str> = listed
+            .schemes
+            .iter()
+            .map(|scheme| scheme.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["custom:zen-dark", "custom:zen-dark-2"]);
+        assert!(listed.warnings.is_empty());
+    }
+
+    #[test]
+    fn numbered_import_names_stay_within_the_slug_limit() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let store_dir = tempfile::tempdir().unwrap();
+        let source = source_dir
+            .path()
+            .join(format!("{}.json", "a".repeat(MAX_SCHEME_SLUG_LEN + 40)));
+        fs::write(&source, theme_json("#1c1e22")).unwrap();
+
+        let first = import_color_scheme_to_dir(store_dir.path(), &source).unwrap();
+        let second = import_color_scheme_to_dir(store_dir.path(), &source).unwrap();
+
+        assert_eq!(
+            first.id,
+            format!("custom:{}", "a".repeat(MAX_SCHEME_SLUG_LEN))
+        );
+        assert_eq!(
+            second.id,
+            format!("custom:{}-2", "a".repeat(MAX_SCHEME_SLUG_LEN - 2))
+        );
+        let listed = list_color_schemes_in_dir(store_dir.path()).unwrap();
+        assert_eq!(listed.schemes.len(), 2);
+        assert!(listed.warnings.is_empty());
+    }
+
+    fn write_minimal_schemes(directory: &Path, count: usize) {
+        for index in 0..count {
+            fs::write(
+                directory.join(format!("theme-{index:03}.json")),
+                r#"{ "tokenColors": [] }"#,
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn listing_warns_about_json_files_beyond_the_scheme_limit() {
+        let store_dir = tempfile::tempdir().unwrap();
+        write_minimal_schemes(store_dir.path(), MAX_COLOR_SCHEME_FILES + 2);
+
+        let listed = list_color_schemes_in_dir(store_dir.path()).unwrap();
+
+        assert_eq!(listed.schemes.len(), MAX_COLOR_SCHEME_FILES);
+        assert_eq!(listed.warnings.len(), 1);
+        assert_eq!(listed.warnings[0].file_name, COLOR_SCHEMES_DIR_NAME);
+        assert!(listed.warnings[0].reason.contains("130 JSON files"));
+        assert!(listed.warnings[0].reason.contains("2 were skipped"));
+    }
+
+    #[test]
+    fn listing_does_not_warn_when_the_folder_is_exactly_at_the_scheme_limit() {
+        let store_dir = tempfile::tempdir().unwrap();
+        write_minimal_schemes(store_dir.path(), MAX_COLOR_SCHEME_FILES);
+
+        let listed = list_color_schemes_in_dir(store_dir.path()).unwrap();
+
+        assert_eq!(listed.schemes.len(), MAX_COLOR_SCHEME_FILES);
+        assert!(listed.warnings.is_empty());
     }
 }
