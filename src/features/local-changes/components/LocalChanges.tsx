@@ -63,6 +63,7 @@ import type {
   LoreFileLock,
   ToastMessage
 } from '../../../types'
+import { EMPTY_COMMIT_MESSAGE_DRAFT, type CommitMessageDraft } from '../commitMessageDrafts'
 import { ChangeContextMenu, type ChangeMenuRequest, type FileLockLoadState } from './ChangeContextMenu'
 import { ChangeListViewport } from './ChangeListViewport'
 import { ConflictResolutionPanel } from './ConflictResolutionPanel'
@@ -93,6 +94,12 @@ interface LocalChangesProps {
   onStageAll: (staged: boolean) => void
   /** 当前仓库是否配置了可 Push 的远端。 */
   pushAvailable?: boolean
+  /**
+   * 受控提交说明草稿。
+   * 由外层按仓库持久到内存，使切换标签不清空输入。
+   */
+  commitMessageDraft?: CommitMessageDraft
+  onCommitMessageDraftChange?: (draft: CommitMessageDraft) => void
   onCreateRevision: (message: string, push: boolean) => void
   onOpenFile: (file: ChangeFile) => void
   externalDiffTools?: ExternalDiffToolPreference[]
@@ -494,6 +501,8 @@ export function LocalChanges({
   onStageFiles,
   onStageAll,
   pushAvailable = false,
+  commitMessageDraft = EMPTY_COMMIT_MESSAGE_DRAFT,
+  onCommitMessageDraftChange = () => undefined,
   onCreateRevision,
   onOpenFile,
   externalDiffTools = [],
@@ -516,8 +525,8 @@ export function LocalChanges({
   const { t } = useTranslation()
   const { preferences, ready: preferencesReady, update: updatePreferences } = useClientPreferences()
   const [query, setQuery] = useState('')
-  const [message, setMessage] = useState('')
-  const [messageOverridden, setMessageOverridden] = useState(false)
+  const message = commitMessageDraft.message
+  const messageOverridden = commitMessageDraft.overridden
   const [unstagedViewMode, setUnstagedViewMode] = useState<ChangeViewMode>(preferences.localChangesView)
   const [stagedViewMode, setStagedViewMode] = useState<ChangeViewMode>(preferences.localChangesStagedView)
   const lockByPath = useMemo(() => new Map(fileLocks.map((lock) => [lock.path, lock] as const)), [fileLocks])
@@ -550,7 +559,6 @@ export function LocalChanges({
     startHeight: number
     maximumHeight: number
   } | null>(null)
-  const previousConflictSessionRef = useRef(Boolean(conflictSession))
 
   // 偏好就绪时同步本地视图状态。key 前缀偏好就绪标记：就绪前保持固定值不调整，
   // 就绪后一次灌入；偏好值是稳定标量，值相同时不会重复调整，用户拖拽的分割比例不被触碰。
@@ -566,21 +574,6 @@ export function LocalChanges({
   useAdjustFromProps(`${preferencesReady}:${repositoryKey}`, () => {
     setCollapsedDirectories(savedCollapsedDirectories())
   })
-
-  useEffect(() => {
-    const conflictWasActive = previousConflictSessionRef.current
-    const conflictIsActive = Boolean(conflictSession)
-
-    if (!conflictWasActive && conflictIsActive) {
-      // 新冲突会话不能继承之前对普通提交消息输入框的“已编辑”状态。
-      setMessageOverridden(false)
-    } else if (conflictWasActive && !conflictIsActive) {
-      // 创建收尾 Revision 或中止操作后清除冲突草稿，避免污染下一次普通提交。
-      setMessage('')
-      setMessageOverridden(false)
-    }
-    previousConflictSessionRef.current = conflictIsActive
-  }, [conflictSession])
 
   // 保存用户期望高度，实际显示值随工作区大小裁剪；缩小窗口不覆盖磁盘偏好。
   useEffect(() => {
@@ -1100,9 +1093,8 @@ export function LocalChanges({
             style={{ height: clampCommitMessageHeight(commitMessageHeight, commitMessageHeightLimit) }}
             value={effectiveRevisionMessage}
             onChange={(event) => {
-              setMessage(event.target.value)
               // 用户一旦编辑（包括主动清空）便不再自动回填，保证默认消息只是建议值。
-              setMessageOverridden(true)
+              onCommitMessageDraftChange({ message: event.target.value, overridden: true })
             }}
             placeholder={t('describeTheIntentOfThisRevision')}
             rows={2}
@@ -1143,8 +1135,7 @@ export function LocalChanges({
               disabled={!canCreateRevision}
               onClick={() => {
                 onCreateRevision(effectiveRevisionMessage.trim(), pushAfterCommit)
-                setMessage('')
-                setMessageOverridden(false)
+                onCommitMessageDraftChange(EMPTY_COMMIT_MESSAGE_DRAFT)
               }}
             >
               {t('createRevision')}
