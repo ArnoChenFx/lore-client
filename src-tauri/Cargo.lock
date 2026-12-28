@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "lore-client"
-version = "0.2.23"
+version = "0.2.24"
 dependencies = [
  "directories",
  "embed-resource",

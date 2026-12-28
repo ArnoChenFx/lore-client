@@ -7,6 +7,9 @@ mod asset_preview;
 mod atomic_file;
 #[cfg(feature = "tauri-host")]
 mod client_preferences;
+// 两个宿主共用自定义配色方案校验、解析与磁盘管理；Tauri 专属命令入口按特性隔离。
+#[cfg_attr(not(feature = "tauri-host"), allow(dead_code))]
+pub mod color_schemes;
 // 原生宿主只导出历史读取接口和经过白名单校验的操作入口，底层领域模块仍保持私有。
 #[cfg_attr(not(feature = "tauri-host"), allow(dead_code, unused_variables))]
 mod lore_adapter;
@@ -103,6 +106,10 @@ pub fn run() {
             application_links::application_open_project_releases,
             client_preferences::lore_client_preferences_load,
             client_preferences::lore_client_preferences_save,
+            color_schemes::color_schemes_list,
+            color_schemes::color_schemes_import,
+            color_schemes::color_schemes_delete,
+            color_schemes::color_schemes_open_directory,
             revision_author_cache::lore_revision_author_cache_get,
             revision_author_cache::lore_revision_author_cache_store,
             lore_adapter::auth::lore_runtime_info,

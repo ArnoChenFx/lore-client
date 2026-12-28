@@ -37,6 +37,10 @@ export type DeviceCommand =
   | 'application_log_open_directory'
   | 'application_open_project_repository'
   | 'application_open_project_releases'
+  | 'color_schemes_list'
+  | 'color_schemes_import'
+  | 'color_schemes_delete'
+  | 'color_schemes_open_directory'
   | 'lore_revision_author_cache_get'
   | 'lore_revision_author_cache_store'
 export interface NativeBinding {
@@ -179,15 +183,21 @@ export function createGateway(binding: NativeBinding) {
     return result.value as WorkspaceDirectoryEntry[]
   }
 
-  function patch(root: string, file: ChangeFile, contextLines = 3, ignoreWhitespace = false) {
+  function patch(
+    root: string,
+    file: ChangeFile,
+    contextLines = 3,
+    ignoreWhitespaceEol = false,
+    ignoreWhitespaceInline = ignoreWhitespaceEol
+  ) {
     return patchQueue.run(async () => {
       const paths = changeFileOperationPaths([file])
       const { events } = await call('lore_workspace_diff', {
         repositoryPath: root,
         paths,
         contextLines,
-        ignoreWhitespaceEol: ignoreWhitespace,
-        ignoreWhitespaceInline: ignoreWhitespace
+        ignoreWhitespaceEol,
+        ignoreWhitespaceInline
       })
       const patches = parseWorkingTreeDiffs(events)
       return (

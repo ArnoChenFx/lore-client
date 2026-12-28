@@ -100,12 +100,16 @@ describe('native command contracts', () => {
       .split(',')
       .map((s) => s.trim().split('::').at(-1) ?? '')
       .filter(Boolean)
-    // 这些入口需要专用的设备目录、流式预览或偏好存储，不经过仓库操作表。
+    // 这些入口需要专用的设备目录、流式预览、配色方案或偏好存储，不经过仓库操作表。
     const special = [
       'application_log_info',
       'application_log_open_directory',
       'application_open_project_repository',
       'application_open_project_releases',
+      'color_schemes_list',
+      'color_schemes_import',
+      'color_schemes_delete',
+      'color_schemes_open_directory',
       'lore_client_preferences_load',
       'lore_client_preferences_save',
       'lore_revision_author_cache_get',

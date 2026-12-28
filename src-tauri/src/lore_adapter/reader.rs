@@ -262,6 +262,9 @@ pub async fn diff(
     source: Option<String>,
     target: String,
     path: String,
+    context_lines: Option<u32>,
+    ignore_whitespace_eol: Option<bool>,
+    ignore_whitespace_inline: Option<bool>,
 ) -> Result<ReaderPatch, LoreCommandError> {
     let relative = validate_repository_relative_path(&path)?;
     if has_asset_preview(&relative) {
@@ -296,15 +299,16 @@ pub async fn diff(
         Ok(())
     })
     .await?;
+    let clamped_context = context_lines.map(|lines| lines.min(100)).or(Some(3));
     let result = workspace::lore_revision_diff(
         context(Some(&root)),
         root,
         source,
         target,
         vec![path.clone()],
-        Some(3),
-        None,
-        None,
+        clamped_context,
+        ignore_whitespace_eol,
+        ignore_whitespace_inline,
     )
     .await?;
     let patch = result
@@ -429,10 +433,23 @@ pub struct DesktopOptions {
     pub identity: String,
     pub server: String,
     pub stage_split: f64,
+    #[serde(default = "default_changes_width")]
     pub changes_width: f64,
+    #[serde(default = "default_browser_width")]
     pub browser_width: f64,
     pub context_lines: u32,
+    #[serde(default)]
     pub ignore_whitespace: bool,
+    #[serde(default)]
+    pub ignore_whitespace_eol: Option<bool>,
+    #[serde(default)]
+    pub ignore_whitespace_inline: Option<bool>,
+    #[serde(default)]
+    pub expand_full_file: bool,
+    #[serde(default = "default_dark_color_scheme")]
+    pub dark_color_scheme: String,
+    #[serde(default = "default_light_color_scheme")]
+    pub light_color_scheme: String,
     pub binary_diff: bool,
     pub binary_limit: f64,
     pub watch: bool,
@@ -451,23 +468,139 @@ pub struct DesktopOptions {
     #[serde(default)]
     pub inspector_collapsed: bool,
     #[serde(default)]
+    pub local_changes_diff_visible: Option<bool>,
+    #[serde(default)]
+    pub revision_changes_diff_visible: Option<bool>,
+    #[serde(default)]
     pub hide_author: bool,
     #[serde(default)]
     pub hide_time: bool,
     #[serde(default)]
     pub local_tree: Option<bool>,
     #[serde(default)]
+    pub local_staged_tree: Option<bool>,
+    #[serde(default)]
+    pub local_changes_push_after_commit: Option<bool>,
+    #[serde(default)]
+    pub local_changes_commit_message_height: Option<f64>,
+    #[serde(default)]
+    pub local_changes_collapsed_directories: Vec<RepositoryCollapsedDirectories>,
+    #[serde(default)]
     pub repository_tab_customizations: Vec<RepositoryTabCustomization>,
+}
+
+fn default_changes_width() -> f64 {
+    385.0
+}
+
+fn default_browser_width() -> f64 {
+    345.0
+}
+
+fn default_dark_color_scheme() -> String {
+    "lore-diff-dark".to_owned()
+}
+
+fn default_light_color_scheme() -> String {
+    "lore-diff-light".to_owned()
+}
+
+/// 单个本地仓库在本地更改树视图中按暂存分区折叠的目录，路径相对仓库根目录。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct RepositoryCollapsedDirectories {
+    pub repository_path: String,
+    pub unstaged: Vec<String>,
+    pub staged: Vec<String>,
 }
 
 /// NSH 与 Tauri 共用的项目标签展示覆盖。它只改变客户端显示，不能改写 Lore 仓库。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RepositoryTabCustomization {
     pub repository_path: String,
     pub name: Option<String>,
     pub color: Option<String>,
     pub icon: Option<String>,
+}
+
+fn is_rgb_hex_color(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_valid_color_scheme_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.contains("..")
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn is_valid_repository_icon(icon: &str) -> bool {
+    matches!(
+        icon,
+        "boxes"
+            | "folder-git"
+            | "code"
+            | "gamepad"
+            | "globe"
+            | "database"
+            | "package"
+            | "book"
+            | "palette"
+            | "image"
+            | "music"
+            | "film"
+            | "flask"
+            | "cpu"
+            | "terminal"
+            | "rocket"
+    )
+}
+
+fn valid_repository_tab_customizations(items: &[RepositoryTabCustomization]) -> bool {
+    items.len() <= 256
+        && items.iter().all(|item| {
+            let valid_name = item.name.as_ref().is_none_or(|name| {
+                !name.trim().is_empty() && name.len() <= 80 && !name.contains(['\r', '\n', '\0'])
+            });
+            let valid_color = item
+                .color
+                .as_ref()
+                .is_none_or(|color| is_rgb_hex_color(color));
+            let valid_icon = item
+                .icon
+                .as_ref()
+                .is_none_or(|icon| is_valid_repository_icon(icon));
+            !item.repository_path.trim().is_empty()
+                && item.repository_path.len() <= 4096
+                && !item.repository_path.contains('\0')
+                && Path::new(&item.repository_path).is_absolute()
+                && (item.name.is_some() || item.color.is_some() || item.icon.is_some())
+                && valid_name
+                && valid_color
+                && valid_icon
+        })
+}
+
+fn valid_collapsed_directories(items: &[RepositoryCollapsedDirectories]) -> bool {
+    let valid_paths = |paths: &[String]| {
+        paths.len() <= 4096
+            && paths
+                .iter()
+                .all(|path| !path.is_empty() && path.len() <= 4096 && !path.contains('\0'))
+    };
+    items.len() <= 256
+        && items.iter().all(|entry| {
+            !entry.repository_path.trim().is_empty()
+                && entry.repository_path.len() <= 4096
+                && !entry.repository_path.contains('\0')
+                && Path::new(&entry.repository_path).is_absolute()
+                && valid_paths(&entry.unstaged)
+                && valid_paths(&entry.staged)
+        })
 }
 
 fn preferences_path() -> Result<PathBuf, LoreCommandError> {
@@ -511,6 +644,8 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
         return Err(invalid());
     }
     if let Some(options) = &value.desktop {
+        // 与 Tauri 一致不设产品上限，只防止无穷/NaN 或 u64 字节乘法溢出。
+        let max_mib = (u64::MAX / (1024 * 1024)) as f64;
         if options
             .external_diff_tools
             .as_deref()
@@ -519,7 +654,7 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
                 .external_merge_tools
                 .as_deref()
                 .is_some_and(|tools| !valid_tool_group(tools))
-            || options.bindings.len() > 80
+            || options.bindings.len() > 256
             || options.bindings.iter().any(|b| {
                 !Path::new(&b.repository_path).is_absolute()
                     || b.user_id.trim().is_empty()
@@ -532,19 +667,27 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
                 options.view.as_str(),
                 "history" | "changes" | "browse" | "tools"
             )
-            || options.open_roots.len() > 80
-            || options.recent_roots.len() > 80
+            || options.open_roots.len() > 256
+            || options.recent_roots.len() > 256
             || options
                 .open_roots
                 .iter()
                 .chain(&options.recent_roots)
                 .any(|s| !Path::new(s).is_absolute())
             || !(0.10..=0.90).contains(&options.stage_split)
-            || !(0.01..=2048.0).contains(&options.binary_limit)
+            || !options.binary_limit.is_finite()
+            || !(0.01..=max_mib).contains(&options.binary_limit)
             || options.context_lines > 100
+            || !is_valid_color_scheme_id(&options.dark_color_scheme)
+            || !is_valid_color_scheme_id(&options.light_color_scheme)
             || options
                 .primary_width
                 .is_some_and(|value| !value.is_finite() || value <= 0.)
+            || options
+                .local_changes_commit_message_height
+                .is_some_and(|value| !value.is_finite() || value <= 0.0 || value > 2000.0)
+            || !valid_collapsed_directories(&options.local_changes_collapsed_directories)
+            || !valid_repository_tab_customizations(&options.repository_tab_customizations)
             || options.changes_width <= 0.
             || options.browser_width <= 0.
             || options.server.contains(['@', '?', '#'])
@@ -585,7 +728,11 @@ pub async fn save_preferences(json: String) -> Result<(), LoreCommandError> {
             .and_then(|_| crate::atomic_file::write_file_atomically(&path, &bytes))
             .map_err(|error| {
                 LoreCommandError::new("reader_preferences_unavailable", error.to_string())
-            })
+            })?;
+        if let Some(desktop) = &value.desktop {
+            sync_auth_account_bindings(&desktop.bindings)?;
+        }
+        Ok(())
     })
     .await
 }

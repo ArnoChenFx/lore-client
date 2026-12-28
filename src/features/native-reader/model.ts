@@ -25,6 +25,8 @@ export const DEFAULT_READER_PREFERENCES: NativeReaderPreferences = {
 export interface ReaderState {
   workspace: NativeReaderWorkspace | null
   revision: LoreRevisionHistoryEntry | null
+  /** 多父合并修订当前选择的比较父节点下标，默认为 0（第一父修订）。 */
+  compareParentIndex: number
   changes: NativeReaderChange[] | null
   files: NativeReaderFile[] | null
   selection: NativeReaderChange | null
@@ -36,7 +38,16 @@ export interface ReaderState {
   ready: boolean
 }
 
-const cleared = { revision: null, changes: null, files: null, selection: null, patch: null, busy: null, error: null }
+const cleared = {
+  revision: null,
+  compareParentIndex: 0,
+  changes: null,
+  files: null,
+  selection: null,
+  patch: null,
+  busy: null,
+  error: null
+}
 export const initialReaderState: ReaderState = {
   ...cleared,
   workspace: null,
@@ -182,6 +193,7 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     const id = ++version
     const { root } = workspace
     const target = revision.revision
+    const parent = revision.parentIds[state.compareParentIndex] ?? revision.parentIds[0]
     try {
       if (prefs.inspector === 'files') {
         if (state.files) return
@@ -191,7 +203,7 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       } else {
         if (!state.changes) {
           update({ busy: 'changes' })
-          const changes = await api.changes(root, target, revision.parentIds[0])
+          const changes = await api.changes(root, target, parent)
           if (!current(id)) return
           update({ changes, busy: null })
         }
@@ -200,6 +212,17 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     } catch (error) {
       if (current(id)) update({ busy: null, error: errorCode(error) })
     }
+  }
+
+  /** 切换多父修订的对比基线父节点，重新加载该父子对下的变更清单与补丁。 */
+  async function selectCompareParent(index: number) {
+    const { revision } = state
+    if (!revision || state.busy === 'opening' || state.busy === 'history') return
+    const clamped = Math.max(0, Math.min(index, Math.max(0, revision.parentIds.length - 1)))
+    if (clamped === state.compareParentIndex) return
+    ++version
+    update({ compareParentIndex: clamped, changes: null, selection: null, patch: null, busy: null, error: null })
+    await loadInspector()
   }
 
   async function inspector(tab: NativeReaderPreferences['inspector']) {
@@ -211,10 +234,18 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     await loadInspector()
   }
 
-  async function selectFile(selection?: NativeReaderChange) {
+  function diffOptionsFromPrefs() {
+    const desktop = state.prefs.desktop
+    const contextLines = desktop?.contextLines ?? 3
+    const ignoreWhitespaceEol = desktop?.ignoreWhitespaceEol ?? desktop?.ignoreWhitespace ?? false
+    const ignoreWhitespaceInline = desktop?.ignoreWhitespaceInline ?? desktop?.ignoreWhitespace ?? false
+    return { contextLines, ignoreWhitespaceEol, ignoreWhitespaceInline }
+  }
+
+  async function selectFile(selection?: NativeReaderChange, forceReload = false) {
     const { workspace, revision } = state
     if (!workspace || !revision || !selection || state.busy === 'opening' || state.busy === 'history') return
-    if (state.selection === selection && (state.patch || state.busy === 'diff')) return
+    if (!forceReload && state.selection === selection && (state.patch || state.busy === 'diff')) return
     const id = ++version
     update({ selection, patch: null, busy: null, error: null })
     // 二进制或专用资产由原生预览按路径读取，不把字节交给文本差异控件。
@@ -223,15 +254,21 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       update({ error: 'reader_too_large' })
       return
     }
+    const parent = revision.parentIds[state.compareParentIndex] ?? revision.parentIds[0]
     update({ busy: 'diff' })
     try {
-      const patch = await api.diff(workspace.root, revision.revision, selection.path, revision.parentIds[0])
+      const patch = await api.diff(workspace.root, revision.revision, selection.path, parent, diffOptionsFromPrefs())
       if (!current(id)) return
       if (patch.path !== selection.path) throw new ReaderError('reader_incompatible')
       update({ patch, busy: null })
     } catch (error) {
       if (current(id)) update({ busy: null, error: errorCode(error) })
     }
+  }
+
+  /** Diff 显示参数（上下文行数或空白忽略）改变后重读当前选中文件的修订补丁。 */
+  async function reloadPatch() {
+    if (state.selection) await selectFile(state.selection, true)
   }
 
   /** 取消最后一项时同时让在途补丁过期，不能在空选区显示刚取消的正文。 */
@@ -253,8 +290,10 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     browse,
     replaceHistory,
     selectRevision,
+    selectCompareParent,
     inspector,
     selectFile,
+    reloadPatch,
     clearFile,
     configure,
     resize,

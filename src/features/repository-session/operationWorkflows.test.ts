@@ -108,7 +108,9 @@ function stageController(path: string, activeSnapshot = snapshot(path), busy = f
           diffStyle: 'unified',
           expandFullFile: false,
           ignoreWhitespaceEol: false,
-          ignoreWhitespaceInline: false
+          ignoreWhitespaceInline: false,
+          darkColorScheme: 'lore-diff-dark',
+          lightColorScheme: 'lore-diff-light'
         },
         defaultIdentity: '',
         notify: vi.fn(),

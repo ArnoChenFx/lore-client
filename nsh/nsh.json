@@ -1,7 +1,7 @@
 {
   "name": "Lore Native",
   "id": "com.arnochenfx.loreclient.native",
-  "version": "0.1.0",
+  "version": "0.2.24",
   "build": 1,
   "dependencies": {
     "loreclient-native": {

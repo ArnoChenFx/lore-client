@@ -72,7 +72,7 @@ export const defaults: Options = {
   recentRoots: [],
   openRoots: [],
   view: 'history',
-  stageSplit: 0.56,
+  stageSplit: 0.58,
   changesWidth: 385,
   browserWidth: 345,
   identity: '',
@@ -81,7 +81,17 @@ export const defaults: Options = {
   binaryDiff: true,
   contextLines: 3,
   ignoreWhitespace: false,
+  ignoreWhitespaceEol: false,
+  ignoreWhitespaceInline: false,
+  expandFullFile: false,
+  darkColorScheme: 'lore-diff-dark',
+  lightColorScheme: 'lore-diff-light',
   flatHistory: true,
+  localChangesDiffVisible: true,
+  revisionChangesDiffVisible: true,
+  localChangesPushAfterCommit: true,
+  localChangesCommitMessageHeight: 96,
+  localChangesCollapsedDirectories: [],
   diffTool: '',
   mergeTool: '',
   watch: false,
@@ -399,6 +409,15 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (next) await open(next)
     else void watch()
   }
+  async function closeAllTabs() {
+    if (busy()) return
+    save({ openRoots: [] })
+    controller.close()
+    status.set(null)
+    ++sequence
+    controller.configure({ lastRoot: null })
+    void watch()
+  }
   function makeForm(command: Command, values: Values = {}, fixed: string[] = [], impact?: Word): Form {
     const ws = state().workspace
     const opts = options()
@@ -709,6 +728,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     activate,
     open,
     closeTab,
+    closeAllTabs,
     scan,
     refresh,
     form,

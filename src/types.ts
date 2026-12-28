@@ -473,6 +473,33 @@ export interface DiffPreferences {
   expandFullFile: boolean
   ignoreWhitespaceEol: boolean
   ignoreWhitespaceInline: boolean
+  /** 暗色模式下代码与 Diff 使用的配色方案标识（内置名或 `custom:<slug>`）。 */
+  darkColorScheme: string
+  /** 浅色模式下代码与 Diff 使用的配色方案标识（内置名或 `custom:<slug>`）。 */
+  lightColorScheme: string
+}
+
+/** 单个经过 Rust 边界校验的自定义 VS Code / TextMate 配色方案。 */
+export interface CustomColorScheme {
+  id: string
+  name: string
+  appearance: ResolvedTheme
+  fileName: string
+  revision: string
+  themeJson: Record<string, unknown>
+}
+
+/** 自定义配色目录中无法解析的单个文件告警。 */
+export interface ColorSchemeLoadWarning {
+  fileName: string
+  reason: string
+}
+
+/** 读取自定义配色目录后的完整列表与告警快照。 */
+export interface CustomColorSchemeListResult {
+  directoryPath: string
+  schemes: CustomColorScheme[]
+  warnings: ColorSchemeLoadWarning[]
 }
 
 /** 外部 Diff 设置页提供的工具预设；`custom` 允许接入任意本地可执行文件。 */
@@ -1372,6 +1399,14 @@ export interface NativeDesktopOptions {
   browserWidth: number
   contextLines: number
   ignoreWhitespace: boolean
+  /** 独立的行尾/行内空白忽略开关；缺省时回退旧版 ignoreWhitespace。 */
+  ignoreWhitespaceEol?: boolean
+  ignoreWhitespaceInline?: boolean
+  /** 文本 Diff 是否展开全文，与 Tauri DiffPreferences 对齐。 */
+  expandFullFile?: boolean
+  /** 暗/浅色模式下代码与 Diff 使用的配色方案标识（内置或 `custom:<slug>`）。 */
+  darkColorScheme?: string
+  lightColorScheme?: string
   binaryDiff: boolean
   binaryLimit: number
   watch: boolean
@@ -1384,9 +1419,20 @@ export interface NativeDesktopOptions {
   /** 中栏独立记忆宽度，空值随窗口和工具栏自动对齐。历史列显隐不影响查询。 */
   primaryWidth?: number | null
   inspectorCollapsed?: boolean
+  /** 与 Tauri 对齐：分别记住本地更改右侧 Diff 与修订变更右侧 Diff 的显隐状态。 */
+  localChangesDiffVisible?: boolean
+  revisionChangesDiffVisible?: boolean
   hideAuthor?: boolean
   hideTime?: boolean
   localTree?: boolean | null
+  /** 已暂存分区独立的平铺/树视图模式；缺省时回退 localTree。 */
+  localStagedTree?: boolean | null
+  /** 本地提交后是否继续推送当前分支，默认 true（与 Tauri 一致）。 */
+  localChangesPushAfterCommit?: boolean
+  /** 本地更改提交输入框高度（像素）。 */
+  localChangesCommitMessageHeight?: number
+  /** 按仓库记住本地更改树中的目录折叠状态。 */
+  localChangesCollapsedDirectories?: RepositoryCollapsedDirectories[]
   /** NSH 项目选择器中的显示覆盖，路径与 Tauri 共用同一稳定身份。 */
   repositoryTabCustomizations?: RepositoryTabCustomization[]
 }

@@ -6,7 +6,9 @@ const versionFilePaths = {
   packageJson: resolve(projectRoot, 'package.json'),
   tauriConfig: resolve(projectRoot, 'src-tauri', 'tauri.conf.json'),
   cargoToml: resolve(projectRoot, 'src-tauri', 'Cargo.toml'),
-  cargoLock: resolve(projectRoot, 'src-tauri', 'Cargo.lock')
+  cargoLock: resolve(projectRoot, 'src-tauri', 'Cargo.lock'),
+  nshConfig: resolve(projectRoot, 'nsh', 'nsh.json'),
+  nativeExtCargoToml: resolve(projectRoot, 'nsh', 'ext', 'loreclient-native', 'Cargo.toml')
 }
 
 /**
@@ -90,26 +92,32 @@ export function updateCargoLockVersion(source, version) {
 /** 读取全部输入并完成校验后再写入，避免格式错误时只更新部分文件。 */
 export async function setProjectVersion(rawVersion, paths = versionFilePaths) {
   const version = normalizeVersion(rawVersion)
-  const [packageJson, tauriConfig, cargoToml, cargoLock] = await Promise.all([
+  const [packageJson, tauriConfig, cargoToml, cargoLock, nshConfig, nativeExtCargoToml] = await Promise.all([
     readFile(paths.packageJson, 'utf8'),
     readFile(paths.tauriConfig, 'utf8'),
     readFile(paths.cargoToml, 'utf8'),
-    readFile(paths.cargoLock, 'utf8')
+    readFile(paths.cargoLock, 'utf8'),
+    paths.nshConfig ? readFile(paths.nshConfig, 'utf8') : Promise.resolve(null),
+    paths.nativeExtCargoToml ? readFile(paths.nativeExtCargoToml, 'utf8') : Promise.resolve(null)
   ])
   const updatedFiles = {
     packageJson: updateJsonVersion(packageJson, version, 'package.json'),
     tauriConfig: updateJsonVersion(tauriConfig, version, 'src-tauri/tauri.conf.json'),
     cargoToml: updateCargoTomlVersion(cargoToml, version),
-    cargoLock: updateCargoLockVersion(cargoLock, version)
+    cargoLock: updateCargoLockVersion(cargoLock, version),
+    ...(nshConfig !== null ? { nshConfig: updateJsonVersion(nshConfig, version, 'nsh/nsh.json') } : {}),
+    ...(nativeExtCargoToml !== null ? { nativeExtCargoToml: updateCargoTomlVersion(nativeExtCargoToml, version) } : {})
   }
 
-  await Promise.all(Object.entries(paths).map(([name, path]) => writeFile(path, updatedFiles[name], 'utf8')))
+  await Promise.all(
+    Object.entries(updatedFiles).map(([name, content]) => writeFile(paths[name], content, 'utf8'))
+  )
   return version
 }
 
 async function main() {
   const version = await setProjectVersion(process.argv[2])
-  console.log(`Updated project version to ${version} in 4 files.`)
+  console.log(`Updated project version to ${version} in 6 files.`)
 }
 
 if (import.meta.main) {

@@ -4,8 +4,9 @@ import { preloadUnresolvedFile } from '@pierre/diffs/ssr'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { useColorSchemes } from '../../hooks/useColorSchemes'
 import type { ResolvedTheme } from '../../types'
-import { createDiffsLocalization, LORE_DIFF_DARK_THEME, LORE_DIFF_LIGHT_THEME } from '../lib'
+import { createDiffsLocalization } from '../lib'
 import { TextButton } from './ControlPrimitives'
 
 export interface ConflictResolutionResult {
@@ -203,6 +204,7 @@ export function resolvePreparedConflict(
  */
 export function ConflictResolutionView({ content, fileName, themeType, onResolved }: ConflictResolutionViewProps) {
   const { i18n, t } = useTranslation()
+  const { resolved: colorSchemes } = useColorSchemes()
   const language = i18n.resolvedLanguage
   const file = useMemo<FileContents>(() => ({ name: fileName, contents: content }), [content, fileName])
   const normalizedConflict = useMemo(() => normalizeLoreConflictContent(content), [content])
@@ -226,13 +228,13 @@ export function ConflictResolutionView({ content, fileName, themeType, onResolve
     () => ({
       ...diffsLocalization,
       theme: {
-        dark: LORE_DIFF_DARK_THEME,
-        light: LORE_DIFF_LIGHT_THEME
+        dark: colorSchemes.dark,
+        light: colorSchemes.light
       },
       themeType,
       mergeConflictActionsType: 'none' as const
     }),
-    [diffsLocalization, themeType]
+    [colorSchemes.dark, colorSchemes.light, diffsLocalization, themeType]
   )
   const [prepared, setPrepared] = useState<
     | { file: FileContents; status: 'ready'; value: PreparedConflictResolution }
@@ -295,12 +297,16 @@ export function ConflictResolutionView({ content, fileName, themeType, onResolve
     )
   }
 
+  const usingDefaultScheme = themeType === 'dark' ? colorSchemes.isDarkDefault : colorSchemes.isLightDefault
+
   return (
-    <UnresolvedFile
-      file={prepared.value.file}
-      options={options}
-      prerenderedHTML={prepared.value.prerenderedHTML}
-      renderMergeConflictUtility={renderActions}
-    />
+    <div className="conflict-resolution-view" data-lore-default-scheme={usingDefaultScheme ? 'true' : 'false'}>
+      <UnresolvedFile
+        file={prepared.value.file}
+        options={options}
+        prerenderedHTML={prepared.value.prerenderedHTML}
+        renderMergeConflictUtility={renderActions}
+      />
+    </div>
   )
 }

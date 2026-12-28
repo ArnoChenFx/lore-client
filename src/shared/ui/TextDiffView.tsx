@@ -1,10 +1,11 @@
-import { parsePatchFiles, type FileDiffLoadedFiles } from '@pierre/diffs'
+import { parsePatchFiles, type FileDiffLoadedFiles, type FileDiffMetadata } from '@pierre/diffs'
 import { FileDiff } from '@pierre/diffs/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { useColorSchemes } from '../../hooks/useColorSchemes'
 import type { ResolvedTheme } from '../../types'
-import { createDiffsLocalization, LORE_DIFF_DARK_THEME, LORE_DIFF_LIGHT_THEME, readErrorMessage } from '../lib'
+import { createDiffsLocalization, readErrorMessage } from '../lib'
 
 /**
  * 全文加载器所需的最小目标描述，来自 Diffs 库解析后的当前 diff。
@@ -57,6 +58,28 @@ export function normalizePatchPath(path: string): string {
     .replace(/@\d+$/, '')
 }
 
+/**
+ * 清洗 Diffs 库解析出的路径元数据，使语法高亮按真实扩展名识别语言。
+ *
+ * Lore 统一 Diff 头部携带 `@<revision>` 标签（例如 `src/main.cpp@12`），直接交给
+ * Shiki 会把扩展名误判为 `.cpp@12` 并退化为纯文本；删除文件的 `+++ /dev/null`
+ * 也需要回退到真实仓库路径。清洗后若两侧路径相同，一并修正伪 `rename-changed`。
+ */
+export function normalizeFileDiffForHighlight(parsed: FileDiffMetadata, filePath: string): FileDiffMetadata {
+  const fallbackName = normalizePatchPath(filePath)
+  const rawName = parsed.name === '/dev/null' ? '' : normalizePatchPath(parsed.name)
+  const name = rawName || fallbackName
+  const rawPrevName =
+    parsed.prevName && parsed.prevName !== '/dev/null' ? normalizePatchPath(parsed.prevName) : undefined
+  const samePath = Boolean(rawPrevName && rawPrevName === name)
+  return {
+    ...parsed,
+    name,
+    prevName: samePath ? undefined : rawPrevName,
+    type: samePath && parsed.type === 'rename-changed' ? 'change' : parsed.type
+  }
+}
+
 export interface TextDiffViewProps {
   /** Lore 返回的完整 unified patch 文本；空串或解析失败时不渲染正文。 */
   patch: string
@@ -99,6 +122,7 @@ export function TextDiffView({
   loadDiffFiles
 }: TextDiffViewProps) {
   const { i18n, t } = useTranslation()
+  const { resolved: colorSchemes } = useColorSchemes()
   const language = i18n.resolvedLanguage
   const diffsLocalization = useMemo(
     () =>
@@ -126,11 +150,12 @@ export function TextDiffView({
   const fileDiff = useMemo(() => {
     if (!patch.trim()) return null
     try {
-      return parsePatchFiles(patch)[0]?.files[0] ?? null
+      const parsed = parsePatchFiles(patch)[0]?.files[0] ?? null
+      return parsed ? normalizeFileDiffForHighlight(parsed, filePath) : null
     } catch {
       return null
     }
-  }, [patch])
+  }, [filePath, patch])
 
   /** 文件、补丁或展开策略变化时，立即淘汰旧加载请求；过期错误由渲染期的 identity 过滤丢弃。 */
   useEffect(() => {
@@ -171,9 +196,10 @@ export function TextDiffView({
   )
 
   if (!fileDiff) return null
+  const usingDefaultScheme = themeType === 'dark' ? colorSchemes.isDarkDefault : colorSchemes.isLightDefault
 
   return (
-    <div className="text-diff-view">
+    <div className="text-diff-view" data-lore-default-scheme={usingDefaultScheme ? 'true' : 'false'}>
       {fullFileError?.identity === fullFileIdentity && (
         <div className="text-diff-view__full-file-error" role="alert">
           <strong>{t('expandFullFileFailed')}</strong>
@@ -185,8 +211,8 @@ export function TextDiffView({
         options={{
           ...diffsLocalization,
           theme: {
-            dark: LORE_DIFF_DARK_THEME,
-            light: LORE_DIFF_LIGHT_THEME
+            dark: colorSchemes.dark,
+            light: colorSchemes.light
           },
           themeType,
           diffStyle,

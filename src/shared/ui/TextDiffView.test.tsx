@@ -1,15 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
+import { parsePatchFiles } from '@pierre/diffs'
 import { renderToStaticMarkup } from 'react-dom/server'
 
 import i18n from '../../i18n'
-import { normalizePatchPath, TextDiffView } from './TextDiffView'
+import { DEFAULT_CLIENT_PREFERENCES, updateClientPreferences } from '../../services/preferences'
+import { normalizeFileDiffForHighlight, normalizePatchPath, TextDiffView } from './TextDiffView'
 
 const samplePatch = '--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-old line\n+new line\n context\n'
 
 describe('TextDiffView', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('zh-CN')
+    updateClientPreferences({ diff: DEFAULT_CLIENT_PREFERENCES.diff })
   })
 
   it('renders nothing for an empty or unparseable patch', () => {
@@ -54,5 +57,35 @@ describe('TextDiffView', () => {
     expect(html).toContain('text-diff-view')
     // SSR 不会触发挂载期加载；真实模式下由 Diffs 库在客户端调用加载器。
     expect(loader).not.toHaveBeenCalled()
+  })
+
+  it('normalizes Lore revision labels so language detection sees the real extension', () => {
+    const lorePatch = '--- Source/Actor.cpp@12\n+++ Source/Actor.cpp@13\n@@ -1,1 +1,1 @@\n-int a = 1;\n+int a = 2;\n'
+    const parsed = parsePatchFiles(lorePatch)[0]!.files[0]!
+    const normalized = normalizeFileDiffForHighlight(parsed, 'Source/Actor.cpp')
+    expect(normalized.name).toBe('Source/Actor.cpp')
+    expect(normalized.prevName).toBeUndefined()
+    expect(normalized.type).toBe('change')
+
+    const renamePatch = '--- Source/Old.ts@5\n+++ Source/New.ts@6\n@@ -1,1 +1,1 @@\n-const a = 1\n+const a = 2\n'
+    const renamed = normalizeFileDiffForHighlight(parsePatchFiles(renamePatch)[0]!.files[0]!, 'Source/New.ts')
+    expect(renamed.name).toBe('Source/New.ts')
+    expect(renamed.prevName).toBe('Source/Old.ts')
+    expect(renamed.type).toBe('rename-changed')
+
+    const deletedPatch = '--- Source/Dead.rs@9\n+++ /dev/null\n@@ -1,1 +0,0 @@\n-fn main() {}\n'
+    const deleted = normalizeFileDiffForHighlight(parsePatchFiles(deletedPatch)[0]!.files[0]!, 'Source/Dead.rs')
+    expect(deleted.name).toBe('Source/Dead.rs')
+  })
+
+  it('marks Lore and non-Lore color schemes on the container attribute', () => {
+    const defaultHtml = renderToStaticMarkup(<TextDiffView patch={samplePatch} filePath="a.txt" themeType="dark" />)
+    expect(defaultHtml).toContain('data-lore-default-scheme="true"')
+
+    updateClientPreferences({
+      diff: { ...DEFAULT_CLIENT_PREFERENCES.diff, darkColorScheme: 'dark-plus' }
+    })
+    const customHtml = renderToStaticMarkup(<TextDiffView patch={samplePatch} filePath="a.txt" themeType="dark" />)
+    expect(customHtml).toContain('data-lore-default-scheme="false"')
   })
 })

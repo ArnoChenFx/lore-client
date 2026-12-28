@@ -14,7 +14,15 @@ interface NativeModule {
   history(root: string, revision: string, limit: number): Promise<string>
   changes(root: string, target: string, source?: string | null): Promise<string>
   files(root: string, revision: string): Promise<string>
-  diff(root: string, target: string, path: string, source?: string | null): Promise<string>
+  diff(
+    root: string,
+    target: string,
+    path: string,
+    source?: string | null,
+    contextLines?: number | null,
+    ignoreWhitespaceEol?: boolean | null,
+    ignoreWhitespaceInline?: boolean | null
+  ): Promise<string>
   preferences(): Promise<string>
   savePreferences(json: string): Promise<string>
 }
@@ -60,8 +68,30 @@ export function nativeReader(binding: NativeModule) {
     changes: (root: string, target: string, parent?: string) =>
       changeLists.run(() => receive<NativeReaderChange[]>(binding.changes(root, target, parent))),
     files: (root: string, target: string) => trees.run(() => receive<NativeReaderFile[]>(binding.files(root, target))),
-    diff: (root: string, target: string, path: string, parent?: string) =>
-      patches.run(() => receive<NativeReaderPatch>(binding.diff(root, target, path, parent))),
+    diff: (
+      root: string,
+      target: string,
+      path: string,
+      parent?: string,
+      options?: {
+        contextLines?: number
+        ignoreWhitespaceEol?: boolean
+        ignoreWhitespaceInline?: boolean
+      }
+    ) =>
+      patches.run(() =>
+        receive<NativeReaderPatch>(
+          binding.diff(
+            root,
+            target,
+            path,
+            parent,
+            options?.contextLines ?? null,
+            options?.ignoreWhitespaceEol ?? null,
+            options?.ignoreWhitespaceInline ?? null
+          )
+        )
+      ),
     preferences: () => receive<NativeReaderPreferences | null>(binding.preferences()),
     save: (value: NativeReaderPreferences) => receive<null>(binding.savePreferences(JSON.stringify(value)))
   }

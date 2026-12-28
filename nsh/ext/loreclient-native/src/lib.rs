@@ -118,7 +118,22 @@ impl LoreReader {
         target: String,
         path: String,
         source: Option<String>,
+        context_lines: Option<u32>,
+        ignore_whitespace_eol: Option<bool>,
+        ignore_whitespace_inline: Option<bool>,
     ) -> Result<String, String> {
-        encode(reader::diff(root, source, target, path).await).await
+        encode(
+            reader::diff(
+                root,
+                source,
+                target,
+                path,
+                context_lines,
+                ignore_whitespace_eol,
+                ignore_whitespace_inline,
+            )
+            .await,
+        )
+        .await
     }
 }

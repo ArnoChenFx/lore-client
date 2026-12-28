@@ -376,16 +376,24 @@ fn write_log(command: &str, handled: bool) -> std::io::Result<()> {
 /// 只允许固定的设备操作，UI 不能自行选择要打开的 URL 或缓存存放位置。
 #[cfg(not(feature = "tauri-host"))]
 pub fn device(command: &str, json: &str) -> Result<String, LoreCommandError> {
-    use crate::{application_links, revision_author_cache as authors};
+    use crate::{application_links, color_schemes, revision_author_cache as authors};
     let error =
         |_: String| LoreCommandError::new("native_link_failed", "Could not open the project link");
     match command {
         "application_log_info" => {
             let directory = log_directory()?;
             let path = directory.join("lore-native.log");
-            encode(
-                serde_json::json!({"directory":directory,"file":path,"size":fs::metadata(&path).map(|m|m.len()).unwrap_or(0)}),
-            )
+            let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            // 与 Tauri ApplicationLogInfo 字段对齐，同时保留旧字段避免既有读取方退化。
+            encode(serde_json::json!({
+                "directoryPath": directory,
+                "activeFilePath": path,
+                "maxFileSizeBytes": 2 * 1024 * 1024u64,
+                "retainedFileCount": 2u32,
+                "directory": directory,
+                "file": path,
+                "size": size,
+            }))
         }
         "application_log_open_directory" => encode(
             open::that(log_directory()?)
@@ -396,6 +404,27 @@ pub fn device(command: &str, json: &str) -> Result<String, LoreCommandError> {
         }
         "application_open_project_releases" => {
             encode(application_links::application_open_project_releases().map_err(error)?)
+        }
+        "color_schemes_list" => {
+            let directory = reader::config_directory()?.join(color_schemes::COLOR_SCHEMES_DIR_NAME);
+            encode(color_schemes::list_color_schemes_in_dir(&directory)?)
+        }
+        "color_schemes_import" => {
+            let (source_path,): (String,) = serde_json::from_str(json).map_err(|_| malformed())?;
+            let directory = reader::config_directory()?.join(color_schemes::COLOR_SCHEMES_DIR_NAME);
+            encode(color_schemes::import_color_scheme_to_dir(
+                &directory,
+                Path::new(&source_path),
+            )?)
+        }
+        "color_schemes_delete" => {
+            let (id,): (String,) = serde_json::from_str(json).map_err(|_| malformed())?;
+            let directory = reader::config_directory()?.join(color_schemes::COLOR_SCHEMES_DIR_NAME);
+            encode(color_schemes::delete_color_scheme_in_dir(&directory, &id)?)
+        }
+        "color_schemes_open_directory" => {
+            let directory = reader::config_directory()?.join(color_schemes::COLOR_SCHEMES_DIR_NAME);
+            encode(color_schemes::open_color_schemes_dir(&directory)?)
         }
         "lore_revision_author_cache_get" => {
             let (repository, ids) = serde_json::from_str(json).map_err(|_| malformed())?;
