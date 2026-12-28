@@ -29,6 +29,7 @@ import type {
 export type Word = keyof AppLocale['nativeUi']
 export type Field = keyof AppLocale['nativeFields']
 export type Values = Record<string, unknown>
+export type FileMenuSource = 'revision-changes' | 'revision-files' | 'local-changes' | 'workspace-files'
 export type Target = {
   branch?: NativeReaderBranch
   tag?: LoreTag
@@ -36,6 +37,8 @@ export type Target = {
   files?: ChangeFile[]
   path?: string
   directory?: boolean
+  deletedOnly?: boolean
+  source?: FileMenuSource
   revisionPaths?: string[]
 }
 export interface Form {

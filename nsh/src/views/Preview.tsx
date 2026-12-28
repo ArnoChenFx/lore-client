@@ -2,7 +2,7 @@ import { AudioPlayer, Canvas, Image, Scroll, Text, View, cleanup, computed, effe
 import { DataTable, DiffView, Slider, type DataTableColumn, type DiffViewRef } from 'nsh/base'
 
 import type { AssetData, NativeHighlightOutput } from '../../../src/services/lore/nativeGateway'
-import { formatBytes, normalizePatchPath, parseCsvPreview } from '../../../src/shared/portable'
+import { SupersededTaskError, formatBytes, normalizePatchPath, parseCsvPreview } from '../../../src/shared/portable'
 import type { StructuredAssetPreview as StructuredAssetPreviewData } from '../../../src/types'
 import { buildDiffViewStyles, spansToDiffDecorations } from '../app/colorSchemes'
 import { failure } from '../app/desk'
@@ -796,6 +796,7 @@ export function TextPatch(p: {
   ui: UI
   patch: string
   path?: string
+  contextKey?: string
   loadFullFiles?: () => Promise<FullFileDiffSource>
   onStats?: (stats: { additions: number; deletions: number }) => void
 }) {
@@ -807,21 +808,38 @@ export function TextPatch(p: {
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
   const opts = computed(() => p.ui.desk.options())
   const wantExpand = computed(() => !!opts().expandFullFile && !!p.loadFullFiles)
-  const loadKey = computed(() => JSON.stringify([cleanPath(), p.patch.length, wantExpand(), p.ui.desk.epoch()]))
+  const loadKey = computed(() =>
+    JSON.stringify([cleanPath(), p.contextKey ?? '', p.patch.length, wantExpand(), p.ui.desk.epoch()])
+  )
+
+  const formatExpandError = (err: unknown): string => {
+    const code = failure(err)
+    if (code === 'revision_text_file_missing') return p.ui.t('revisionTextFileMissing')
+    if (code === 'revision_text_too_large') return p.ui.t('revisionTextTooLarge')
+    if (code === 'revision_text_decode_failed') return p.ui.t('revisionTextDecodeFailed')
+    return p.ui.word('unavailable')
+  }
 
   let fullTicket = 0
   effect(() => {
     const key = loadKey()
     if (!wantExpand() || !p.loadFullFiles) return
+    let disposed = false
     const current = ++fullTicket
     void p.loadFullFiles().then(
       (value) => {
-        if (current === fullTicket) fullFiles.set({ key, value })
+        if (!disposed && current === fullTicket) fullFiles.set({ key, value })
       },
       (err) => {
-        if (current === fullTicket) fullFiles.set({ key, error: failure(err) })
+        if (disposed || current !== fullTicket) return
+        // 被更新的文件选择或后台文本读取淘汰时属于正常控制流，不应误报“无法展开全文”。
+        if (err instanceof SupersededTaskError || failure(err) === 'heavy_read_superseded') return
+        fullFiles.set({ key, error: formatExpandError(err) })
       }
     )
+    return () => {
+      disposed = true
+    }
   })
 
   const activeFull = computed(() => {
@@ -878,16 +896,21 @@ export function TextPatch(p: {
   return (
     <View class="flex-1">
       <If when={activeFull()?.error}>
-        <View
-          class="px-3 py-1.5"
-          style={{
-            backgroundColor: token('orange'),
-            borderBottomWidth: 1,
-            borderColor: token('border')
-          }}
-        >
-          <Text style={{ fontSize: 11, color: token('alert') }}>{p.ui.t('expandFullFileFailed')}</Text>
-        </View>
+        {(reason) => (
+          <View
+            class="gap-2 px-3 py-1.5 flex-row items-center"
+            style={{
+              backgroundColor: token('orange'),
+              borderBottomWidth: 1,
+              borderColor: token('border')
+            }}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '600', color: token('alert') }}>
+              {p.ui.t('expandFullFileFailed')}
+            </Text>
+            <Text style={{ flex: 1, fontSize: 11, color: token('soft'), numberOfLines: 1 }}>{reason()}</Text>
+          </View>
+        )}
       </If>
       <If when={p.patch || activeFull()?.value} else={<Note text={p.ui.word('noDiff')} />}>
         <DiffView

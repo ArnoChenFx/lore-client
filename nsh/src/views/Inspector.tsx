@@ -179,7 +179,15 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
     const selection = selectChangeContext(selected().paths, path)
     const paths = selection.selectedIds.filter((id) => byPath().has(id))
     update(paths, path, path)
-    desk.context({ path, revisionPaths: paths, revision: state().revision ?? undefined }, point)
+    desk.context(
+      {
+        path,
+        revisionPaths: paths,
+        revision: state().revision ?? undefined,
+        source: p.changes ? 'revision-changes' : 'revision-files'
+      },
+      point
+    )
   }
   function pick(path: string, toggle: boolean, range: boolean) {
     const old = selected()
@@ -333,7 +341,8 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
                       path: row().path,
                       directory: true,
                       revisionPaths: descendants,
-                      revision: state().revision ?? undefined
+                      revision: state().revision ?? undefined,
+                      source: p.changes ? 'revision-changes' : 'revision-files'
                     },
                     e.pagePosition
                   )
@@ -474,10 +483,11 @@ function Patch(props: { ui: UI }) {
     const root = desk.root()
     if (!file || !rev || !root) throw new Error('missing_revision')
     const parent = compareParent()
-    const oldText =
-      file.action === 'add' || !parent ? '' : await gateway.content(root, file.sourcePath ?? file.path, parent)
-    const newText = file.action === 'delete' ? '' : await gateway.content(root, file.path, rev.revision)
-    return { oldText, newText }
+    return gateway.contentPair(
+      root,
+      file.action === 'add' || !parent ? null : { path: file.sourcePath ?? file.path, revision: parent },
+      file.action === 'delete' ? null : { path: file.path, revision: rev.revision }
+    )
   }
   return (
     <View class="flex-1">
@@ -518,7 +528,8 @@ function Patch(props: { ui: UI }) {
                 path: file.path,
                 revisionPaths:
                   ui.desk.revisionSelection()?.primary === file.path ? ui.desk.revisionSelection()?.paths : [file.path],
-                revision: state().revision ?? undefined
+                revision: state().revision ?? undefined,
+                source: 'revision-changes'
               })
           }}
         >
@@ -572,6 +583,7 @@ function Patch(props: { ui: UI }) {
             ui={ui}
             patch={body()}
             path={selected()?.path}
+            contextKey={JSON.stringify([state().revision?.revision ?? '', compareParent() ?? ''])}
             loadFullFiles={loadFullFiles}
             onStats={(s) => liveStats.set(s)}
           />

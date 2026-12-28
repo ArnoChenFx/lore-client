@@ -191,10 +191,12 @@ export function RailButton(p: {
 export interface MenuItem {
   id: string
   label: string
+  detail?: string
   run: () => void
   checked?: boolean
   disabled?: boolean
   separate?: boolean
+  danger?: boolean
   icon?: Glyph
 }
 /** 菜单按原生锚点定位，避开视口边界。按键只移动焦点，Enter 或点击才执行。 */
@@ -203,6 +205,7 @@ export function Menu(p: {
   items: MenuItem[]
   id: string
   close: () => void
+  header?: { title: string; subtitle?: string }
   switchMenu?: (direction: number) => void
   width?: number
   keyboard?: boolean
@@ -251,6 +254,39 @@ export function Menu(p: {
         }}
       >
         <Scroll style={{ maxHeight: 520 }}>
+          <If when={p.header}>
+            {(header) => (
+              <View
+                style={{
+                  paddingHorizontal: 9,
+                  paddingTop: 5,
+                  paddingBottom: 7,
+                  marginBottom: 4,
+                  borderBottomWidth: 1,
+                  borderColor: token('border'),
+                  gap: 2
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '600', color: token('foreground'), numberOfLines: 1 }}>
+                  {header().title}
+                </Text>
+                <If when={header().subtitle}>
+                  {(subtitle) => (
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        color: token('muted-foreground'),
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis-start'
+                      }}
+                    >
+                      {subtitle()}
+                    </Text>
+                  )}
+                </If>
+              </View>
+            )}
+          </If>
           <Each of={items()} key={(item) => item.id}>
             {(item, i) => (
               <View>
@@ -287,13 +323,29 @@ export function Menu(p: {
                   }}
                 >
                   <If when={items().some((row) => row.icon)}>
-                    <View style={{ width: 15 }}>
-                      <If when={item().icon}>{(icon) => <Icon name={icon()} />}</If>
+                    <View style={{ width: 15, alignItems: 'center', justifyContent: 'center' }}>
+                      <If when={item().icon}>
+                        {(icon) => <Icon name={icon()} tone={item().danger ? 'destructive' : 'soft'} />}
+                      </If>
                     </View>
                   </If>
-                  <Text style={{ flex: 1, fontSize: 12, color: token('foreground'), numberOfLines: 1 }}>
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 12,
+                      color: token(item().danger ? 'destructive' : 'foreground'),
+                      numberOfLines: 1
+                    }}
+                  >
                     {item().label}
                   </Text>
+                  <If when={item().detail}>
+                    {(detail) => (
+                      <Text style={{ fontSize: 10, color: token('muted-foreground'), fontFamily: 'monospace' }}>
+                        {detail()}
+                      </Text>
+                    )}
+                  </If>
                   <If when={item().checked}>
                     <Icon name="check" tone="brand" size={14} />
                   </If>

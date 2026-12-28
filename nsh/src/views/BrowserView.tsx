@@ -173,11 +173,22 @@ export function BrowserView(p: { ui: UI }) {
   }
   function menu(file: WorkspaceFileNode, point?: { x: number; y: number }) {
     if (file.entry.kind === 'directory') {
-      desk.context({ path: file.entry.path, directory: true }, point)
+      desk.context(
+        { path: file.entry.path, directory: true, deletedOnly: file.deletedOnly, source: 'workspace-files' },
+        point
+      )
       return
     }
     selectedPath.set(file.entry.path)
-    desk.context({ path: file.entry.path, files: file.change ? [file.change] : undefined }, point)
+    desk.context(
+      {
+        path: file.entry.path,
+        deletedOnly: file.deletedOnly,
+        source: 'workspace-files',
+        files: file.change ? [file.change] : undefined
+      },
+      point
+    )
   }
   function keypress(key: string) {
     const items = rows()

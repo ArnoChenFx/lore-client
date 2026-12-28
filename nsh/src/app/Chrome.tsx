@@ -25,6 +25,11 @@ type Top = 'file' | 'view' | 'repository' | 'branch' | 'help'
 const top: Top[] = ['file', 'view', 'repository', 'branch', 'help']
 type Flyout = Top | 'projects' | 'pointers' | 'create'
 const titleLabels = { file: 'files', view: 'view', repository: 'repository', branch: 'branch', help: 'help' } as const
+/** 按 Tauri 端 4×4 图标矩阵分组，避免窄菜单内折行不齐。 */
+const REPOSITORY_ICON_ROWS: readonly (readonly RepositoryIconId[])[] = Array.from(
+  { length: Math.ceil(REPOSITORY_ICON_IDS.length / 4) },
+  (_, row) => REPOSITORY_ICON_IDS.slice(row * 4, row * 4 + 4)
+)
 export function changeTheme(ui: UI) {
   const theme = colorScheme() === 'dark' ? 'light' : 'dark'
   setColorScheme(theme)
@@ -292,161 +297,231 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
             <Menu
               anchor={selection().point}
               id="repository-tab-menu"
-              width={260}
+              width={220}
               close={closeMenu}
               items={items}
               keyboard
             >
-              <View style={{ padding: 8, borderTopWidth: 1, borderColor: token('border') }}>
-                <Text style={{ fontSize: 11, color: token('muted-foreground'), marginBottom: 6 }}>
-                  {t('repositoryTabColor')}
-                </Text>
-                <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
-                  <Each of={REPOSITORY_TAB_COLOR_MATRIX.flat()} key={(color) => color}>
-                    {(color) => (
-                      <View
-                        role="button"
-                        focusable
-                        testID={'repository-tab-color-' + color().slice(1)}
-                        accessibilityLabel={color()}
-                        style={{
-                          width: 22,
-                          height: 22,
-                          borderRadius: 11,
-                          backgroundColor: color(),
-                          borderWidth: 2,
-                          borderColor: custom?.color === color() ? token('foreground') : 'transparent'
-                        }}
-                        hoverStyle={{ borderColor: token('foreground') }}
-                        focusVisibleStyle={{ borderColor: token('focus') }}
-                        onPress={() => {
-                          saveCustomization(path, { color: color() })
-                          closeMenu()
-                        }}
-                      />
-                    )}
-                  </Each>
-                </View>
-                <View
-                  role="button"
-                  focusable
-                  testID="repository-tab-color-auto"
-                  accessibilityLabel={t('automaticRepositoryTabColor')}
-                  class="gap-2 flex-row items-center"
-                  style={{ height: 30, marginTop: 7, borderTopWidth: 1, borderColor: token('border') }}
-                  hoverStyle={{ backgroundColor: token('hover') }}
-                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
-                  onPress={() => {
-                    saveCustomization(path, { color: null })
-                    closeMenu()
-                  }}
-                >
-                  <Icon name="history" size={14} />
-                  <Text class="text-foreground text-xs" style={{ flex: 1 }}>
-                    {t('automaticRepositoryTabColor')}
-                  </Text>
-                  <If when={!custom?.color}>
-                    <Icon name="check" tone="brand" size={14} />
-                  </If>
-                </View>
-                <Text style={{ fontSize: 11, color: token('muted-foreground'), marginTop: 10, marginBottom: 6 }}>
-                  {t('workspaceIcon')}
-                </Text>
-                <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
-                  <Each of={REPOSITORY_ICON_IDS} key={(icon) => icon}>
-                    {(icon) => {
-                      const iconId = icon() as RepositoryIconId
-                      return (
-                        <View
-                          role="button"
-                          focusable
-                          testID={'repository-tab-icon-' + iconId}
-                          accessibilityLabel={t('workspaceIcon') + ' · ' + iconId}
-                          style={{
-                            width: 30,
-                            height: 30,
-                            borderRadius: 4,
-                            borderWidth: 1,
-                            borderColor: displayIcon(path) === iconId ? token('foreground') : token('border'),
-                            backgroundColor: displayIcon(path) === iconId ? token('accent') : token('secondary')
-                          }}
-                          hoverStyle={{ borderColor: token('focus'), backgroundColor: token('hover') }}
-                          focusVisibleStyle={{ borderColor: token('focus'), backgroundColor: token('chosen') }}
-                          onPress={() => {
-                            saveCustomization(path, { icon: iconId })
-                            closeMenu()
-                          }}
-                        >
-                          <Icon name={iconId} size={15} />
+              <View style={{ height: 1, marginVertical: 4, marginHorizontal: 6, backgroundColor: token('border') }} />
+              <View style={{ paddingHorizontal: 8, paddingTop: 5, paddingBottom: 8, gap: 7 }}>
+                <Text style={{ fontSize: 10, color: token('faint') }}>{t('repositoryTabColor')}</Text>
+                <View style={{ alignItems: 'center' }}>
+                  <View testID="repository-tab-color-grid" style={{ gap: 8 }}>
+                    <Each of={REPOSITORY_TAB_COLOR_MATRIX}>
+                      {(row) => (
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <Each of={row()} key={(color) => color}>
+                            {(color) => (
+                              <View
+                                role="button"
+                                focusable
+                                testID={'repository-tab-color-' + color().slice(1)}
+                                accessibilityLabel={color()}
+                                accessibilityState={{ checked: customization(path)?.color === color() }}
+                                style={{
+                                  width: 18,
+                                  height: 18,
+                                  borderRadius: 9,
+                                  backgroundColor: color(),
+                                  borderWidth: 1,
+                                  borderColor:
+                                    customization(path)?.color === color() ? token('foreground') : token('lineStrong'),
+                                  outlineWidth: customization(path)?.color === color() ? 1 : 0,
+                                  outlineColor: token('soft'),
+                                  outlineOffset: 2
+                                }}
+                                hoverStyle={{
+                                  borderColor: token('foreground'),
+                                  outlineWidth: 1,
+                                  outlineColor: token('focus'),
+                                  outlineOffset: 2
+                                }}
+                                focusVisibleStyle={{
+                                  borderColor: token('foreground'),
+                                  outlineWidth: 1,
+                                  outlineColor: token('focus'),
+                                  outlineOffset: 2
+                                }}
+                                onPress={() => {
+                                  saveCustomization(path, { color: color() })
+                                  closeMenu()
+                                }}
+                              />
+                            )}
+                          </Each>
                         </View>
-                      )
-                    }}
-                  </Each>
-                </View>
-                <View
-                  role="button"
-                  focusable
-                  testID="repository-tab-icon-auto"
-                  accessibilityLabel={t('automaticWorkspaceIcon')}
-                  class="gap-2 flex-row items-center"
-                  style={{ height: 30, marginTop: 7, borderTopWidth: 1, borderColor: token('border') }}
-                  hoverStyle={{ backgroundColor: token('hover') }}
-                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
-                  onPress={() => {
-                    saveCustomization(path, { icon: null })
-                    closeMenu()
-                  }}
-                >
-                  <Icon name="history" size={14} />
-                  <Text class="text-foreground text-xs" style={{ flex: 1 }}>
-                    {t('automaticWorkspaceIcon')}
-                  </Text>
-                  <If when={!custom?.icon}>
-                    <Icon name="check" tone="brand" size={14} />
-                  </If>
-                </View>
-                <If when={renamePath() === path}>
-                  <View class="gap-2" style={{ paddingTop: 7, borderTopWidth: 1, borderColor: token('border') }}>
-                    <Input
-                      testID="repository-tab-rename"
-                      value={renameValue()}
-                      accessibilityLabel={t('renameRepositoryTab')}
-                      autoCorrect={false}
-                      style={{
-                        height: 30,
-                        paddingHorizontal: 8,
-                        borderWidth: 1,
-                        borderRadius: 3,
-                        borderColor: token('border'),
-                        color: token('foreground'),
-                        backgroundColor: token('input'),
-                        fontSize: 12
-                      }}
-                      focusStyle={{ borderColor: token('focus') }}
-                      hoverStyle={{ borderColor: token('focus') }}
-                      onChange={(e) => renameValue.set(e.value)}
-                      onSubmit={() => finishRename(path)}
-                    />
-                    <View
-                      role="button"
-                      focusable
-                      accessibilityLabel={word('save')}
-                      class="items-center justify-center"
-                      style={{
-                        height: 28,
-                        borderWidth: 1,
-                        borderRadius: 3,
-                        borderColor: token('focus'),
-                        backgroundColor: token('primary')
-                      }}
-                      hoverStyle={{ backgroundColor: token('primaryHover') }}
-                      onPress={() => finishRename(path)}
-                    >
-                      <Text style={{ fontSize: 12, color: token('primary-foreground') }}>{word('save')}</Text>
-                    </View>
+                      )}
+                    </Each>
                   </View>
+                </View>
+              </View>
+              <View
+                role="button"
+                focusable
+                testID="repository-tab-color-auto"
+                accessibilityLabel={t('automaticRepositoryTabColor')}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 7,
+                  height: 30,
+                  paddingHorizontal: 9,
+                  borderRadius: 3
+                }}
+                hoverStyle={{ backgroundColor: token('accent') }}
+                focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                onPress={() => {
+                  saveCustomization(path, { color: null })
+                  closeMenu()
+                }}
+              >
+                <View style={{ width: 15, alignItems: 'center', justifyContent: 'center' }}>
+                  <Icon name="history" size={14} />
+                </View>
+                <Text style={{ flex: 1, fontSize: 12, color: token('foreground'), numberOfLines: 1 }}>
+                  {t('automaticRepositoryTabColor')}
+                </Text>
+                <If when={!customization(path)?.color}>
+                  <Icon name="check" tone="brand" size={14} />
                 </If>
               </View>
+              <View style={{ height: 1, marginVertical: 4, marginHorizontal: 6, backgroundColor: token('border') }} />
+              <View style={{ paddingHorizontal: 8, paddingTop: 5, paddingBottom: 8, gap: 7 }}>
+                <Text style={{ fontSize: 10, color: token('faint') }}>{t('workspaceIcon')}</Text>
+                <View style={{ alignItems: 'center' }}>
+                  <View testID="repository-tab-icon-grid" style={{ gap: 6 }}>
+                    <Each of={REPOSITORY_ICON_ROWS}>
+                      {(row) => (
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          <Each of={row()} key={(icon) => icon}>
+                            {(icon) => {
+                              const iconId = icon()
+                              return (
+                                <View
+                                  role="button"
+                                  focusable
+                                  testID={'repository-tab-icon-' + iconId}
+                                  accessibilityLabel={t('workspaceIcon') + ' · ' + iconId}
+                                  accessibilityState={{ checked: displayIcon(path) === iconId }}
+                                  style={{
+                                    width: 30,
+                                    height: 28,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    borderRadius: 4,
+                                    borderWidth: 1,
+                                    borderColor: displayIcon(path) === iconId ? token('soft') : token('border'),
+                                    backgroundColor:
+                                      displayIcon(path) === iconId ? token('chosen') : token('secondary'),
+                                    outlineWidth: displayIcon(path) === iconId ? 1 : 0,
+                                    outlineColor: token('soft'),
+                                    outlineOffset: 1
+                                  }}
+                                  hoverStyle={{ borderColor: token('focus'), backgroundColor: token('hover') }}
+                                  focusVisibleStyle={{ borderColor: token('focus'), backgroundColor: token('chosen') }}
+                                  onPress={() => {
+                                    saveCustomization(path, { icon: iconId })
+                                    closeMenu()
+                                  }}
+                                >
+                                  <Icon
+                                    testID={'repository-tab-icon-glyph-' + iconId}
+                                    name={iconId}
+                                    size={15}
+                                    tone={displayIcon(path) === iconId ? 'foreground' : 'muted-foreground'}
+                                  />
+                                </View>
+                              )
+                            }}
+                          </Each>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </View>
+              </View>
+              <View
+                role="button"
+                focusable
+                testID="repository-tab-icon-auto"
+                accessibilityLabel={t('automaticWorkspaceIcon')}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 7,
+                  height: 30,
+                  paddingHorizontal: 9,
+                  borderRadius: 3
+                }}
+                hoverStyle={{ backgroundColor: token('accent') }}
+                focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                onPress={() => {
+                  saveCustomization(path, { icon: null })
+                  closeMenu()
+                }}
+              >
+                <View style={{ width: 15, alignItems: 'center', justifyContent: 'center' }}>
+                  <Icon name="history" size={14} />
+                </View>
+                <Text style={{ flex: 1, fontSize: 12, color: token('foreground'), numberOfLines: 1 }}>
+                  {t('automaticWorkspaceIcon')}
+                </Text>
+                <If when={!customization(path)?.icon}>
+                  <Icon name="check" tone="brand" size={14} />
+                </If>
+              </View>
+              <If when={renamePath() === path}>
+                <View
+                  class="gap-2"
+                  style={{
+                    paddingHorizontal: 8,
+                    paddingTop: 7,
+                    paddingBottom: 4,
+                    marginTop: 4,
+                    borderTopWidth: 1,
+                    borderColor: token('border')
+                  }}
+                >
+                  <Input
+                    testID="repository-tab-rename"
+                    value={renameValue()}
+                    accessibilityLabel={t('renameRepositoryTab')}
+                    autoCorrect={false}
+                    style={{
+                      height: 30,
+                      paddingHorizontal: 8,
+                      borderWidth: 1,
+                      borderRadius: 3,
+                      borderColor: token('border'),
+                      color: token('foreground'),
+                      backgroundColor: token('input'),
+                      fontSize: 12
+                    }}
+                    focusStyle={{ borderColor: token('focus') }}
+                    hoverStyle={{ borderColor: token('focus') }}
+                    onChange={(e) => renameValue.set(e.value)}
+                    onSubmit={() => finishRename(path)}
+                  />
+                  <View
+                    role="button"
+                    focusable
+                    accessibilityLabel={word('save')}
+                    style={{
+                      height: 28,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      borderWidth: 1,
+                      borderRadius: 3,
+                      borderColor: token('focus'),
+                      backgroundColor: token('primary')
+                    }}
+                    hoverStyle={{ backgroundColor: token('primaryHover') }}
+                    onPress={() => finishRename(path)}
+                  >
+                    <Text style={{ fontSize: 12, color: token('primary-foreground') }}>{word('save')}</Text>
+                  </View>
+                </View>
+              </If>
             </Menu>
           )
         }}

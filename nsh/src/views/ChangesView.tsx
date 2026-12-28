@@ -167,6 +167,7 @@ export function ChangesView(p: { ui: UI }) {
         {
           path: row.kind === 'directory' ? row.path : changeFilePath(main),
           directory: row.kind === 'directory',
+          source: 'local-changes',
           files: [main, ...selectedFiles.filter((f) => f.id !== main.id)]
         },
         point
@@ -788,7 +789,7 @@ export function ChangesView(p: { ui: UI }) {
                     file={file()}
                     session={session() ?? null}
                     selectedCount={files().length}
-                    menu={() => desk.context({ files: files(), path: changeFilePath(file()) })}
+                    menu={() => desk.context({ files: files(), path: changeFilePath(file()), source: 'local-changes' })}
                   />
                 )}
               </If>
@@ -861,16 +862,12 @@ function LocalDiff(p: {
     const head = desk.status()?.head ?? ''
     const currentPath = path()
     const oldPath = p.file.previousPath ?? currentPath
-    const oldText =
-      p.file.status === 'added'
-        ? ''
-        : head
-          ? await gateway.content(root, oldPath, head)
-          : (() => {
-              throw new Error('missing_head')
-            })()
-    const newText = p.file.status === 'deleted' ? '' : await gateway.content(root, currentPath)
-    return { oldText, newText }
+    if (p.file.status !== 'added' && !head) throw new Error('missing_head')
+    return gateway.contentPair(
+      root,
+      p.file.status === 'added' ? null : { path: oldPath, revision: head },
+      p.file.status === 'deleted' ? null : { path: currentPath }
+    )
   }
 
   return (
@@ -954,6 +951,7 @@ function LocalDiff(p: {
               <TextPatch
                 ui={p.ui}
                 path={path()}
+                contextKey={JSON.stringify([desk.status()?.head ?? '', p.file.staged, p.file.status])}
                 patch={query.value()?.patch ?? ''}
                 loadFullFiles={loadFullFiles}
                 onStats={(s) => diffStats.set(s)}

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import en from '../i18n/locales/en-US'
 import zh from '../i18n/locales/zh-CN'
+import { SupersededTaskError } from '../shared/portable'
 import { nativePolicy } from './lore/nativeCalls'
 import { nativeFields, scopedCommands } from './lore/nativeFields'
 import { createGateway, requiresConfirmation, type NativeBinding, type Command } from './lore/nativeGateway'
@@ -241,5 +242,28 @@ describe('native command contracts', () => {
     expect((await api.status('clean')).conflict).toBeNull()
     expect((await api.status('dirty')).conflict?.kind).toBe('merge')
     expect(calls).toEqual(['lore_repository_status', 'lore_repository_status', 'lore_conflict_session'])
+  })
+  it('supersedes an obsolete contentPair before its second read so the latest pair finishes cleanly', async () => {
+    const calls: string[] = []
+    let releaseFirstBefore!: () => void
+    const firstBeforeGate = new Promise<void>((resolve) => {
+      releaseFirstBefore = resolve
+    })
+    const api = createGateway(
+      binding(async (json) => {
+        const op = JSON.parse(json).action as { command: string; args: { relativePath: string; revision?: string } }
+        calls.push(`${op.args.relativePath}@${op.args.revision ?? 'work'}`)
+        if (op.args.relativePath === 'a.zig' && op.args.revision === 'r0') {
+          await firstBeforeGate
+        }
+        return JSON.stringify({ Ok: `${op.args.relativePath}:${op.args.revision ?? 'work'}` })
+      })
+    )
+    const first = api.contentPair('repo', { path: 'a.zig', revision: 'r0' }, { path: 'a.zig', revision: 'r1' })
+    const second = api.contentPair('repo', { path: 'b.zig', revision: 'r0' }, { path: 'b.zig', revision: 'r1' })
+    releaseFirstBefore()
+    await expect(first).rejects.toBeInstanceOf(SupersededTaskError)
+    await expect(second).resolves.toEqual({ oldText: 'b.zig:r0', newText: 'b.zig:r1' })
+    expect(calls).toEqual(['a.zig@r0', 'b.zig@r0', 'b.zig@r1'])
   })
 })

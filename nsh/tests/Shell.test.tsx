@@ -123,6 +123,20 @@ test('restores repository tab context actions and persists its display color', a
   expect(app.count('id:tab-close')).toBe(1)
   expect(app.count('id:tab-close-others')).toBe(1)
   expect(app.count('id:tab-rename')).toBe(1)
+  const menu = app.layout('id:repository-tab-menu')!
+  const colorGrid = app.layout('id:repository-tab-color-grid')!
+  const iconGrid = app.layout('id:repository-tab-icon-grid')!
+  // 5×5 颜色矩阵（5*18 + 4*8 = 122）与 4×4 图标矩阵（4*30 + 3*6 = 138）均须在菜单内水平居中。
+  expect(Math.round(colorGrid.width)).toBe(122)
+  expect(Math.round(colorGrid.height)).toBe(122)
+  expect(Math.abs(colorGrid.x + colorGrid.width / 2 - (menu.x + menu.width / 2))).toBeLessThanOrEqual(1.5)
+  expect(Math.round(iconGrid.width)).toBe(138)
+  expect(Math.round(iconGrid.height)).toBe(130)
+  expect(Math.abs(iconGrid.x + iconGrid.width / 2 - (menu.x + menu.width / 2))).toBeLessThanOrEqual(1.5)
+  const iconButton = app.layout('id:repository-tab-icon-code')!
+  const iconGlyph = app.layout('id:repository-tab-icon-glyph-code')!
+  expect(Math.abs(iconGlyph.x + iconGlyph.width / 2 - (iconButton.x + iconButton.width / 2))).toBeLessThanOrEqual(1)
+  expect(Math.abs(iconGlyph.y + iconGlyph.height / 2 - (iconButton.y + iconButton.height / 2))).toBeLessThanOrEqual(1)
   expect(app.count('id:repository-tab-icon-code')).toBe(1)
   await app.press('id:repository-tab-icon-code')
   expect(app.count('id:repository-tab-menu')).toBe(0)
@@ -154,4 +168,44 @@ test('closes command and settings dialogs when the backdrop is pressed', async (
   await app.waitFor('id:settings-general')
   await app.press('id:dialog-dismiss-surface', { position: { x: 5, y: 5 } })
   expect(app.count('id:settings-general')).toBe(0)
+})
+
+test('matches Tauri file context menus for revision files and local changes', async () => {
+  const app = await open('./fixtures/Parity.tsx', { width: 1280, height: 720, platform: 'windows' })
+  await app.waitFor('id:text-diff')
+  await app.rightClick('id:file-Config/World/StreamingBudget.ini')
+  await app.waitFor('id:object-menu')
+  // Revision 文件菜单只包含 Tauri RevisionFileContextMenu 定义的动作，不混入锁/依赖/补丁导出。
+  expect(app.count('id:object-open-change')).toBe(1)
+  expect(app.count('id:object-tree')).toBe(1)
+  expect(app.count('id:object-reveal')).toBe(1)
+  expect(app.count('id:object-history-file')).toBe(1)
+  expect(app.count('id:object-file-reset')).toBe(1)
+  expect(app.count('id:object-file-reset-parent')).toBe(1)
+  expect(app.count('id:object-copy-path')).toBe(1)
+  expect(app.count('id:object-copy-full-path')).toBe(1)
+  expect(app.count('id:object-lore_lock_file_status')).toBe(0)
+  expect(app.count('id:object-lore_file_dependency_list')).toBe(0)
+  expect(app.count('id:object-save-patch')).toBe(0)
+  await app.keyboard.press('Escape')
+  expect(app.count('id:object-menu')).toBe(0)
+
+  // 本地更改文件菜单对齐 Tauri ChangeContextMenu。
+  await app.press('id:view-changes')
+  await app.waitFor('id:unstaged-Config/World/StreamingBudget.ini')
+  await app.rightClick('id:unstaged-Config/World/StreamingBudget.ini')
+  await app.waitFor('id:object-menu')
+  expect(app.count('id:object-open-file')).toBe(1)
+  expect(app.count('id:object-save-patch')).toBe(1)
+  expect(app.count('id:object-reveal')).toBe(1)
+  expect(app.count('id:object-history-file')).toBe(1)
+  expect(app.count('id:object-stage')).toBe(1)
+  expect(app.count('id:object-discard')).toBe(1)
+  expect(app.count('id:object-stage-all')).toBe(1)
+  expect(app.count('id:object-ignore-repo')).toBe(1)
+  expect(app.count('id:object-ignore-ext')).toBe(1)
+  expect(app.count('id:object-ignore-instance')).toBe(1)
+  expect(app.count('id:object-copy-path')).toBe(1)
+  expect(app.count('id:object-copy-full-path')).toBe(1)
+  expect(app.count('id:object-lore_file_dependency_list')).toBe(0)
 })

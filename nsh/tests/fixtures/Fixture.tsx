@@ -185,6 +185,10 @@ export function mountSample(
     path.endsWith('.layer.json')
       ? layer
       : '  "streamingBudget": 896,\n  "lightingProfile": "GoldenHourReview"\n  "enableDistanceFog": true'
+  gateway.contentPair = async (root, before, after) => ({
+    oldText: before ? await gateway.content(root, before.path, before.revision) : '',
+    newText: after ? await gateway.content(root, after.path, after.revision) : ''
+  })
   gateway.directory = async (_, parent) => {
     const items = new Map<string, WorkspaceDirectoryEntry>()
     for (const file of initialChanges) {

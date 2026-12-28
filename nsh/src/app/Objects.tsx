@@ -1,10 +1,10 @@
 import { Clipboard, Scroll, Text, View, token } from 'nsh'
 import { FileDialog } from 'nsh/desktop'
 
-import { nativeTimestamp } from '../../../src/features/native-reader/layout'
+import { nativeTimestamp, pathName } from '../../../src/features/native-reader/layout'
 import { branchFor } from '../../../src/features/native-reader/navigation'
 import type { Command } from '../../../src/services/lore/nativeGateway'
-import { changeFilePath, changeFileOperationPaths } from '../../../src/shared/portable'
+import { changeFilePath, changeFileOperationPaths, changeFilePathTransition } from '../../../src/shared/portable'
 import { Badge, Menu, type Glyph } from '../ui/Surface'
 import { Action, Note, type UI, focusGroup } from '../ui/ui'
 import { useRead } from '../views/Preview'
@@ -17,9 +17,26 @@ function joinWorkspaceFullPath(root: string, relativePath: string): string {
   return `${cleanRoot}${sep}${cleanRel}`
 }
 
+function hasFileExtension(relativePath: string): boolean {
+  const name = pathName(relativePath)
+  const dot = name.lastIndexOf('.')
+  return dot > 0 && dot < name.length - 1
+}
+
+type ActionRow = {
+  id: string
+  text: string
+  detail?: string
+  icon?: Glyph
+  separate?: boolean
+  danger?: boolean
+  disabled?: boolean
+  onPress: () => void
+}
+
 export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; y: number } }) {
-  const { desk, command, word, state, controller, gateway } = p.ui
-  const { branch, revision, tag, files, path } = p.target
+  const { desk, command, word, state, controller, gateway, t, fmt } = p.ui
+  const { branch, revision, tag, files, path, directory, deletedOnly } = p.target
   const ws = state().workspace!
   const repo = { repositoryPath: ws.root }
   const target = revision?.revision ?? tag?.revision ?? branch?.latest ?? ''
@@ -28,37 +45,64 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
   const paths = files?.length ? changeFileOperationPaths(files) : (p.target.revisionPaths ?? (path ? [path] : []))
   const selected = files?.length ? files.map(changeFilePath) : paths
   const conflict = desk.status()?.conflict
-  const rows: { id: string; text: string; disabled?: boolean; onPress: () => void }[] = []
+  const rows: ActionRow[] = []
+  let header: { title: string; subtitle?: string } | undefined
   const close = () => desk.popup.set(null)
-  const add = (id: string, text: string, action: () => void, disabled = false) =>
+  const add = (
+    id: string,
+    text: string,
+    action: () => void,
+    options?: boolean | { disabled?: boolean; icon?: Glyph; separate?: boolean; danger?: boolean; detail?: string }
+  ) => {
+    const opts = typeof options === 'boolean' ? { disabled: options } : (options ?? {})
     rows.push({
       id,
       text,
-      disabled,
+      detail: opts.detail,
+      icon: opts.icon,
+      separate: opts.separate,
+      danger: opts.danger,
+      disabled: opts.disabled,
       onPress: () => {
         close()
         action()
       }
     })
-  const field = (op: Command, values: Record<string, unknown>, fixed: string[] = [], disable = false) =>
-    add(op, command(op), () => desk.form(op, values, fixed), disable)
-  const copy = (id: string, text: string, value: string) => add(id, text, () => void Clipboard.writeText(value))
+  }
+  const field = (
+    op: Command,
+    values: Record<string, unknown>,
+    fixed: string[] = [],
+    options?: boolean | { disabled?: boolean; icon?: Glyph; separate?: boolean; label?: string }
+  ) => {
+    const opts = typeof options === 'boolean' ? { disabled: options } : (options ?? {})
+    add(op, opts.label ?? command(op), () => desk.form(op, values, fixed), {
+      disabled: opts.disabled,
+      icon: opts.icon,
+      separate: opts.separate
+    })
+  }
+  const copy = (id: string, text: string, value: string, separate = false) =>
+    add(id, text, () => void Clipboard.writeText(value), { icon: 'copy', separate })
   const browse = () => {
     desk.activate('history')
     void controller.browse(target)
   }
   if (target && !path) {
-    add('locate', word('history'), browse)
+    add('locate', word('history'), browse, { icon: 'history' })
     copy('copy-revision', word('copyId'), target)
     if (!tag)
-      field('lore_tag_create', { branch: source, revision: target }, source ? ['branch', 'revision'] : ['revision'])
+      field('lore_tag_create', { branch: source, revision: target }, source ? ['branch', 'revision'] : ['revision'], {
+        icon: 'tag'
+      })
   }
   if (tag) {
-    field('lore_tag_update', { tagId: tag.id, name: tag.name, message: tag.message }, ['tagId'])
+    field('lore_tag_update', { tagId: tag.id, name: tag.name, message: tag.message }, ['tagId'], { icon: 'pencil' })
     add(
       'delete-tag',
       command('lore_tag_delete'),
-      () => void desk.execute('lore_tag_delete', { ...repo, tagId: tag.id })
+      () => void desk.execute('lore_tag_delete', { ...repo, tagId: tag.id }),
+      { icon: 'trash-2', separate: true, danger: true }
     )
     copy('copy-tag', word('copy'), tag.name)
   }
@@ -73,14 +117,14 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
         'checkout',
         command('lore_branch_switch'),
         () => void desk.execute('lore_branch_switch', { ...repo, branch: branch.name }),
-        !!conflict || branch.current
+        { disabled: !!conflict || branch.current, icon: 'git-branch', separate: true }
       )
       if (!branch.remote) {
         add(
           'merge',
           command('lore_branch_merge'),
           () => void desk.execute('lore_branch_merge', { ...repo, branch: branch.name }),
-          !!conflict || branch.current
+          { disabled: !!conflict || branch.current, icon: 'git-merge' }
         )
         field('lore_branch_set_protected', { branch: branch.name }, ['branch'])
         field(
@@ -90,7 +134,9 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
           !branch.current || !target || !!conflict
         )
         field('lore_branch_archive', { branch: branch.name }, ['branch'], branch.current || !!conflict)
-        add('push', command('lore_push'), () => void desk.execute('lore_push', { ...repo, branch: branch.name }))
+        add('push', command('lore_push'), () => void desk.execute('lore_push', { ...repo, branch: branch.name }), {
+          icon: 'arrow-up'
+        })
       }
     }
   }
@@ -99,13 +145,13 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
       'lore_branch_create_from',
       { branch: '', sourceRevision: target, sourceBranch: source },
       source ? ['sourceRevision', 'sourceBranch'] : ['sourceRevision'],
-      !!conflict || !ws.head
+      { disabled: !!conflict || !ws.head, icon: 'git-branch-plus', separate: true }
     )
   }
   if (revision && !path) {
     copy(
       'copy-revision-info',
-      p.ui.t('copyInformation'),
+      t('copyInformation'),
       [
         `Revision: ${revision.revision}`,
         `Author: ${revision.authorIdentity}`,
@@ -133,7 +179,9 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
       () => void desk.execute('lore_revision_revert', { ...repo, revision: target }),
       !!conflict
     )
-    field('lore_revision_info', { revision: target, includeDelta: true, includeMetadata: true }, ['revision'])
+    field('lore_revision_info', { revision: target, includeDelta: true, includeMetadata: true }, ['revision'], {
+      separate: true
+    })
     field('lore_metadata_list', { scope: 'revision', revision: target }, ['scope', 'revision'])
     field(
       'lore_revision_amend',
@@ -145,53 +193,293 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
     field('lore_revision_restore', { message: revision.message }, [], !!conflict || target !== ws.head)
   }
   if (path) {
+    const fileSource =
+      p.target.source ??
+      (revision
+        ? state().prefs.inspector === 'files'
+          ? 'revision-files'
+          : 'revision-changes'
+        : files?.length
+          ? 'local-changes'
+          : 'workspace-files')
     const base = desk.status()?.head ?? ws.head
-    const merges = desk.externalTools('merge'),
-      diffs = desk.externalTools('diff')
-    copy('copy-path', word('copyPath'), selected.join('\n'))
-    copy(
-      'copy-full-path',
-      p.ui.t('copyFullPath'),
-      selected.map((item) => joinWorkspaceFullPath(ws.root, item)).join('\n')
-    )
-    // 只定位仍存在于该修订树的路径，不将已删除路径替换成碰巧排在第一位的文件。
-    if (revision && state().prefs.inspector === 'changes') {
-      const available = new Set((state().changes ?? []).filter((f) => f.action !== 'delete').map((f) => f.path))
+    const merges = desk.externalTools('merge')
+    const diffs = desk.externalTools('diff')
+    const fullPaths = selected.map((item) => joinWorkspaceFullPath(ws.root, item))
+
+    if (fileSource === 'revision-changes' || fileSource === 'revision-files') {
+      // 对齐 Tauri `RevisionFileContextMenu`：打开变更/外部 Diff/在文件树中显示/资源管理器 | 文件历史/还原到修订 | 复制路径
+      const revChanges = state().changes ?? []
+      const primaryPath = directory ? (paths[0] ?? path) : path
+      const primaryChange = revChanges.find((item) => item.path === primaryPath)
+      const fileCount = paths.length
+      const multiple = fileCount > 1
+      const primaryPathLabel = primaryChange?.sourcePath
+        ? fmt('status.pathTransition', { source: primaryChange.sourcePath, target: primaryChange.path })
+        : primaryPath
+      header = {
+        title: multiple ? fmt('status.selectedFilesCount', { count: fileCount }) : pathName(primaryPath),
+        subtitle: multiple ? fmt('status.primaryFilePath', { path: primaryPathLabel }) : primaryPathLabel
+      }
+      add(
+        'open-change',
+        multiple ? t('openChangesForThePrimaryFile') : t('openChanges'),
+        () => {
+          if (!primaryChange) return
+          void controller.inspector('changes').then(() => controller.selectFile(primaryChange))
+        },
+        { disabled: !primaryChange, icon: 'file-diff' }
+      )
+      if (primaryChange && revision) {
+        const parent = revision.parentIds[state().compareParentIndex] ?? revision.parentIds[0]
+        for (const [index, tool] of diffs.entries()) {
+          add(
+            index === 0 ? 'external' : 'external-' + tool.id,
+            t('externalDiff') + ' · ' + tool.name,
+            () =>
+              void desk.execute('lore_open_external_diff', {
+                ...repo,
+                tool,
+                before: {
+                  kind: !parent || primaryChange.action === 'add' ? 'empty' : 'revision',
+                  path: primaryChange.sourcePath ?? primaryChange.path,
+                  revision: parent ?? undefined,
+                  label: word('before')
+                },
+                after: {
+                  kind: primaryChange.action === 'delete' ? 'empty' : 'revision',
+                  path: primaryChange.path,
+                  revision: revision.revision,
+                  label: word('after')
+                }
+              }),
+            { icon: 'external-link' }
+          )
+        }
+      }
+      // 只定位仍存在于该修订树的路径，不将已删除路径替换成碰巧排在第一位的文件。
+      const available = new Set(revChanges.filter((item) => item.action !== 'delete').map((item) => item.path))
       const visible = paths.filter((item) => available.has(item))
+      const canShowInTree = fileSource === 'revision-changes' && visible.length > 0
       add(
         'tree',
-        p.ui.t('showInFileTree'),
+        multiple ? fmt('status.showInFileTreeCount', { count: fileCount }) : t('showInFileTree'),
         () => {
-          const primary = visible.includes(path) ? path : visible[0]
+          const nextPrimary = visible.includes(primaryPath) ? primaryPath : visible[0]
           desk.revisionSelection.set({
             key: JSON.stringify([ws.root, target, 'files']),
             paths: visible,
-            primary,
-            anchor: primary
+            primary: nextPrimary,
+            anchor: nextPrimary
           })
           void controller.inspector('files')
         },
-        !visible.length
+        { disabled: !canShowInTree, icon: 'list-tree' }
       )
-    }
-    if (file || p.target.directory) {
-      if (file) {
+      add(
+        'reveal',
+        multiple ? t('showPrimaryFileFileExplorer_f0f1') : t('showInFileExplorer'),
+        () => void desk.execute('lore_reveal_workspace_file', { ...repo, relativePath: primaryPath }),
+        { icon: 'folder-search' }
+      )
+      add(
+        'history-file',
+        multiple ? fmt('status.primaryFileAction', { action: t('fileHistory_2') }) : t('fileHistory_2'),
+        () => desk.popup.set({ kind: 'log', path: primaryPath }),
+        { disabled: fileCount === 0, icon: 'history', separate: true }
+      )
+      if (revision) {
+        const firstParent = revision.parentIds[0]
+        const parentLabel = revision.parentIds.length > 1 ? t('firstParentRevisionState') : t('parentRevisionState')
         add(
-          'stage',
-          command(file.staged ? 'lore_unstage' : 'lore_stage'),
-          () => void desk.stage(files!, file.staged),
-          !!conflict
+          'file-reset',
+          t('restoreFileTo') + ' · ' + t('currentRevisionState'),
+          () => void desk.execute('lore_file_reset', { ...repo, paths, revision: target }),
+          { disabled: !!conflict || fileCount === 0, icon: 'history', detail: target.slice(0, 8) }
         )
         add(
-          'discard',
-          command('lore_discard_workspace_files'),
-          () => void desk.execute('lore_discard_workspace_files', { ...repo, paths, revision: base ?? '' }),
-          !!conflict || !base
+          'file-reset-parent',
+          t('restoreFileTo') + ' · ' + parentLabel,
+          () => {
+            if (firstParent) void desk.execute('lore_file_reset', { ...repo, paths, revision: firstParent })
+          },
+          {
+            disabled: !firstParent || !!conflict || fileCount === 0,
+            icon: 'history',
+            detail: firstParent ? firstParent.slice(0, 8) : undefined
+          }
+        )
+      }
+      copy(
+        'copy-path',
+        multiple ? fmt('status.copyRelativePathsCount', { count: fileCount }) : t('copyRelativePath'),
+        selected.join('\n'),
+        true
+      )
+      copy(
+        'copy-full-path',
+        multiple ? fmt('status.copyFullPathsCount', { count: fileCount }) : t('copyFullPath'),
+        fullPaths.join('\n')
+      )
+    } else if (fileSource === 'local-changes' && files?.length && file) {
+      // 对齐 Tauri `ChangeContextMenu`：打开/外部差异/合并/保存补丁/文件管理器 | 历史/协作锁 | 暂存/取消暂存/丢弃/全部暂存/忽略/可合并性 | 复制路径
+      const single = files.length === 1
+      const unstaged = files.filter((item) => !item.staged)
+      const staged = files.filter((item) => item.staged)
+      const textFiles = files.filter((item) => item.contentClassification.kind !== 'binary')
+      const allDeleted = files.every((item) => item.status === 'deleted')
+      const allHaveExtension = selected.every(hasFileExtension)
+      const primaryRelPath = changeFilePath(file)
+      const transition = changeFilePathTransition(file)
+      const primaryPathLabel = transition
+        ? fmt('status.pathTransition', { source: transition.sourcePath, target: transition.targetPath })
+        : primaryRelPath
+      header = {
+        title: single ? file.name : fmt('status.fileCount', { count: files.length }),
+        subtitle: single
+          ? primaryPathLabel
+          : fmt('status.stagedAndUnstaged', { staged: staged.length, unstaged: unstaged.length })
+      }
+      add(
+        'open-file',
+        t('open'),
+        () => void desk.execute('lore_open_workspace_file', { ...repo, relativePath: primaryRelPath }),
+        { disabled: !single || file.status === 'deleted', icon: 'file' }
+      )
+      for (const [index, tool] of diffs.entries()) {
+        add(
+          index === 0 ? 'external' : 'external-' + tool.id,
+          t('externalDiff') + ' · ' + tool.name,
+          () =>
+            void desk.execute('lore_open_external_diff', {
+              ...repo,
+              tool,
+              before: {
+                kind: !base || file.status === 'added' ? 'empty' : 'revision',
+                path: file.previousPath ?? primaryRelPath,
+                revision: base ?? undefined,
+                label: word('before')
+              },
+              after: {
+                kind: file.status === 'deleted' ? 'empty' : 'workspace',
+                path: primaryRelPath,
+                label: word('after')
+              }
+            }),
+          { icon: 'external-link' }
+        )
+      }
+      if (conflict && file.conflict) {
+        field('lore_write_conflict_resolution', { expectedSession: conflict, path: primaryRelPath }, ['path'], {
+          disabled: conflict.kind === 'unknown',
+          icon: 'git-merge'
+        })
+        if (conflict.incomingRevision) {
+          for (const [index, tool] of merges.entries()) {
+            add(
+              index === 0 ? 'merge-external' : 'merge-external-' + tool.id,
+              t('externalMerge') + ' · ' + tool.name,
+              () =>
+                void desk.execute('lore_open_external_merge', {
+                  ...repo,
+                  path: primaryRelPath,
+                  currentRevision: conflict.currentRevision,
+                  incomingRevision: conflict.incomingRevision!,
+                  tool,
+                  labels: { local: word('mine'), remote: word('theirs'), base: word('before'), merged: word('after') }
+                }),
+              { icon: 'external-link' }
+            )
+          }
+        }
+      }
+      add(
+        'save-patch',
+        t('saveAsPatch'),
+        async () => {
+          try {
+            const chunks: string[] = []
+            for (const item of textFiles) {
+              const result = await gateway.patch(ws.root, item)
+              if (result?.patch) chunks.push(result.patch)
+            }
+            const patch = chunks.join('\n')
+            if (!patch) {
+              desk.error.set('reader_missing_object')
+              return
+            }
+            const destinationPath = await FileDialog.saveFile({ title: t('saveAsPatch') })
+            if (destinationPath)
+              await desk.execute('lore_write_patch_file', { destinationPath, patch, replaceExisting: true })
+          } catch (e) {
+            desk.error.set(failure(e))
+          }
+        },
+        { disabled: textFiles.length === 0, icon: 'save' }
+      )
+      add(
+        'reveal',
+        t('showInFileManager'),
+        () => void desk.execute('lore_reveal_workspace_file', { ...repo, relativePath: primaryRelPath }),
+        { disabled: !single, icon: 'folder-open' }
+      )
+      add('history-file', t('fileHistory_2'), () => desk.popup.set({ kind: 'log', path: primaryRelPath }), {
+        disabled: !single,
+        icon: 'history',
+        separate: true
+      })
+      field('lore_lock_file_acquire', { paths: selected, branch: ws.branch }, ['paths', 'branch'], {
+        disabled: allDeleted,
+        icon: 'lock-keyhole',
+        label: t('acquireCollaborativeLock')
+      })
+      field('lore_lock_file_release', { paths: selected, branch: ws.branch }, ['paths', 'branch'], {
+        icon: 'lock-keyhole',
+        label: t('releaseMyCollaborativeLocks')
+      })
+      add('lock-manager', t('openCollaborativeLockManager'), () => desk.popup.set({ kind: 'tools', initial: 5 }), {
+        icon: 'settings-2'
+      })
+      let mutationSeparated = false
+      const takeMutationSep = () => {
+        if (mutationSeparated) return false
+        mutationSeparated = true
+        return true
+      }
+      if (unstaged.length > 0) {
+        add(
+          'stage',
+          unstaged.length > 1 ? `${t('stage')} ${fmt('status.fileCount', { count: unstaged.length })}` : t('stage'),
+          () => void desk.stage(unstaged, false),
+          { disabled: !!conflict, icon: 'plus', separate: takeMutationSep() }
+        )
+      }
+      if (staged.length > 0) {
+        add(
+          'unstage',
+          staged.length > 1 ? `${t('unstage')} ${fmt('status.fileCount', { count: staged.length })}` : t('unstage'),
+          () => void desk.stage(staged, true),
+          { disabled: !!conflict, icon: 'minus', separate: takeMutationSep() }
         )
       }
       add(
+        'discard',
+        files.length > 1 ? fmt('status.discardFilesEllipsis', { count: files.length }) : t('discardChanges'),
+        () => void desk.execute('lore_discard_workspace_files', { ...repo, paths, revision: base ?? '' }),
+        { disabled: !!conflict || !base, icon: 'trash-2', danger: true, separate: takeMutationSep() }
+      )
+      const allUnstaged = (desk.status()?.changes ?? []).filter((item) => !item.staged)
+      add(
+        'stage-all',
+        t('stageAll'),
+        () => {
+          if (allUnstaged.length) void desk.stage(allUnstaged, false)
+        },
+        { disabled: !!conflict || allUnstaged.length === 0, icon: 'download' }
+      )
+      add(
         'ignore-repo',
-        command('lore_ignore_paths') + ' (.loreignore)',
+        t('ignoreSelectedPaths'),
         () =>
           void desk.execute('lore_ignore_paths', {
             ...repo,
@@ -199,11 +487,23 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
             byExtension: false,
             instanceOnly: false
           }),
-        !!conflict
+        { disabled: !!conflict, icon: 'shield-alert' }
+      )
+      add(
+        'ignore-ext',
+        t('ignoreSelectedExtensions'),
+        () =>
+          void desk.execute('lore_ignore_paths', {
+            ...repo,
+            paths: selected,
+            byExtension: true,
+            instanceOnly: false
+          }),
+        { disabled: !!conflict || !allHaveExtension, icon: 'shield-alert' }
       )
       add(
         'ignore-instance',
-        command('lore_ignore_paths') + ' (' + p.ui.field('instanceOnly') + ')',
+        t('ignoreSelectedPathsInstance'),
         () =>
           void desk.execute('lore_ignore_paths', {
             ...repo,
@@ -211,169 +511,123 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
             byExtension: false,
             instanceOnly: true
           }),
-        !!conflict
+        { disabled: !!conflict, icon: 'shield-alert' }
       )
-      if (file) {
-        field('lore_file_unmergeable_set', { paths: selected, decision: 'auto' }, ['paths'], !!conflict)
-      }
-      if (conflict && file?.conflict) {
-        field(
-          'lore_write_conflict_resolution',
-          { expectedSession: conflict, path },
-          ['path'],
-          conflict.kind === 'unknown'
-        )
-        if (conflict.incomingRevision)
-          for (const [index, tool] of merges.entries())
-            add(
-              index === 0 ? 'merge-external' : 'merge-external-' + tool.id,
-              command('lore_open_external_merge') + ' · ' + tool.name,
-              () =>
-                void desk.execute('lore_open_external_merge', {
-                  ...repo,
-                  path,
-                  currentRevision: conflict.currentRevision,
-                  incomingRevision: conflict.incomingRevision!,
-                  tool,
-                  labels: { local: word('mine'), remote: word('theirs'), base: word('before'), merged: word('after') }
-                })
-            )
-      }
-    }
-    add('history-file', word('historyForFile'), () => desk.popup.set({ kind: 'log', path }))
-    if (!revision && file?.status !== 'deleted') {
       add(
-        'open-file',
-        command('lore_open_workspace_file'),
-        () => void desk.execute('lore_open_workspace_file', { ...repo, relativePath: path })
+        'ignore-instance-ext',
+        t('ignoreSelectedExtensionsInstance'),
+        () =>
+          void desk.execute('lore_ignore_paths', {
+            ...repo,
+            paths: selected,
+            byExtension: true,
+            instanceOnly: true
+          }),
+        { disabled: !!conflict || !allHaveExtension, icon: 'shield-alert' }
       )
+      field('lore_file_unmergeable_set', { paths: selected, decision: 'auto' }, ['paths'], {
+        disabled: !!conflict || allDeleted,
+        icon: 'git-merge',
+        label: t('fileMergeability')
+      })
+      copy('copy-path', t('copyPath'), selected.join('\n'), true)
+      copy('copy-full-path', t('copyFullPath'), fullPaths.join('\n'))
+    } else {
+      // 对齐 Tauri `WorkspaceFileContextMenu`：打开/文件管理器/复制相对路径/历史 | 暂存/丢弃 | 协作锁 | 忽略路径/扩展名
+      const isFile = !directory
+      header = { title: pathName(path), subtitle: path }
+      if (isFile && !deletedOnly) {
+        add(
+          'open-file',
+          t('openWithDefaultApp'),
+          () => void desk.execute('lore_open_workspace_file', { ...repo, relativePath: path }),
+          { icon: 'file' }
+        )
+      }
       add(
         'reveal',
-        command('lore_reveal_workspace_file'),
-        () => void desk.execute('lore_reveal_workspace_file', { ...repo, relativePath: path })
+        t('showInFileManager'),
+        () => void desk.execute('lore_reveal_workspace_file', { ...repo, relativePath: path }),
+        { icon: 'folder-open' }
       )
-    }
-    if (revision) {
-      add(
-        'file-reset',
-        command('lore_file_reset'),
-        () => void desk.execute('lore_file_reset', { ...repo, paths, revision: target }),
-        !!conflict
-      )
-      const parentRev = revision.parentIds[0]
-      if (parentRev) {
+      copy('copy-path', t('copyRelativePath'), path)
+      if (isFile) {
+        add('history-file', t('fileHistory'), () => desk.popup.set({ kind: 'log', path }), { icon: 'history' })
+      }
+      if (file) {
+        add('stage', file.staged ? t('unstageFiles') : t('stageFiles'), () => void desk.stage([file], file.staged), {
+          disabled: !!conflict,
+          icon: file.staged ? 'minus' : 'plus',
+          separate: true
+        })
         add(
-          'file-reset-parent',
-          command('lore_file_reset') + ' (' + p.ui.t('parentRevision') + ')',
-          () => void desk.execute('lore_file_reset', { ...repo, paths, revision: parentRev }),
-          !!conflict
+          'discard',
+          t('discardLocalChanges'),
+          () => void desk.execute('lore_discard_workspace_files', { ...repo, paths, revision: base ?? '' }),
+          { disabled: !!conflict || !base, icon: 'history', danger: true }
         )
       }
-    }
-    for (const op of ['lore_lock_file_status', 'lore_lock_file_acquire', 'lore_lock_file_release'] as const)
-      field(op, { paths: selected, branch: ws.branch }, ['paths', 'branch'])
-    field('lore_file_dependency_list', { paths: selected, revision: revision?.revision ?? '', recursive: true }, [
-      'paths'
-    ])
-    field('lore_file_unmergeable_show', { paths: selected }, ['paths'])
-    if (file || revision) {
-      const change = revision ? state().changes?.find((item) => item.path === path) : undefined
-      if (file || change)
-        add('save-patch', command('lore_write_patch_file'), async () => {
-          try {
-            const patch = file
-              ? (await gateway.patch(ws.root, file))?.patch
-              : state().patch?.path === path && state().revision?.revision === target
-                ? state().patch?.patch
-                : undefined
-            if (!patch) {
-              desk.error.set('reader_missing_object')
-              return
-            }
-            const destinationPath = await FileDialog.saveFile({ title: command('lore_write_patch_file') })
-            if (destinationPath)
-              await desk.execute('lore_write_patch_file', { destinationPath, patch, replaceExisting: true })
-          } catch (e) {
-            desk.error.set(failure(e))
-          }
+      if (isFile) {
+        field('lore_lock_file_acquire', { paths: [path], branch: ws.branch }, ['paths', 'branch'], {
+          disabled: !!deletedOnly,
+          icon: 'lock-keyhole',
+          separate: true,
+          label: t('acquireCollaborativeLock')
         })
-      for (const [index, tool] of diffs.entries()) {
-        const parent = revision ? revision.parentIds[0] : base
+        field('lore_lock_file_release', { paths: [path], branch: ws.branch }, ['paths', 'branch'], {
+          icon: 'lock-keyhole',
+          label: t('releaseCollaborativeLock')
+        })
+      }
+      if (!deletedOnly) {
         add(
-          index === 0 ? 'external' : 'external-' + tool.id,
-          command('lore_open_external_diff') + ' · ' + tool.name,
+          'ignore-repo',
+          t('ignoreFilePath'),
           () =>
-            void desk.execute('lore_open_external_diff', {
+            void desk.execute('lore_ignore_paths', {
               ...repo,
-              tool,
-              before: {
-                kind:
-                  !parent || file?.status === 'added' || (revision && change?.action === 'add') ? 'empty' : 'revision',
-                path: file?.previousPath ?? (revision ? change?.sourcePath : undefined) ?? path,
-                revision: parent ?? undefined,
-                label: word('before')
-              },
-              after: {
-                kind:
-                  file?.status === 'deleted' || (revision && change?.action === 'delete')
-                    ? 'empty'
-                    : revision
-                      ? 'revision'
-                      : 'workspace',
-                path,
-                revision: revision?.revision,
-                label: word('after')
-              }
-            })
+              paths: [path],
+              byExtension: false,
+              instanceOnly: false
+            }),
+          { disabled: !!conflict, icon: 'shield-alert', separate: true }
         )
+        if (isFile && hasFileExtension(path)) {
+          add(
+            'ignore-ext',
+            t('ignoreFileExtension'),
+            () =>
+              void desk.execute('lore_ignore_paths', {
+                ...repo,
+                paths: [path],
+                byExtension: true,
+                instanceOnly: false
+              }),
+            { disabled: !!conflict, icon: 'shield-alert' }
+          )
+        }
       }
     }
   }
   // 指针触发的菜单跟随点击位置并避开视口边缘。键盘和显式操作按钮也可打开同一套动作。
   if (p.point) {
-    const icons = {
-      locate: 'history',
-      'copy-revision': 'copy',
-      'copy-path': 'copy',
-      'copy-branch': 'copy',
-      'copy-tag': 'copy',
-      checkout: 'git-branch',
-      merge: 'git-merge',
-      lore_tag_create: 'tag',
-      lore_tag_update: 'pencil',
-      lore_branch_create_from: 'git-branch-plus',
-      tree: 'folder-tree',
-      stage: 'plus',
-      discard: 'history',
-      'history-file': 'history',
-      'open-file': 'file',
-      reveal: 'folder-open',
-      'save-patch': 'download',
-      push: 'arrow-up'
-    } satisfies Record<string, Glyph>
     return (
       <Menu
         id="object-menu"
         anchor={p.point}
-        width={p.ui.language() === 'zh-CN' ? 233 : 304}
+        header={header}
+        width={p.ui.language() === 'zh-CN' ? 248 : 308}
         close={close}
         keyboard
         items={rows.map((row) => ({
           id: 'object-' + row.id,
           label: row.text,
+          detail: row.detail,
           disabled: row.disabled,
+          danger: row.danger,
           run: row.onPress,
-          icon: Object.hasOwn(icons, row.id) ? icons[row.id as keyof typeof icons] : undefined,
-          separate: [
-            'checkout',
-            'delete-tag',
-            'lore_branch_create_from',
-            'lore_revision_info',
-            'discard',
-            'open-file',
-            'lore_lock_file_status',
-            'save-patch'
-          ].includes(row.id)
+          icon: row.icon,
+          separate: row.separate
         }))}
       />
     )

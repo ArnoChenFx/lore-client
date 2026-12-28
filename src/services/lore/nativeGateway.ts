@@ -1,6 +1,7 @@
 import {
   consolidateAuthIdentities,
   LatestTaskQueue,
+  SupersededTaskError,
   changeFileOperationPaths,
   changeFilePath
 } from '../../shared/portable'
@@ -247,13 +248,37 @@ export function createGateway(binding: NativeBinding) {
       )
     })
   }
+  let contentTicket = 0
+  async function readText(root: string, relativePath: string, revision?: string): Promise<string> {
+    const args = { repositoryPath: root, relativePath }
+    const res = revision
+      ? await call('lore_read_revision_text', { ...args, revision })
+      : await call('lore_read_workspace_text', args)
+    return res.value as string
+  }
   function content(root: string, relativePath: string, revision?: string) {
+    const ticket = ++contentTicket
     return contentsQueue.run(async () => {
-      const args = { repositoryPath: root, relativePath }
-      const res = revision
-        ? await call('lore_read_revision_text', { ...args, revision })
-        : await call('lore_read_workspace_text', args)
-      return res.value as string
+      if (ticket !== contentTicket) throw new SupersededTaskError()
+      return readText(root, relativePath, revision)
+    })
+  }
+  /**
+   * 展开全文的前后两侧必须作为同一个队列任务顺序读取，并在两侧之间核对序号；
+   * 否则切换文件时旧文件的第二侧读取会挤掉新文件的第一侧，导致误报“无法展开全文”。
+   */
+  function contentPair(
+    root: string,
+    before: { path: string; revision?: string } | null,
+    after: { path: string; revision?: string } | null
+  ): Promise<{ oldText: string; newText: string }> {
+    const ticket = ++contentTicket
+    return contentsQueue.run(async () => {
+      if (ticket !== contentTicket) throw new SupersededTaskError()
+      const oldText = before ? await readText(root, before.path, before.revision) : ''
+      if (ticket !== contentTicket) throw new SupersededTaskError()
+      const newText = after ? await readText(root, after.path, after.revision) : ''
+      return { oldText, newText }
     })
   }
   async function history(root: string, path: string, revision?: string) {
@@ -416,6 +441,7 @@ export function createGateway(binding: NativeBinding) {
     directory,
     patch,
     content,
+    contentPair,
     history,
     drain,
     preview,
