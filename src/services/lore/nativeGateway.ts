@@ -143,6 +143,9 @@ function errorForStatus(status: number) {
 function resultOf(value: unknown): NativeResult {
   // 发布分三步，有可能创建远端成功后配置或推送失败。不得把这些情况报成全部成功。
   if (isRecord(value) && 'pushed' in value && value.pushed === false) {
+    if (value.failureCode === 'auth_required') {
+      throw new ReaderError('auth_required')
+    }
     throw new ReaderError(
       value.configurationUpdated
         ? 'native_publish_push'

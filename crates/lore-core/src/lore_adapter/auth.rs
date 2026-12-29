@@ -339,6 +339,21 @@ pub async fn lore_auth_repository_contexts_refresh(
     .await
 }
 
+/// 清除 `lore-transport` 进程级授权负缓存（5 分钟 `AUTHZ_CACHE::Refused`）。
+///
+/// 当用户在创建远端仓库前保存了 `remote_url`（或切换仓库绑定账户）时，前置状态探测
+/// 可能因远端仓库尚不存在或匿名访问被拒而写入 5 分钟负缓存，导致随后创建远端并推送
+/// 持续报 `NotAuthenticated` / `NotAuthorized`。
+pub(super) fn clear_cached_auth_refusals(identity: &str) {
+    let identity = identity.trim().to_owned();
+    lore::runtime().block_on(async move {
+        lore_transport::auth::exchange::forget_refusals(&identity).await;
+        if !identity.is_empty() {
+            lore_transport::auth::exchange::forget_refusals("").await;
+        }
+    });
+}
+
 /// 立即切换单个本地仓库的认证账户；`None` 恢复 Lore 自动选择。
 pub async fn lore_auth_repository_binding_set(
     operation_context: OperationContext,
@@ -366,6 +381,7 @@ pub async fn lore_auth_repository_binding_set(
                 "The authentication service URL is invalid",
             ));
         }
+        let target_identity = user_id.clone().unwrap_or_default();
         let previous = {
             let mut bindings = auth_account_bindings().lock().map_err(|_| {
                 LoreCommandError::new(
@@ -386,8 +402,9 @@ pub async fn lore_auth_repository_binding_set(
             }
         };
         /*
-         * Repository Context 会短期保留解析后的远端身份。切换绑定后必须先释放，
-         * 下一次读写才能用新身份重新建立连接。
+         * Repository Context 与 Transport 连接池都会缓存解析后的远端身份和授权负缓存。
+         * 切换绑定后必须同时释放路径缓存、清理授权负缓存并断开复用连接，
+         * 下一次 Push/Sync 才能立刻使用新绑定账户完成授权交换。
          */
         if let Err(error) = release_repository_cache(&repository_path) {
             let mut bindings = auth_account_bindings().lock().map_err(|_| {
@@ -404,6 +421,8 @@ pub async fn lore_auth_repository_binding_set(
             }
             return Err(error);
         }
+        clear_cached_auth_refusals(&target_identity);
+        lore_revision::interface::drop_connections();
         Ok(())
     })
     .await

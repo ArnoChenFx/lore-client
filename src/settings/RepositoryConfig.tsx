@@ -62,9 +62,10 @@ export function RepositoryConfig(p: { ui: UI }) {
           const identity = computed(() => formatCommitIdentity(author(), email()))
           const changed = () => identity() !== initial().identity || remote().trim() !== initial().remote
           const valid = () => /^lore:\/\/[^@/?#\s]+$/i.test(remote().trim())
+          const boundAccount = desk.options().bindings.find((item) => item.repositoryPath === repositoryPath)
           const name = signal(pathName(repositoryPath)),
             description = signal(''),
-            account = signal('auto'),
+            account = signal(boundAccount ? authIdentityKey(boundAccount) : 'auto'),
             renamed = signal('')
           const accountList = useRead(
             () => true,
@@ -290,18 +291,29 @@ export function RepositoryConfig(p: { ui: UI }) {
                     label={t('createRemoteAndPush')}
                     primary
                     disabled={!publishable()}
-                    onPress={() =>
-                      void desk.execute('lore_repository_publish', {
-                        repositoryPath,
-                        repositoryName: name().trim(),
-                        description: description(),
-                        identity: identity(),
-                        defaultIdentity: desk.options().identity,
-                        serverUrl: remote().trim(),
-                        branch: branch(),
-                        userId: publisher()?.userId ?? null
+                    onPress={() => {
+                      const selected = publisher()
+                      desk.confirmSettings({
+                        kind: 'confirm',
+                        action: {
+                          command: 'lore_repository_publish',
+                          args: {
+                            repositoryPath,
+                            repositoryName: name().trim(),
+                            description: description(),
+                            identity: identity(),
+                            defaultIdentity: desk.options().identity,
+                            serverUrl: remote().trim(),
+                            branch: branch(),
+                            userId: selected?.userId ?? null
+                          }
+                        },
+                        impact: 'publishImpact',
+                        root: repositoryPath,
+                        publishBinding: selected ? { authUrl: selected.authUrl, userId: selected.userId } : undefined,
+                        returnTool: desk.toolIndex()
                       })
-                    }
+                    }}
                   />
                 </View>
               </Box>

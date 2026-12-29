@@ -686,7 +686,10 @@ pub async fn lore_repository_config_get(
     }
 
     run_lore_task(operation_context, move || {
-        let globals = global_args(&repository_path)?;
+        // 读取仓库本地 `.lore/config.toml` 字段不得混入全局绑定账户的 userId，
+        // 否则 `config_get("identity")` 会把认证用户 ID（如 `2`）误当成仓库提交作者返回。
+        let mut globals = global_args(&repository_path)?;
+        globals.identity = LoreString::default();
         run_operation("repository.config-get", move |callback| {
             lore::runtime().block_on(lore::repository::config_get(
                 globals,

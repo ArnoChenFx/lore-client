@@ -300,6 +300,14 @@ pub(super) fn publish_repository(
         });
     }
 
+    /*
+     * 远端刚刚创建完成或此前保存 remote_url 时可能已触发一次针对不存在仓库的
+     * 授权交换并在 lore-transport 的 AUTHZ_CACHE 中留下 5 分钟负缓存。
+     * Push 前必须清掉该身份的授权负缓存并释放复用连接，确保立刻拿到新仓库的授权 Token。
+     */
+    super::auth::clear_cached_auth_refusals(&auth_identity);
+    lore_revision::interface::drop_connections();
+
     let repository_path_string = display_path_without_windows_verbatim_prefix(&repository_path);
     let push_result =
         push_newly_created_repository_branch(&repository_path_string, branch, auth_identity)?;
@@ -308,6 +316,11 @@ pub(super) fn publish_repository(
             &push_result,
             "The remote repository was created, but pushing the current branch failed",
         );
+        let failure_code = if operation_requires_authentication(&push_result) {
+            "auth_required"
+        } else {
+            "repository_push_failed"
+        };
         return Ok(LoreRepositoryPublishResult {
             repository_url,
             remote_created: !remote_preexisting,
@@ -319,7 +332,7 @@ pub(super) fn publish_repository(
             create_result,
             push_result: Some(push_result),
             failure_stage: Some(LoreRepositoryPublishFailureStage::Push),
-            failure_code: Some("repository_push_failed".to_owned()),
+            failure_code: Some(failure_code.to_owned()),
             failure_message: Some(failure_message),
         });
     }

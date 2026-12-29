@@ -27,6 +27,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 # 固定到上游 v0.16.1 的同一提交。直接使用的修订与路径校验接口必须和 Lore 运行时一致。
 lore = { git = "https://github.com/EpicGames/lore.git", rev = "b878bc10334b639f4dd5dd89b591eb16f510cb9a" }
 lore-revision = { git = "https://github.com/EpicGames/lore.git", rev = "b878bc10334b639f4dd5dd89b591eb16f510cb9a" }
+lore-transport = { git = "https://github.com/EpicGames/lore.git", rev = "b878bc10334b639f4dd5dd89b591eb16f510cb9a" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 open = "5.4.5"

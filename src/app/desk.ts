@@ -77,6 +77,7 @@ export type Popup =
       impact: Word
       root: string
       pushBranch?: string
+      publishBinding?: { authUrl: string; userId: string }
       returnPage?: SettingsPage
       returnTool?: number
       parent?: SettingsPanel
@@ -728,6 +729,31 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
    * 取消第二个确认不会撤销已创建的本地修订，失败也不会覆盖第一个操作的记录。 */
   async function confirm(panel: Extract<Popup, { kind: 'confirm' }>) {
     popup.set(null)
+    if (panel.action.command === 'lore_repository_publish' && panel.publishBinding && panel.root) {
+      // 与旧版 Tauri 一致：确认发布时把显式选择的发布账户持久化为该仓库绑定，
+      // 保证本次发布后的 Push、Sync 与远端分支读取继续使用同一账户。
+      const existing = options().bindings.find((item) => item.repositoryPath === panel.root)
+      if (existing?.userId !== panel.publishBinding.userId || existing?.authUrl !== panel.publishBinding.authUrl) {
+        await run(
+          {
+            command: 'lore_auth_repository_binding_set',
+            args: {
+              repositoryPath: panel.root,
+              userId: panel.publishBinding.userId,
+              authUrl: panel.publishBinding.authUrl
+            }
+          },
+          true,
+          panel.root
+        )
+        if (error() || disposed) {
+          if (panel.returnTool !== undefined && !disposed && !popup() && root() === panel.root)
+            popup.set({ kind: 'tools', initial: panel.returnTool })
+          if (error() && panel.returnTool !== undefined) failedPanel.set(popup())
+          return
+        }
+      }
+    }
     const result = await run(panel.action, true, panel.root)
     if (panel.returnTool !== undefined && !disposed && !popup() && root() === panel.root)
       popup.set({ kind: 'tools', initial: panel.returnTool })

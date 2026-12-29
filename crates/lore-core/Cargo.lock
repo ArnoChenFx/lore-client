@@ -1681,6 +1681,7 @@ dependencies = [
  "log",
  "lore",
  "lore-revision",
+ "lore-transport",
  "open",
  "resvg",
  "serde",

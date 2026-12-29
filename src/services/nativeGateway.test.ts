@@ -174,8 +174,13 @@ describe('native command contracts', () => {
     const response = (value: unknown) => createGateway(binding(async () => JSON.stringify({ Ok: value })))
     for (const [data, code] of [
       [{ remoteCreated: false, pushed: false }, 'native_publish_create'],
+      [{ remoteCreated: false, pushed: false, failureCode: 'auth_required' }, 'auth_required'],
       [{ remoteCreated: true, pushed: false }, 'native_publish_config'],
       [{ remoteCreated: true, configurationUpdated: true, pushed: false }, 'native_publish_push'],
+      [
+        { remoteCreated: true, configurationUpdated: true, pushed: false, failureCode: 'auth_required' },
+        'auth_required'
+      ],
       [{ status: 17 }, 'reader_permission_denied'],
       [{ status: 29 }, 'reader_offline']
     ] as const) {
