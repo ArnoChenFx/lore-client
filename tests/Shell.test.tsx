@@ -250,6 +250,13 @@ test('keeps local diff mounted without flashing loading state on refresh', async
   await app.press('id:view-changes')
   await app.waitFor('id:text-diff')
   expect(app.count('id:text-diff')).toBe(1)
+  const rowBox = app.layout('id:unstaged-Config/World/StreamingBudget.ini')
+  const listBox = app.layout('id:unstaged')
+  expect(rowBox).not.toBeNull()
+  expect(listBox).not.toBeNull()
+  // 文件行主点击区必须覆盖整行高度与宽度（含左侧缩进和右侧留白），不留点击死区。
+  expect(rowBox!.height).toBeGreaterThanOrEqual(34)
+  expect(Math.abs(rowBox!.x - listBox!.x)).toBeLessThanOrEqual(2)
   await app.press('id:changes-refresh')
   // 同文件刷新期间保留已展示的差异视图，不得卸载为加载占位。
   expect(app.count('id:text-diff')).toBe(1)

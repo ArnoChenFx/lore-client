@@ -422,32 +422,20 @@ export function ChangesView(p: { ui: UI }) {
           {(row) => (
             <View
               ref={(ref) => rowRefs.set(row().id, ref)}
-              class="flex-row items-center"
+              class="flex-row items-stretch"
               onMouseEnter={() => hover.set(row().id)}
               onMouseLeave={() => hover.set('')}
               style={{
+                position: 'relative',
                 height: row().kind === 'directory' ? 29 : 36,
-                paddingLeft: 12 + row().depth * 14,
                 borderBottomWidth: 1,
                 borderColor: token('lineSoft'),
-                paddingRight: 5,
                 backgroundColor: token(selected(row().id) ? 'accent' : 'background')
               }}
               hoverStyle={{ backgroundColor: token('hover') }}
             >
-              <If
-                when={row().kind === 'directory'}
-                else={isTree() ? <View style={{ width: 15, flexShrink: 0 }} /> : undefined}
-              >
-                <Tool
-                  id={'fold-' + prefix + row().path}
-                  icon={folded[index]().has(row().path) ? 'chevron-right' : 'chevron-down'}
-                  label={row().path}
-                  size={11}
-                  width={15}
-                  onPress={() => toggle(row(), index)}
-                />
-              </If>
+              {/* 主点击区完整铺满整行宽高（含左侧缩进与右侧留白），避免出现 hover 高亮但点击落空的死区；
+                  目录折叠箭头和行尾 +/- 按钮作为独立兄弟浮层放置，确保点击/双击不冒泡给对象行。 */}
               <View
                 class="gap-2 flex-1 flex-row items-center"
                 role="button"
@@ -455,6 +443,11 @@ export function ChangesView(p: { ui: UI }) {
                 accessibilityLabel={row().path}
                 testID={(staged ? 'staged-' : 'unstaged-') + row().path}
                 tooltip={<Hint text={row().path} />}
+                style={{
+                  height: '100%',
+                  paddingLeft: 12 + row().depth * 14 + (isTree() ? 15 : 0),
+                  paddingRight: 31
+                }}
                 onContextMenu={(e) => menu(staged, row(), e.pagePosition)}
                 onPress={(e) => {
                   // 仅双击行执行暂存/取消暂存，避免键盘 Space 误触发写操作（Enter 已由 List onKeyDown 处理）。
@@ -532,8 +525,40 @@ export function ChangesView(p: { ui: UI }) {
                   </Text>
                 </If>
               </View>
-              <View style={{ width: 26, alignItems: 'center', justifyContent: 'center' }}>
-                <If when={hover() === row().id && !blocked()}>
+              <If when={row().kind === 'directory'}>
+                <View
+                  style={{
+                    position: 'absolute',
+                    left: 12 + row().depth * 14,
+                    top: 0,
+                    bottom: 0,
+                    width: 15,
+                    justifyContent: 'center',
+                    alignItems: 'center'
+                  }}
+                >
+                  <Tool
+                    id={'fold-' + prefix + row().path}
+                    icon={folded[index]().has(row().path) ? 'chevron-right' : 'chevron-down'}
+                    label={row().path}
+                    size={11}
+                    width={15}
+                    onPress={() => toggle(row(), index)}
+                  />
+                </View>
+              </If>
+              <If when={hover() === row().id && !blocked()}>
+                <View
+                  style={{
+                    position: 'absolute',
+                    right: 5,
+                    top: 0,
+                    bottom: 0,
+                    width: 26,
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}
+                >
                   <Tool
                     id={'stage-row-' + row().id}
                     icon={staged ? 'minus' : 'plus'}
@@ -544,8 +569,8 @@ export function ChangesView(p: { ui: UI }) {
                     outline
                     onPress={() => void desk.stage(rowFiles(row()), staged)}
                   />
-                </If>
-              </View>
+                </View>
+              </If>
             </View>
           )}
         </List>
