@@ -51,7 +51,7 @@ const files: NativeReaderChange[] = inspectorFiles
     sourcePath: f.previousPath ?? null,
     action: f.status === 'renamed' ? 'move' : f.status === 'added' ? 'add' : 'modify',
     size: 241,
-    contentClassification: f.contentClassification!
+    contentClassification: f.contentClassification
   }))
   .sort((a, b) => a.path.localeCompare(b.path))
 const patch =

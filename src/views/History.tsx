@@ -266,7 +266,7 @@ export function History(props: { ui: UI }) {
           />
           <If when={filterOpen()}>
             <Overlay
-              anchor={filterAnchor()!}
+              anchor={filterAnchor()}
               align="end"
               placement="bottom"
               margin={4}
@@ -402,7 +402,7 @@ export function History(props: { ui: UI }) {
           />
           <If when={columns()}>
             <Overlay
-              anchor={anchor()!}
+              anchor={anchor()}
               align="end"
               placement="bottom"
               margin={4}

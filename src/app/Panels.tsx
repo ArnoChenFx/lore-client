@@ -569,7 +569,7 @@ function Body(p: { ui: UI; panel: Popup }) {
           <Text class="text-muted-foreground text-xs">{word('askPush') + ' · ' + panel.pushBranch}</Text>
         </If>
         <Scroll style={{ flex: 1 }}>
-          <Details ui={p.ui} values={panel.action.args as Record<string, unknown>} />
+          <Details ui={p.ui} values={panel.action.args} />
         </Scroll>
         <View class="gap-2 pt-3 flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('border') }}>
           <View class="flex-1" />
@@ -861,9 +861,7 @@ function About(p: { ui: UI }) {
   const failed = signal(false)
   async function link(
     action:
-      | 'application_log_open_directory'
-      | 'application_open_project_repository'
-      | 'application_open_project_releases'
+      'application_log_open_directory' | 'application_open_project_repository' | 'application_open_project_releases'
   ) {
     try {
       await gateway.device(action)

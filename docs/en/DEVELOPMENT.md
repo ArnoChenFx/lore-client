@@ -38,8 +38,8 @@ bun run test                 # Run Bun pure logic & contract unit tests
 bun run test:native          # Run NSH headless UI test suite (tests/*.test.tsx)
 bun run test:native:windows  # Run NSH UI suite against the real Windows host
 bun run test:rust            # Run crates/lore-core and ext/loreclient-native Rust unit tests
-bun run lint                 # Oxlint type-aware static checks
-bun run format:check         # Oxfmt formatting check
+bun run lint                 # Bun type-aware linter (`bun lint`)
+bun run format:check         # Bun formatter check (`bun fmt --check`)
 ```
 
 Package installable native bundles:

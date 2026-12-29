@@ -16,7 +16,7 @@ function describeValue(value: unknown): string {
   if (typeof value === 'object')
     return JSON.stringify(
       value,
-      (key, v) => (/token|authorization|password|secret|cookie/i.test(key) ? undefined : v),
+      (key, v: unknown): unknown => (/token|authorization|password|secret|cookie/i.test(key) ? undefined : v),
       2
     ).slice(0, 12000)
   return typeof value === 'number' || typeof value === 'boolean' ? String(value) : '—'
@@ -166,7 +166,7 @@ export function FormPanel(p: { ui: UI; form: Form }) {
           .map((e) => readString(e.data.revision))
           .filter(Boolean)
       }
-      let initial: Values = {}
+      let initial: Values
       if (editingView) {
         const view = (await gateway.call('lore_repository_view_get', { repositoryPath })).value as { content: string }
         initial = { content: view.content, revision: ui.state().workspace?.head }

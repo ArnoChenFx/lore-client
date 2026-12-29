@@ -203,12 +203,10 @@ export function ChangesView(p: { ui: UI }) {
       if (i >= 0) void scrollListItemIntoView(list(), rowRefs.get(rows()[i].id), i, 0.6)
     })
     const prefix = staged ? 'staged' : 'unstaged'
-    const directoryPaths = () =>
-      new Set(
-        objects()
-          [index].filter((row) => row.kind === 'directory')
-          .map((row) => row.path)
-      )
+    const directoryPaths = () => {
+      const sectionObjects = objects()[index]
+      return new Set(sectionObjects.filter((row) => row.kind === 'directory').map((row) => row.path))
+    }
     const selected = (id: string) =>
       selection().ids.length
         ? selection().staged === staged && selection().ids.includes(id)

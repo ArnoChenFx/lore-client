@@ -1,4 +1,38 @@
-# Bun 纯逻辑单元测试配置（项目交付命令为 `bun run test`）。
+# Bun 单元测试、静态检查与代码格式化统一配置。
 [test]
-# `tests/` 下是由 `nsh test` 运行的原生 UI 测试；`tools/` 为第三方 anti-slop 插件。
-pathIgnorePatterns = ["tests/**", "tools/**", "node_modules/**", ".nsh/**", "crates/**", "ext/**", "artifacts/**"]
+# `tests/` 下是由 `nsh test` 运行的原生 UI 测试。
+pathIgnorePatterns = ["tests/**", "node_modules/**", ".nsh/**", "crates/**", "ext/**", "artifacts/**"]
+
+[lint]
+typeAware = true
+typeCheck = true
+ignorePatterns = [".nsh/**", "artifacts/**", "crates/**", "ext/**", "node_modules/**"]
+
+[lint.rules]
+"no-unused-vars" = "off"
+"typescript/no-floating-promises" = "off"
+"unicorn/no-new-array" = "off"
+
+[[lint.overrides]]
+# If 和 Each 是 NSH 编译器提供的原生控制流。
+files = ["App.tsx", "src/**/*.tsx", "tests/**/*.tsx"]
+globals = { If = "readonly", Each = "readonly" }
+
+[[lint.overrides]]
+# 测试与夹具中大量使用 JSON mock、异步测试桩与 .mjs 脚本导入，关闭针对测试桩的噪音规则。
+files = ["src/**/*.test.ts", "src/**/*.test.tsx", "scripts/**/*.test.ts", "tests/**/*.ts", "tests/**/*.tsx"]
+rules = { "typescript/await-thenable" = "off", "@typescript-eslint/no-misused-promises" = "off", "@typescript-eslint/require-await" = "off", "@typescript-eslint/no-unsafe-assignment" = "off", "@typescript-eslint/no-unsafe-member-access" = "off", "@typescript-eslint/no-unsafe-call" = "off", "@typescript-eslint/no-unsafe-argument" = "off", "@typescript-eslint/no-unsafe-return" = "off" }
+
+[fmt]
+useTabs = false
+tabWidth = 2
+printWidth = 120
+singleQuote = true
+jsxSingleQuote = false
+quoteProps = "as-needed"
+trailingComma = "none"
+semi = false
+arrowParens = "always"
+bracketSameLine = false
+bracketSpacing = true
+singleAttributePerLine = false

@@ -89,14 +89,7 @@ export interface Repository {
 
 /** 分支总览可诚实表达的远端比较状态；不包含任何按名称猜测的跟踪关系。 */
 export type BranchSyncState =
-  | 'synced'
-  | 'ahead'
-  | 'behind'
-  | 'diverged'
-  | 'unknown'
-  | 'unavailable'
-  | 'local-only'
-  | 'remote'
+  'synced' | 'ahead' | 'behind' | 'diverged' | 'unknown' | 'unavailable' | 'local-only' | 'remote'
 
 /**
  * `.lore/config.toml` 中允许客户端编辑的稳定投影。
@@ -570,16 +563,7 @@ export interface ExternalMergeRequest {
 
 /** 当前二进制 Diff 的稳定类别；`binary` 只承载未知格式的大小元数据，不会渲染正文。 */
 export type BinaryPreviewKind =
-  | 'image'
-  | 'texture'
-  | 'pdf'
-  | 'model'
-  | 'csv'
-  | 'audio'
-  | 'archive'
-  | 'font'
-  | 'asset'
-  | 'binary'
+  'image' | 'texture' | 'pdf' | 'model' | 'csv' | 'audio' | 'archive' | 'font' | 'asset' | 'binary'
 
 /** 归档目录中的只读条目；路径只用于展示，不会回传给提取或写入命令。 */
 export interface ArchivePreviewEntry {
@@ -1020,12 +1004,7 @@ export interface LoreMetadataEntry {
  * `unknown` 保留未来可能出现的新原因码，不得编造语义。
  */
 export type LoreRepositoryInstanceStaleness =
-  | null
-  | 'path-missing'
-  | 'superseded'
-  | 'no-checkout'
-  | 'metadata-missing'
-  | 'unknown'
+  null | 'path-missing' | 'superseded' | 'no-checkout' | 'metadata-missing' | 'unknown'
 
 export type LoreRepositoryInstanceVfs = 'unknown' | 'none' | 'swfs' | 'fuse' | 'unreadable'
 
@@ -1230,8 +1209,7 @@ export interface OperationRecord extends OperationContext {
 
 /** 操作详情：纯文本与可重译文案分开，禁止把已翻译字符串长期存进会话状态。 */
 export type OperationDetail =
-  | { kind: 'text'; text: string }
-  | { kind: 'i18n'; key: string; values?: Record<string, unknown> }
+  { kind: 'text'; text: string } | { kind: 'i18n'; key: string; values?: Record<string, unknown> }
 
 export interface WorkspaceLayout {
   sidebarWidth: number

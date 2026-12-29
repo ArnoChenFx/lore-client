@@ -478,24 +478,26 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
       add(
         'save-patch',
         t('saveAsPatch'),
-        async () => {
-          try {
-            const chunks: string[] = []
-            for (const item of textFiles) {
-              const result = await gateway.patch(ws.root, item)
-              if (result?.patch) chunks.push(result.patch)
+        () => {
+          void (async () => {
+            try {
+              const chunks: string[] = []
+              for (const item of textFiles) {
+                const result = await gateway.patch(ws.root, item)
+                if (result?.patch) chunks.push(result.patch)
+              }
+              const patch = chunks.join('\n')
+              if (!patch) {
+                desk.error.set('reader_missing_object')
+                return
+              }
+              const destinationPath = await FileDialog.saveFile({ title: t('saveAsPatch') })
+              if (destinationPath)
+                await desk.execute('lore_write_patch_file', { destinationPath, patch, replaceExisting: true })
+            } catch (e) {
+              desk.error.set(failure(e))
             }
-            const patch = chunks.join('\n')
-            if (!patch) {
-              desk.error.set('reader_missing_object')
-              return
-            }
-            const destinationPath = await FileDialog.saveFile({ title: t('saveAsPatch') })
-            if (destinationPath)
-              await desk.execute('lore_write_patch_file', { destinationPath, patch, replaceExisting: true })
-          } catch (e) {
-            desk.error.set(failure(e))
-          }
+          })()
         },
         { disabled: textFiles.length === 0, icon: 'save' }
       )

@@ -278,7 +278,7 @@ export function Metadata(p: { ui: UI }) {
             typeof e.data.type === 'string' && e.data.type
               ? e.data.type
               : e.data.value && typeof e.data.value === 'object' && !Array.isArray(e.data.value)
-                ? Object.keys(e.data.value as Record<string, unknown>)[0] || typeof parsed
+                ? Object.keys(e.data.value)[0] || typeof parsed
                 : typeof parsed
           return { key: readString(e.data.key), type: rawType, value: parsed }
         })

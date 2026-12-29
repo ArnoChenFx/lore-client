@@ -38,8 +38,8 @@ bun run test                 # 运行 Bun 纯逻辑与契约单元测试
 bun run test:native          # 运行 NSH 无头 UI 测试套件（tests/*.test.tsx）
 bun run test:native:windows  # 在真实 Windows 窗口中运行 NSH UI 套件
 bun run test:rust            # 运行 crates/lore-core 与 ext/loreclient-native 的 Rust 单元测试
-bun run lint                 # Oxlint 类型感知静态检查
-bun run format:check         # Oxfmt 代码格式检查
+bun run lint                 # Bun 类型感知静态检查（`bun lint`）
+bun run format:check         # Bun 代码格式检查（`bun fmt --check`）
 ```
 
 打包可安装的原生客户端产物：

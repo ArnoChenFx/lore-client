@@ -7,7 +7,7 @@ const testsDir = join(projectRoot, 'tests')
 
 /**
  * 收集根目录 `tests/` 下的 NSH UI 测试文件，避免在扁平根目录直接运行 `nsh test`
- * 时误扫描 `src/`、`scripts/` 或 `tools/` 中依赖 `bun:test` 的单元测试。
+ * 时误扫描 `src/` 或 `scripts/` 中依赖 `bun:test` 的单元测试。
  */
 const testFiles = readdirSync(testsDir)
   .filter((name) => /\.test\.tsx?$/.test(name))

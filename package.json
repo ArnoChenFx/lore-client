@@ -15,21 +15,17 @@
     "build:linux": "nsh package --target linux -o artifacts/native-linux",
     "release:prepare": "bun scripts/prepare-release.mjs",
     "version:set": "bun scripts/set-version.mjs",
-    "lint": "oxlint --config oxlint.config.ts App.tsx src tests scripts",
-    "lint-fix": "oxlint --config oxlint.config.ts --fix App.tsx src tests scripts",
-    "format": "oxfmt --config .oxfmtrc.json App.tsx src tests scripts nsh.json package.json oxlint.config.ts .oxfmtrc.json",
-    "format:check": "oxfmt --config .oxfmtrc.json --check App.tsx src tests scripts nsh.json package.json oxlint.config.ts .oxfmtrc.json"
+    "lint": "bun lint --no-script App.tsx src tests scripts",
+    "lint-fix": "bun lint --no-script --fix App.tsx src tests scripts",
+    "format": "bun fmt --no-script App.tsx src tests scripts nsh.json package.json",
+    "format:check": "bun fmt --no-script --check App.tsx src tests scripts nsh.json package.json"
   },
   "dependencies": {
     "i18next": "^27.2.16"
   },
   "devDependencies": {
-    "@oxlint/plugins": "1.99.0",
     "@types/bun": "1.5.0",
     "@types/node": "^26.6.12",
-    "oxfmt": "^0.84.0",
-    "oxlint": "^1.99.0",
-    "oxlint-tsgolint": "^7.1.2000",
     "typescript": "^7.1.2"
   },
   "packageManager": "bun@1.5.0"

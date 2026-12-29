@@ -186,7 +186,7 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
       />
       <If when={visible()}>
         <Overlay
-          anchor={anchor()!}
+          anchor={anchor()}
           align="end"
           placement="bottom"
           margin={4}

@@ -168,18 +168,20 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     detecting.set(true)
     detectionError.set(false)
     detectedTools.set([])
-    detectionTimer = setTimeout(async () => {
-      try {
-        const tools = toolsToDetect(options())
-        const results = tools.length
-          ? ((await gateway.call('lore_detect_external_tools', { tools })).value as AvailableExternalTool[])
-          : []
-        if (!disposed && ticket === toolTicket) detectedTools.set(results)
-      } catch {
-        if (!disposed && ticket === toolTicket) detectionError.set(true)
-      } finally {
-        if (!disposed && ticket === toolTicket) detecting.set(false)
-      }
+    detectionTimer = setTimeout(() => {
+      void (async () => {
+        try {
+          const tools = toolsToDetect(options())
+          const results = tools.length
+            ? ((await gateway.call('lore_detect_external_tools', { tools })).value as AvailableExternalTool[])
+            : []
+          if (!disposed && ticket === toolTicket) detectedTools.set(results)
+        } catch {
+          if (!disposed && ticket === toolTicket) detectionError.set(true)
+        } finally {
+          if (!disposed && ticket === toolTicket) detecting.set(false)
+        }
+      })()
     }, delay)
   }
   function externalTools(mode: ToolMode) {
@@ -466,7 +468,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (next) await open(next)
     else void watch()
   }
-  async function closeAllTabs() {
+  function closeAllTabs() {
     if (busy()) return
     conflictByRoot.clear()
     save({ openRoots: [] })

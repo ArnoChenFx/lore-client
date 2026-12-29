@@ -136,7 +136,7 @@ function ToolGroup(p: { ui: UI; mode: ToolMode }) {
             onChange={add}
           />
         </View>
-        <Each of={current() ? [current()!.id] : []} key={(id) => id}>
+        <Each of={current() ? [current().id] : []} key={(id) => id}>
           {(id) => (
             <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
               <Caption text={t('externalDiffToolName')} />
@@ -194,7 +194,7 @@ function ToolGroup(p: { ui: UI; mode: ToolMode }) {
                 />
                 <Action id={'remove-' + mode} label={t('removeExternalTool')} onPress={() => remove(id())} />
               </View>
-              <If when={current() && !isExternalToolConfigured(current()!, mode)}>
+              <If when={current() && !isExternalToolConfigured(current(), mode)}>
                 <View
                   testID={mode + '-incomplete'}
                   class="gap-2 p-2 flex-row items-center"
