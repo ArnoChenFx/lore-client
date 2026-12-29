@@ -73,82 +73,193 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
     op: Command,
     values: Record<string, unknown>,
     fixed: string[] = [],
-    options?: boolean | { disabled?: boolean; icon?: Glyph; separate?: boolean; label?: string }
+    options?: boolean | { disabled?: boolean; icon?: Glyph; separate?: boolean; danger?: boolean; label?: string }
   ) => {
     const opts = typeof options === 'boolean' ? { disabled: options } : (options ?? {})
     add(op, opts.label ?? command(op), () => desk.form(op, values, fixed), {
       disabled: opts.disabled,
       icon: opts.icon,
-      separate: opts.separate
+      separate: opts.separate,
+      danger: opts.danger
     })
   }
   const copy = (id: string, text: string, value: string, separate = false) =>
     add(id, text, () => void Clipboard.writeText(value), { icon: 'copy', separate })
   const browse = () => {
     desk.activate('history')
-    void controller.browse(target)
+    const entry = ws.entries.find((item) => item.revision === target)
+    if (entry) void controller.selectRevision(entry)
+    else void controller.browse(target)
   }
-  if (target && !path) {
-    add('locate', word('history'), browse, { icon: 'history' })
-    copy('copy-revision', word('copyId'), target)
-    if (!tag)
-      field('lore_tag_create', { branch: source, revision: target }, source ? ['branch', 'revision'] : ['revision'], {
-        icon: 'tag'
-      })
-  }
-  if (tag) {
-    field('lore_tag_update', { tagId: tag.id, name: tag.name, message: tag.message }, ['tagId'], { icon: 'pencil' })
+  if (tag && !path) {
+    // 对齐 Tauri `TagContextMenu`：定位与查看详情 | 编辑与删除 | 复制信息与名称
+    header = {
+      title: tag.name,
+      subtitle: `${tag.branch} · ${tag.revision.slice(0, 8)}`
+    }
+    add('locate', t('locateRevisionInHistory'), browse, { disabled: !target, icon: 'history' })
+    add('tag-details', t('viewTagDetails'), () => desk.popup.set({ kind: 'tagDetails', tag }), { icon: 'info' })
+    field('lore_tag_update', { tagId: tag.id, name: tag.name, message: tag.message }, ['tagId'], {
+      icon: 'pencil',
+      separate: true
+    })
     add(
       'delete-tag',
       command('lore_tag_delete'),
       () => void desk.execute('lore_tag_delete', { ...repo, tagId: tag.id }),
-      { icon: 'trash-2', separate: true, danger: true }
+      { icon: 'trash-2', danger: true }
     )
-    copy('copy-tag', word('copy'), tag.name)
-  }
-  if (branch) {
-    copy('copy-branch', word('copy'), branch.name)
+    copy('copy-tag', t('copyTagName'), tag.name, true)
+    copy('copy-revision', t('copyRevisionId'), target)
+    copy(
+      'copy-tag-info',
+      t('copyTagInformation'),
+      [
+        `Tag: ${tag.name}`,
+        `ID: ${tag.id}`,
+        `Branch: ${tag.branch}`,
+        `Revision: ${tag.revision}`,
+        tag.message ? `Message: ${tag.message}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n')
+    )
+  } else if (branch && !path) {
+    // 对齐 Tauri `VersionContextMenu`（本地 / 远端 / 已归档分支）
+    header = {
+      title: branch.name,
+      subtitle: `${t(branch.archived ? 'archivedBranches' : branch.remote ? 'remote' : 'local')}${target ? ' · ' + target.slice(0, 8) : ''}`
+    }
     if (branch.archived) {
-      add('unarchive-disabled', word('unarchiveUnavailable'), () => {}, true)
+      add('locate', t('locateRevisionInHistory'), browse, { disabled: !target, icon: 'history' })
+      field('lore_tag_create', { branch: source, revision: target }, source ? ['branch', 'revision'] : ['revision'], {
+        disabled: !target,
+        icon: 'tag'
+      })
+      add('unarchive-disabled', word('unarchiveUnavailable'), () => {}, {
+        disabled: true,
+        icon: 'archive',
+        separate: true
+      })
+      copy('copy-branch', t('copyBranchName'), branch.name, true)
+      if (target) copy('copy-revision', t('copyRevisionId'), target)
     } else {
-      field('lore_branch_info', { branch: branch.name }, ['branch'])
-      field('lore_branch_diff', { source: branch.name, target: ws.branch })
       add(
         'checkout',
-        command('lore_branch_switch'),
+        branch.remote ? t('switchAndAttachRemoteBranch') : command('lore_branch_switch'),
         () => void desk.execute('lore_branch_switch', { ...repo, branch: branch.name }),
-        { disabled: !!conflict || branch.current, icon: 'git-branch', separate: true }
+        {
+          disabled: !!conflict || branch.current,
+          icon: branch.remote ? 'cloud' : 'git-branch',
+          detail: branch.current ? t('current') : undefined
+        }
       )
+      add('locate', t('locateRevisionInHistory'), browse, { disabled: !target, icon: 'history' })
+      add(
+        'merge',
+        `${command('lore_branch_merge')} → ${ws.branch}`,
+        () => void desk.execute('lore_branch_merge', { ...repo, branch: branch.name }),
+        { disabled: !!conflict || branch.current, icon: 'git-merge', separate: true }
+      )
+      field(
+        'lore_branch_create_from',
+        { branch: '', sourceRevision: target, sourceBranch: source },
+        source ? ['sourceRevision', 'sourceBranch'] : ['sourceRevision'],
+        { disabled: !!conflict || !ws.head || !target, icon: 'git-branch-plus' }
+      )
+      field('lore_tag_create', { branch: source, revision: target }, source ? ['branch', 'revision'] : ['revision'], {
+        disabled: !target,
+        icon: 'tag'
+      })
       if (!branch.remote) {
         add(
-          'merge',
-          command('lore_branch_merge'),
-          () => void desk.execute('lore_branch_merge', { ...repo, branch: branch.name }),
-          { disabled: !!conflict || branch.current, icon: 'git-merge' }
+          'push',
+          `${command('lore_push')} (${branch.name})`,
+          () => void desk.execute('lore_push', { ...repo, branch: branch.name }),
+          {
+            icon: 'arrow-up',
+            separate: true
+          }
         )
-        field('lore_branch_set_protected', { branch: branch.name }, ['branch'])
-        field(
-          'lore_branch_reset',
-          { branch: branch.name, expectedLatest: target },
-          ['branch'],
-          !branch.current || !target || !!conflict
-        )
-        field('lore_branch_archive', { branch: branch.name }, ['branch'], branch.current || !!conflict)
-        add('push', command('lore_push'), () => void desk.execute('lore_push', { ...repo, branch: branch.name }), {
-          icon: 'arrow-up'
+        field('lore_branch_set_protected', { branch: branch.name }, ['branch'], { icon: 'shield-check' })
+        field('lore_branch_reset', { branch: branch.name, expectedLatest: target }, ['branch'], {
+          disabled: !branch.current || !target || !!conflict,
+          icon: 'history'
+        })
+        field('lore_branch_archive', { branch: branch.name }, ['branch'], {
+          disabled: branch.current || !!conflict,
+          icon: 'archive',
+          separate: true,
+          danger: true
         })
       }
+      field('lore_branch_info', { branch: branch.name }, ['branch'], { icon: 'info', separate: true })
+      field('lore_branch_diff', { source: branch.name, target: ws.branch }, [], { icon: 'git-compare-arrows' })
+      copy('copy-branch', t('copyBranchName'), branch.name, true)
+      if (target) copy('copy-revision', t('copyRevisionId'), target)
     }
-  }
-  if (!path && (revision || (branch && !branch.archived)) && target) {
+  } else if (revision && !path) {
+    // 对齐 Tauri `VersionContextMenu`（Revision 菜单）：检查器打开 / 检出 / 拣选 / 撤销 / 新建分支与标签 / 高级修订工具 / 复制
+    const isCurrentHead = target === ws.head
+    const revTitle = revision.message.split('\n')[0] || t('nativeNoMessage')
+    header = {
+      title: revTitle,
+      subtitle: `${target.slice(0, 8)} · ${revision.authorIdentity}`
+    }
+    add(
+      'locate',
+      t('openInInspector'),
+      () => {
+        desk.activate('history')
+        void controller.selectRevision(revision)
+      },
+      { icon: 'file-search' }
+    )
+    field(
+      'lore_revision_checkout',
+      { branch: source, revision: target },
+      source ? ['branch', 'revision'] : ['revision'],
+      { disabled: !!conflict || isCurrentHead, icon: 'git-branch', separate: true }
+    )
+    add(
+      'cherry',
+      fmt('status.cherryPickOnto', { branch: ws.branch || t('currentBranch') }),
+      () => void desk.execute('lore_revision_cherry_pick', { ...repo, revision: target }),
+      { disabled: !!conflict || isCurrentHead, icon: 'git-merge' }
+    )
+    add(
+      'revert',
+      command('lore_revision_revert'),
+      () => void desk.execute('lore_revision_revert', { ...repo, revision: target }),
+      { disabled: !!conflict, icon: 'history' }
+    )
     field(
       'lore_branch_create_from',
       { branch: '', sourceRevision: target, sourceBranch: source },
       source ? ['sourceRevision', 'sourceBranch'] : ['sourceRevision'],
       { disabled: !!conflict || !ws.head, icon: 'git-branch-plus', separate: true }
     )
-  }
-  if (revision && !path) {
+    field('lore_tag_create', { branch: source, revision: target }, source ? ['branch', 'revision'] : ['revision'], {
+      icon: 'tag'
+    })
+    field('lore_revision_info', { revision: target, includeDelta: true, includeMetadata: true }, ['revision'], {
+      icon: 'info',
+      separate: true
+    })
+    field('lore_metadata_list', { scope: 'revision', revision: target }, ['scope', 'revision'], { icon: 'database' })
+    field('lore_revision_amend', { branch: ws.branch, message: revision.message }, ['branch'], {
+      disabled: !isCurrentHead || !!conflict || !ws.branches.some((b) => b.current && b.latest === target),
+      icon: 'pencil'
+    })
+    field('lore_revision_bisect', { start: target, end: ws.head }, [], {
+      disabled: !!conflict,
+      icon: 'sliders-horizontal'
+    })
+    field('lore_revision_restore', { message: revision.message }, [], {
+      disabled: !!conflict || !isCurrentHead,
+      icon: 'history'
+    })
+    copy('copy-revision', t('copyRevisionId'), target, true)
     copy(
       'copy-revision-info',
       t('copyInformation'),
@@ -156,41 +267,12 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
         `Revision: ${revision.revision}`,
         `Author: ${revision.authorIdentity}`,
         `Date: ${nativeTimestamp(revision.committedAt)}`,
+        source ? `Branch: ${source}` : '',
         revision.message
       ]
         .filter(Boolean)
         .join('\n')
     )
-    field(
-      'lore_revision_checkout',
-      { branch: source, revision: target },
-      source ? ['branch', 'revision'] : ['revision'],
-      !!conflict
-    )
-    add(
-      'cherry',
-      command('lore_revision_cherry_pick'),
-      () => void desk.execute('lore_revision_cherry_pick', { ...repo, revision: target }),
-      !!conflict
-    )
-    add(
-      'revert',
-      command('lore_revision_revert'),
-      () => void desk.execute('lore_revision_revert', { ...repo, revision: target }),
-      !!conflict
-    )
-    field('lore_revision_info', { revision: target, includeDelta: true, includeMetadata: true }, ['revision'], {
-      separate: true
-    })
-    field('lore_metadata_list', { scope: 'revision', revision: target }, ['scope', 'revision'])
-    field(
-      'lore_revision_amend',
-      { branch: ws.branch, message: revision.message },
-      ['branch'],
-      target !== ws.head || !!conflict || !ws.branches.some((b) => b.current && b.latest === target)
-    )
-    field('lore_revision_bisect', { start: target, end: ws.head }, [], !!conflict)
-    field('lore_revision_restore', { message: revision.message }, [], !!conflict || target !== ws.head)
   }
   if (path) {
     const fileSource =

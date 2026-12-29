@@ -12,6 +12,7 @@ import {
 import { isExternalToolConfigured, externalToolPreset } from '../../../src/shared/portable'
 import type { ExternalDiffToolPreference } from '../../../src/types'
 import { FieldInput } from '../ui/controls'
+import { Icon } from '../ui/Surface'
 import { Action, Hint, type UI } from '../ui/ui'
 import { Caption, Legend, Choice } from './Shared'
 
@@ -194,9 +195,21 @@ function ToolGroup(p: { ui: UI; mode: ToolMode }) {
                 <Action id={'remove-' + mode} label={t('removeExternalTool')} onPress={() => remove(id())} />
               </View>
               <If when={current() && !isExternalToolConfigured(current()!, mode)}>
-                <Text testID={mode + '-incomplete'} style={{ fontSize: 11, color: token('alert') }}>
-                  {t('externalToolConfigurationIncomplete')}
-                </Text>
+                <View
+                  testID={mode + '-incomplete'}
+                  class="gap-2 p-2 flex-row items-center"
+                  style={{
+                    borderWidth: 1,
+                    borderColor: token('alert'),
+                    borderRadius: 4,
+                    backgroundColor: token('orange')
+                  }}
+                >
+                  <Icon name="triangle-alert" size={14} tone="alert" />
+                  <Text style={{ flex: 1, fontSize: 11, color: token('alert') }}>
+                    {t('externalToolConfigurationIncomplete')}
+                  </Text>
+                </View>
               </If>
               <If when={invalid()}>
                 {(reason) => (

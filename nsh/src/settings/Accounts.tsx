@@ -345,23 +345,23 @@ export function Accounts(p: { ui: UI }) {
               <If
                 when={repositories()}
                 else={
-                  <View class="gap-3">
+                  <View class="gap-2.5">
                     <Each of={facts()} key="index">
                       {(pair) => (
-                        <View
-                          class="gap-3 flex-row"
-                          style={{ paddingBottom: 9, borderBottomWidth: 1, borderColor: token('border') }}
-                        >
-                          <View style={{ width: 114 }}>
-                            <Caption text={pair()[0]} muted />
-                          </View>
+                        <View class="gap-3 flex-row">
+                          <Text
+                            class="text-muted-foreground text-xs"
+                            style={{ width: 140, textAlign: 'right', lineHeight: 17 }}
+                          >
+                            {pair()[0]}
+                          </Text>
                           <Text class="text-foreground text-xs flex-1" style={{ userSelect: 'text', lineHeight: 17 }}>
                             {pair()[1]}
                           </Text>
                         </View>
                       )}
                     </Each>
-                    <View class="flex-row justify-end">
+                    <View class="pt-2 flex-row justify-end">
                       <Action id="logout" glyph="log-out" label={t('signOut')} disabled={disabled()} onPress={logout} />
                     </View>
                   </View>
@@ -382,7 +382,7 @@ export function Accounts(p: { ui: UI }) {
                         ? choices()
                         : [...choices(), { title: t('accountUnavailable'), value: key(), disabled: true }]
                     return (
-                      <View class="gap-1">
+                      <View class="gap-1 pb-2" style={{ borderBottomWidth: 1, borderColor: token('lineSoft') }}>
                         <Caption text={repository().name} strong />
                         <Caption text={repository().path} muted lines={1} />
                         <Choice
@@ -397,7 +397,20 @@ export function Accounts(p: { ui: UI }) {
                     )
                   }}
                 </Each>
-                <Caption text={t('boundAccountRevisionIdentityHint')} muted />
+                <View
+                  class="gap-2 p-2.5 flex-row items-start"
+                  style={{
+                    borderWidth: 1,
+                    borderColor: token('border'),
+                    borderRadius: 4,
+                    backgroundColor: token('card')
+                  }}
+                >
+                  <Icon name="shield-alert" size={14} tone="muted-foreground" />
+                  <View class="flex-1">
+                    <Caption text={t('boundAccountRevisionIdentityHint')} muted />
+                  </View>
+                </View>
               </If>
             </Scroll>
           </If>

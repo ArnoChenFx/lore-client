@@ -43,21 +43,38 @@ export function ConflictView(p: {
 }) {
   const parsed = computed(() => parseConflictRegions(p.content))
   const cleanPath = computed(() => normalizePatchPath(p.filePath))
-  const highlight = signal<NativeHighlightOutput | null>(null)
+  const highlight = signal<{ key: string; output: NativeHighlightOutput | null } | null>(null)
+  const hlKey = computed(() => {
+    const result = parsed()
+    const text = result.status === 'ready' ? result.normalized.contents : ''
+    return JSON.stringify([
+      cleanPath(),
+      p.ui.colorSchemes.activeSchemeId(),
+      p.ui.colorSchemes.resolvedAppearance(),
+      p.ui.colorSchemes.revision(),
+      text.length,
+      text.slice(0, 64)
+    ])
+  })
 
   let ticket = 0
   effect(() => {
     const result = parsed()
     if (result.status !== 'ready') return
+    const key = hlKey()
     const text = result.normalized.contents
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
-    void p.ui.colorSchemes.revision()
     const currentTicket = ++ticket
     void p.ui.gateway.highlightCode(path, schemeId, appearance, text).then((output) => {
-      if (currentTicket === ticket) highlight.set(output)
+      if (currentTicket === ticket) highlight.set({ key, output })
     })
+  })
+
+  const activeHighlight = computed(() => {
+    const state = highlight()
+    return state && state.key === hlKey() ? state.output : null
   })
 
   const regionMap = computed(() => {
@@ -85,7 +102,7 @@ export function ConflictView(p: {
   const decorations = computed<EditorDecoration[]>(() => {
     const result = parsed()
     if (result.status !== 'ready') return []
-    const base = spansToEditorDecorations(highlight())
+    const base = spansToEditorDecorations(activeHighlight())
     const regionDecorations: EditorDecoration[] = []
     for (const region of result.regions) {
       const { startLineIndex, baseMarkerLineIndex, separatorLineIndex, endLineIndex } = region.conflict
@@ -136,8 +153,8 @@ export function ConflictView(p: {
     return [...regionDecorations, ...base]
   })
 
-  const styles = computed(() => buildEditorStyles(highlight()?.palette ?? null))
-  const hasNativeHighlight = computed(() => highlight() !== null)
+  const styles = computed(() => buildEditorStyles(activeHighlight()?.palette ?? null))
+  const hasNativeHighlight = computed(() => activeHighlight() !== null)
 
   function applyChoice(blockId: string, choice: PortableConflictChoice) {
     const result = parsed()

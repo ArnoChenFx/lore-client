@@ -68,15 +68,17 @@ export function RepositorySettings(p: { ui: UI; initial?: number }) {
             </Each>
           </Scroll>
         </View>
-        <View class="p-2" style={{ borderTopWidth: 1, borderColor: token('border') }}>
-          <Action
-            id="repository-tools-refresh"
-            label={t('refresh')}
-            glyph="refresh-cw"
-            disabled={!!desk.busy()}
-            onPress={() => refresh.update((n) => n + 1)}
-          />
-        </View>
+        <If when={[2, 3, 5].includes(active())}>
+          <View class="p-2" style={{ borderTopWidth: 1, borderColor: token('border') }}>
+            <Action
+              id="repository-tools-refresh"
+              label={t('refresh')}
+              glyph="refresh-cw"
+              disabled={!!desk.busy()}
+              onPress={() => refresh.update((n) => n + 1)}
+            />
+          </View>
+        </If>
       </View>
       <Each of={[{ index: active(), sequence: refresh(), root: desk.root() }]} key={(item) => JSON.stringify(item)}>
         {(item) => (

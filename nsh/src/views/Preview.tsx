@@ -546,24 +546,33 @@ interface PaneSummary {
   hasBody: boolean
 }
 
-function Pane(p: { ui: UI; side: Side; label?: string; report: (summary: PaneSummary | undefined) => void }) {
+function Pane(p: {
+  ui: UI
+  side: Side
+  label?: string
+  standalone?: boolean
+  noRightBorder?: boolean
+  report: (summary: PaneSummary | undefined) => void
+}) {
   const page = signal(0)
   const displayed = signal<AssetData | null>(null)
   const source = computed(() => {
     const { root, options, epoch } = p.ui.desk
     const o = options()
-    return JSON.stringify([root(), p.side.path, p.side.revision, !o.binaryDiff, o.binaryLimit, epoch()])
+    const metadataOnly = p.standalone ? false : !o.binaryDiff
+    return JSON.stringify([root(), p.side.path, p.side.revision, metadataOnly, o.binaryLimit, epoch()])
   })
   const request = useRead(
     () => source() + '|' + page(),
     async (_, active) => {
       const o = p.ui.desk.options()
+      const metadataOnly = p.standalone ? false : !o.binaryDiff
       if (active()) p.report(undefined)
       const value = await p.ui.gateway.preview(
         p.ui.desk.root(),
         p.side.path,
         p.side.revision,
-        !o.binaryDiff,
+        metadataOnly,
         o.binaryLimit,
         page(),
         active
@@ -586,13 +595,15 @@ function Pane(p: { ui: UI; side: Side; label?: string; report: (summary: PaneSum
   const data = () => displayed()
   const fileName = () => p.side.path.split('/').at(-1) ?? p.side.path
   return (
-    <View class="border-border flex-1 border-r">
-      <View class="bg-card gap-1 px-2 flex-row items-center" style={{ height: 34 }}>
-        <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1 }}>
-          {p.label ?? data()?.mime ?? p.ui.word('loading')}
-        </Text>
-        <If when={data()}>{(d) => <Text class="text-muted-foreground text-xs">{formatBytes(d().size)}</Text>}</If>
-      </View>
+    <View class={p.noRightBorder ? 'flex-1' : 'border-border flex-1 border-r'}>
+      <If when={!p.standalone}>
+        <View class="bg-card gap-1 px-2 flex-row items-center" style={{ height: 34 }}>
+          <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1 }}>
+            {p.label ?? data()?.mime ?? p.ui.word('loading')}
+          </Text>
+          <If when={data()}>{(d) => <Text class="text-muted-foreground text-xs">{formatBytes(d().size)}</Text>}</If>
+        </View>
+      </If>
       <If when={request.loading() && !data()}>
         <Note text={p.ui.t('loading')} />
       </If>
@@ -656,16 +667,16 @@ function SizeOnlyCard(p: {
         ? p.ui.t('binaryPreviewMetadataOnlyHint')
         : p.ui.t('binaryPreviewUnsupportedSizeOnlyHint')
   const delta = () => {
-    if (p.beforeSize === undefined || p.afterSize === undefined) return null
-    return p.afterSize - p.beforeSize
+    if (p.beforeSize === undefined && p.afterSize === undefined) return null
+    return (p.afterSize ?? 0) - (p.beforeSize ?? 0)
   }
   return (
     <View class="p-6 flex-1 items-center justify-center">
       <View
         class="gap-2 p-4"
         style={{
-          width: 360,
-          maxWidth: 420,
+          width: 380,
+          maxWidth: 440,
           backgroundColor: token('card'),
           borderWidth: 1,
           borderColor: token('border'),
@@ -673,28 +684,35 @@ function SizeOnlyCard(p: {
         }}
       >
         <View class="gap-2 flex-row items-center">
-          <Icon name="file" size={16} tone="muted-foreground" />
+          <Icon
+            name={p.reason === 'tooLarge' ? 'triangle-alert' : 'file'}
+            size={16}
+            tone={p.reason === 'tooLarge' ? 'alert' : 'muted-foreground'}
+          />
           <Text class="text-foreground text-sm font-semibold">{title()}</Text>
         </View>
         <Text class="text-muted-foreground text-xs">{hint()}</Text>
         <View class="gap-3 pt-2 flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('lineSoft') }}>
-          <If when={!p.standalone && p.beforeSize !== undefined}>
+          <If when={!p.standalone}>
             <View class="flex-1">
               <Text class="text-muted-foreground text-[10px]">{p.ui.word('before')}</Text>
-              <Text class="text-foreground text-xs font-semibold">{formatBytes(p.beforeSize!)}</Text>
-            </View>
-          </If>
-          <If when={p.afterSize !== undefined}>
-            <View class="flex-1">
-              <Text class="text-muted-foreground text-[10px]">
-                {p.standalone ? p.ui.t('assetMetadataFileSize') : p.ui.word('after')}
+              <Text class="text-foreground text-xs font-semibold">
+                {p.beforeSize !== undefined ? formatBytes(p.beforeSize) : '—'}
               </Text>
-              <Text class="text-foreground text-xs font-semibold">{formatBytes(p.afterSize!)}</Text>
             </View>
+            <Text class="text-muted-foreground text-xs">{'→'}</Text>
           </If>
+          <View class="flex-1">
+            <Text class="text-muted-foreground text-[10px]">
+              {p.standalone ? p.ui.t('assetMetadataFileSize') : p.ui.word('after')}
+            </Text>
+            <Text class="text-foreground text-xs font-semibold">
+              {p.afterSize !== undefined ? formatBytes(p.afterSize) : '—'}
+            </Text>
+          </View>
           <If when={!p.standalone && delta() !== null}>
             <View>
-              <Text class="text-muted-foreground text-[10px]">Δ</Text>
+              <Text class="text-muted-foreground text-[10px]">{p.ui.t('fileSizeChange')}</Text>
               <Text
                 style={{
                   fontSize: 12,
@@ -757,7 +775,13 @@ export function AssetComparison(p: { ui: UI; before?: Side; after?: Side; standa
             <View class="flex-1 flex-row" style={fallbackReason() ? { display: 'none' } : undefined}>
               <If when={p.before}>
                 {(side) => (
-                  <Pane ui={p.ui} report={(summary) => before.set(summary)} label={p.ui.word('before')} side={side()} />
+                  <Pane
+                    ui={p.ui}
+                    report={(summary) => before.set(summary)}
+                    label={p.ui.word('before')}
+                    noRightBorder={!p.after}
+                    side={side()}
+                  />
                 )}
               </If>
               <If when={p.after}>
@@ -766,6 +790,8 @@ export function AssetComparison(p: { ui: UI; before?: Side; after?: Side; standa
                     ui={p.ui}
                     report={(summary) => after.set(summary)}
                     label={p.standalone ? undefined : p.ui.word('after')}
+                    standalone={p.standalone}
+                    noRightBorder
                     side={side()}
                   />
                 )}
@@ -802,7 +828,7 @@ export function TextPatch(p: {
 }) {
   const diffRef = signal<DiffViewRef | null>(null)
   const fullFiles = signal<{ key: string; value?: FullFileDiffSource; error?: string } | null>(null)
-  const highlight = signal<NativeHighlightOutput | null>(null)
+  const highlight = signal<{ key: string; output: NativeHighlightOutput | null } | null>(null)
   const patchFileKey = signal<string | null>(null)
 
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
@@ -854,12 +880,24 @@ export function TextPatch(p: {
       (opts().ignoreWhitespaceInline ?? opts().ignoreWhitespace)
   )
 
+  const hlKey = computed(() => {
+    const full = activeFull()?.value
+    return JSON.stringify([
+      cleanPath(),
+      p.contextKey ?? '',
+      p.ui.colorSchemes.activeSchemeId(),
+      p.ui.colorSchemes.resolvedAppearance(),
+      p.ui.colorSchemes.revision(),
+      full ? `full:${full.oldText.length}:${full.newText.length}` : `patch:${p.patch.length}:${p.patch.slice(0, 64)}`
+    ])
+  })
+
   let hlTicket = 0
   effect(() => {
+    const key = hlKey()
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
-    void p.ui.colorSchemes.revision()
     const full = activeFull()?.value
     const patchText = p.patch
     if (!patchText && !full) return
@@ -872,7 +910,7 @@ export function TextPatch(p: {
         full ? { oldText: full.oldText, newText: full.newText } : { patch: patchText }
       )
       .then((output) => {
-        if (current === hlTicket) highlight.set(output)
+        if (current === hlTicket) highlight.set({ key, output })
       })
   })
 
@@ -886,7 +924,11 @@ export function TextPatch(p: {
     })
   })
 
-  const activeHighlight = computed(() => (p.patch || activeFull()?.value ? highlight() : null))
+  const activeHighlight = computed(() => {
+    if (!p.patch && !activeFull()?.value) return null
+    const state = highlight()
+    return state && state.key === hlKey() ? state.output : null
+  })
   const decorations = computed(() =>
     spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : patchFileKey())
   )

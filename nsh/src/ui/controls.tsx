@@ -45,11 +45,11 @@ export function FieldInput(p: {
         opacity: p.disabled ? 0.6 : 1,
         paddingHorizontal: 9,
         paddingVertical: 5,
-        height: p.height ?? (p.multi ? 78 : 32),
+        height: p.height ?? (p.multi ? 78 : 30),
         borderWidth: p.embedded ? 0 : 1,
         borderRadius: 3,
         color: token('foreground'),
-        borderColor: token('border'),
+        borderColor: token('lineStrong'),
         backgroundColor: token('input')
       }}
       focusStyle={
@@ -67,6 +67,7 @@ export function Check(p: {
   id: string
   active: boolean
   label: string
+  hint?: string
   set: (v: boolean) => void
   disabled?: boolean
 }) {
@@ -79,7 +80,13 @@ export function Check(p: {
       onPress={() => p.set(!p.active)}
       disabled={!!p.disabled}
       class="gap-2 flex-row items-center"
-      style={{ height: 29, paddingHorizontal: 2, borderRadius: 3, opacity: p.disabled ? 0.55 : 1 }}
+      style={{
+        minHeight: 28,
+        paddingHorizontal: 2,
+        paddingVertical: 2,
+        borderRadius: 3,
+        opacity: p.disabled ? 0.45 : 1
+      }}
       hoverStyle={{ backgroundColor: token('hover') }}
       focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus'), borderColor: token('focus') }}
       activeStyle={{ backgroundColor: token('press') }}
@@ -91,14 +98,20 @@ export function Check(p: {
           height: 14,
           borderRadius: 3,
           borderWidth: 1,
-          borderColor: token(p.active ? 'focus' : 'muted-foreground'),
-          backgroundColor: token(p.active ? 'primary' : 'card')
+          flexShrink: 0,
+          borderColor: token(p.active ? 'focus' : 'lineStrong'),
+          backgroundColor: token(p.active ? 'primary' : 'input')
         }}
       >
-        <Text style={{ fontSize: 11, color: token('primary-foreground') }}>{p.active ? '✓' : ''}</Text>
+        <If when={p.active}>
+          <Icon name="check" size={10} tone="primary-foreground" />
+        </If>
       </View>
       <If when={!p.hiddenLabel}>
-        <Text class="text-foreground text-xs">{p.label}</Text>
+        <View class="flex-1" style={{ gap: 1 }}>
+          <Text class="text-foreground text-xs">{p.label}</Text>
+          <If when={p.hint}>{(hint) => <Text class="text-muted-foreground text-[10px]">{hint()}</Text>}</If>
+        </View>
       </If>
     </Button>
   )
@@ -110,13 +123,22 @@ export function Check(p: {
  * 工作区与 Revision 变更共用同一套选项：Unified/Split 布局、展开全文、显示二进制 Diff、
  * 上下文行数（0–100）、忽略行尾空白与忽略行内空白；修改上下文或空白选项后即时重读补丁。
  */
-export function DiffControls(p: { ui: UI; workspace?: boolean }) {
+export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOptions?: boolean }) {
   const { state, controller, t, desk } = p.ui
   const visible = signal(false)
   const anchor = signal<ViewRef | null>(null)
   const opts = computed(() => desk.options())
+  const showTextLayout = () => p.showTextLayoutOptions !== false
   const ignoreEol = () => opts().ignoreWhitespaceEol ?? opts().ignoreWhitespace
   const ignoreInline = () => opts().ignoreWhitespaceInline ?? opts().ignoreWhitespace
+  const hasNonDefault = computed(
+    () =>
+      !opts().binaryDiff ||
+      opts().contextLines !== 3 ||
+      ignoreEol() ||
+      ignoreInline() ||
+      (showTextLayout() && (state().prefs.split || !!opts().expandFullFile))
+  )
   const contextDraft = signal(String(opts().contextLines))
 
   function openMenu() {
@@ -125,8 +147,9 @@ export function DiffControls(p: { ui: UI; workspace?: boolean }) {
   }
 
   function applyContextLines(raw: string) {
-    contextDraft.set(raw)
-    const parsed = Number.parseInt(raw.trim(), 10)
+    const digitsOnly = raw.replace(/[^0-9]/g, '')
+    contextDraft.set(digitsOnly)
+    const parsed = Number.parseInt(digitsOnly, 10)
     if (!Number.isFinite(parsed)) return
     const clamped = Math.max(0, Math.min(100, parsed))
     if (clamped !== opts().contextLines) {
@@ -154,6 +177,7 @@ export function DiffControls(p: { ui: UI; workspace?: boolean }) {
         outline
         size={13}
         label={t('diffOptions')}
+        selected={visible() || hasNonDefault()}
         bind={(node) => {
           anchor.set(node)
         }}
@@ -175,7 +199,7 @@ export function DiffControls(p: { ui: UI; workspace?: boolean }) {
             accessibilityLabel={t('diffOptions')}
             onFocusOut={() => visible.set(false)}
             style={{
-              width: 268,
+              width: 276,
               padding: 10,
               gap: 6,
               backgroundColor: token('sheet'),
@@ -184,71 +208,84 @@ export function DiffControls(p: { ui: UI; workspace?: boolean }) {
               borderRadius: 5
             }}
           >
-            <Text class="text-muted-foreground font-semibold text-[11px]">{t('diffStyleLayout')}</Text>
-            <View class="gap-1">
-              <Each
-                of={[
-                  {
-                    id: 'diff-unified',
-                    split: false,
-                    label: t('diffStyleUnified'),
-                    hint: t('diffStyleUnifiedDescription')
-                  },
-                  {
-                    id: 'diff-split',
-                    split: true,
-                    label: t('diffStyleSplit'),
-                    hint: t('diffStyleSplitDescription')
-                  }
-                ]}
-                key={(item) => item.id}
-              >
-                {(item) => {
-                  const selected = () => state().prefs.split === item().split
-                  return (
-                    <View
-                      testID={item().id}
-                      role="radio"
-                      focusable
-                      accessibilityLabel={item().label}
-                      accessibilityState={{ checked: selected() }}
-                      onPress={() => controller.configure({ split: item().split })}
-                      class="gap-2 px-2 py-1.5 flex-row items-start"
-                      style={{
-                        borderRadius: 3,
-                        borderWidth: 1,
-                        borderColor: selected() ? token('focus') : token('border'),
-                        backgroundColor: selected() ? token('accent') : token('subtle')
-                      }}
-                      hoverStyle={{ borderColor: token('focus') }}
-                      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
-                    >
-                      <Icon
-                        name={item().split ? 'columns-3' : 'list'}
-                        size={13}
-                        tone={selected() ? 'brand' : 'muted-foreground'}
-                      />
-                      <View class="flex-1" style={{ gap: 1 }}>
-                        <Text class="text-foreground text-xs font-medium">{item().label}</Text>
-                        <Text class="text-muted-foreground text-[10px]">{item().hint}</Text>
-                      </View>
-                      <If when={selected()}>
-                        <Icon name="check" size={13} tone="brand" />
-                      </If>
-                    </View>
-                  )
-                }}
-              </Each>
+            <View
+              class="gap-1.5 pb-1.5 flex-row items-center"
+              style={{ borderBottomWidth: 1, borderColor: token('border') }}
+            >
+              <Icon name="sliders-horizontal" size={12} tone="muted-foreground" />
+              <Text class="text-foreground font-semibold text-xs">{t('diffOptions')}</Text>
             </View>
+            <If when={showTextLayout()}>
+              <Text class="text-muted-foreground font-semibold text-[11px]">{t('diffStyleLayout')}</Text>
+              <View class="gap-1">
+                <Each
+                  of={[
+                    {
+                      id: 'diff-unified',
+                      split: false,
+                      label: t('diffStyleUnified'),
+                      hint: t('diffStyleUnifiedDescription')
+                    },
+                    {
+                      id: 'diff-split',
+                      split: true,
+                      label: t('diffStyleSplit'),
+                      hint: t('diffStyleSplitDescription')
+                    }
+                  ]}
+                  key={(item) => item.id}
+                >
+                  {(item) => {
+                    const selected = () => state().prefs.split === item().split
+                    return (
+                      <View
+                        testID={item().id}
+                        role="radio"
+                        focusable
+                        accessibilityLabel={item().label}
+                        accessibilityState={{ checked: selected() }}
+                        onPress={() => controller.configure({ split: item().split })}
+                        class="gap-2 px-2 py-1.5 flex-row items-center"
+                        style={{
+                          borderRadius: 3,
+                          borderWidth: 1,
+                          borderColor: selected() ? token('focus') : token('border'),
+                          backgroundColor: selected() ? token('accent') : token('subtle')
+                        }}
+                        hoverStyle={{ borderColor: token('focus') }}
+                        focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+                      >
+                        <Icon
+                          name={item().split ? 'columns-3' : 'list'}
+                          size={13}
+                          tone={selected() ? 'brand' : 'muted-foreground'}
+                        />
+                        <View class="flex-1" style={{ gap: 1 }}>
+                          <Text class="text-foreground text-xs font-medium">{item().label}</Text>
+                          <Text class="text-muted-foreground text-[10px]">{item().hint}</Text>
+                        </View>
+                        <If when={selected()}>
+                          <Icon name="check" size={13} tone="brand" />
+                        </If>
+                      </View>
+                    )
+                  }}
+                </Each>
+              </View>
 
-            <View style={{ height: 1, backgroundColor: token('border'), marginVertical: 2 }} />
+              <View style={{ height: 1, backgroundColor: token('border'), marginVertical: 2 }} />
 
-            <Check
-              id="diff-expand-full-file"
-              active={!!opts().expandFullFile}
-              label={t('expandFullFile')}
-              set={(next) => desk.save({ expandFullFile: next })}
-            />
+              <Check
+                id="diff-expand-full-file"
+                active={!!opts().expandFullFile}
+                label={t('expandFullFile')}
+                hint={t('expandFullFileHint')}
+                set={(next) => desk.save({ expandFullFile: next })}
+              />
+
+              <View style={{ height: 1, backgroundColor: token('border'), marginVertical: 2 }} />
+            </If>
+
             <Check
               id="diff-show-binary"
               active={opts().binaryDiff}
@@ -258,6 +295,8 @@ export function DiffControls(p: { ui: UI; workspace?: boolean }) {
                 if (!p.workspace) void controller.reloadPatch()
               }}
             />
+
+            <View style={{ height: 1, backgroundColor: token('border'), marginVertical: 2 }} />
 
             <View class="gap-2 flex-row items-center">
               <Text class="text-foreground text-xs flex-1">{t('diffContextLines')}</Text>
@@ -273,6 +312,8 @@ export function DiffControls(p: { ui: UI; workspace?: boolean }) {
                 />
               </View>
             </View>
+
+            <View style={{ height: 1, backgroundColor: token('border'), marginVertical: 2 }} />
 
             <Check
               id="whitespace-eol"

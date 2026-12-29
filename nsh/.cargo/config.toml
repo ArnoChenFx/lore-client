@@ -23,3 +23,22 @@ incremental = false
 [patch.crates-io]
 quinn-proto = { path = "../src-tauri/vendor/quinn-proto" }
 glob-match = { path = "../src-tauri/vendor/glob-match" }
+
+# 压缩 NSH 发布包（[profile.runner]）的 .text 体积：
+# NSH 生成的 [profile.runner] 继承 release（opt-level = 3），仅对少量宿主依赖设了 "s"，
+# 会导致 Lore、Hayro、UFBX 与 NSH 宿主生成大量内联机器码。改为按体积优化（"z"），
+# 并为 JS 引擎、布局、压缩与哈希热路径保留 opt-level = 3，在保持交互流畅的同时显著缩小安装包。
+[profile.runner]
+opt-level = "z"
+
+[profile.runner.package.quickjs-jit-sys]
+opt-level = 3
+
+[profile.runner.package.taffy]
+opt-level = 3
+
+[profile.runner.package.zstd-sys]
+opt-level = 3
+
+[profile.runner.package.blake3]
+opt-level = 3

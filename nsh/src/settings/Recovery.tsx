@@ -214,6 +214,7 @@ export function Recovery(p: { ui: UI }) {
           <Caption text={t('restoreCheckedOutRevisionHint')} muted />
           <Action
             id="restore-checked-out"
+            danger
             label={t('restoreAsNewRevision')}
             disabled={!safe() || !restore().trim() || workspace()?.remoteState !== 'online'}
             onPress={() =>
@@ -306,7 +307,8 @@ export function Metadata(p: { ui: UI }) {
             />
           </View>
           <If when={mode() === 'branch'}>
-            <View class="flex-1">
+            <View class="flex-1" style={{ gap: 4 }}>
+              <Caption text={t('branch')} />
               <Choice
                 id="metadata-branch"
                 label={t('branch')}
@@ -317,7 +319,8 @@ export function Metadata(p: { ui: UI }) {
             </View>
           </If>
           <If when={mode() === 'file'}>
-            <View class="flex-1">
+            <View class="flex-1" style={{ gap: 4 }}>
+              <Caption text={t('repositoryRelativePath')} />
               <FieldInput
                 id="metadata-file"
                 label={t('repositoryRelativePath')}
@@ -327,7 +330,8 @@ export function Metadata(p: { ui: UI }) {
             </View>
           </If>
           <If when={mode() === 'revision' || mode() === 'file'}>
-            <View class="flex-1">
+            <View class="flex-1" style={{ gap: 4 }}>
+              <Caption text={t('revision')} />
               <Choice
                 id="metadata-revision"
                 label={t('revision')}
@@ -354,41 +358,55 @@ export function Metadata(p: { ui: UI }) {
         </View>
       </Box>
       <View
-        class="p-3 gap-2"
         style={{
           minHeight: 180,
           borderColor: token('border'),
           borderWidth: 1,
           borderRadius: 4,
-          backgroundColor: token('card')
+          backgroundColor: token('card'),
+          overflow: 'hidden'
         }}
       >
-        <If when={result.error()}>
-          <Text style={{ color: token('destructive'), fontSize: 12 }}>
-            {p.ui.word('unavailable') + ' · ' + result.error()}
+        <View
+          class="gap-3 px-3 py-1.5 flex-row"
+          style={{ borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('subtle') }}
+        >
+          <Text class="text-muted-foreground font-semibold text-[11px]" style={{ width: 160, flexShrink: 0 }}>
+            {t('metadataKey')}
           </Text>
-        </If>
-        <If when={!result.error() && !result.value()?.length}>
-          <Caption text={t(result.loading() ? 'loading' : 'metadataEmptyOrNotLoaded')} muted />
-        </If>
-        <Each of={result.value() ?? []} key="index">
-          {(item) => (
-            <View class="gap-3 py-2 flex-row" style={{ borderBottomWidth: 1, borderColor: token('border') }}>
-              <View style={{ width: 160, flexShrink: 0, minWidth: 0 }}>
-                <Caption strong text={item().key} />
+          <Text class="text-muted-foreground font-semibold text-[11px]" style={{ width: 84, flexShrink: 0 }}>
+            {t('type')}
+          </Text>
+          <Text class="text-muted-foreground font-semibold flex-1 text-[11px]">{t('value')}</Text>
+        </View>
+        <View class="p-3 gap-1">
+          <If when={result.error()}>
+            <Text style={{ color: token('destructive'), fontSize: 12 }}>
+              {p.ui.word('unavailable') + ' · ' + result.error()}
+            </Text>
+          </If>
+          <If when={!result.error() && !result.value()?.length}>
+            <Caption text={t(result.loading() ? 'loading' : 'metadataEmptyOrNotLoaded')} muted />
+          </If>
+          <Each of={result.value() ?? []} key="index">
+            {(item) => (
+              <View class="gap-3 py-2 flex-row" style={{ borderBottomWidth: 1, borderColor: token('border') }}>
+                <View style={{ width: 160, flexShrink: 0, minWidth: 0 }}>
+                  <Caption strong text={item().key} />
+                </View>
+                <View style={{ width: 84, flexShrink: 0, minWidth: 0 }}>
+                  <Caption muted mono text={item().type} />
+                </View>
+                <Text
+                  class="text-foreground text-xs flex-1"
+                  style={{ minWidth: 0, userSelect: 'text', fontFamily: 'monospace', lineHeight: 16 }}
+                >
+                  {JSON.stringify(item().value ?? null)}
+                </Text>
               </View>
-              <View style={{ width: 84, flexShrink: 0, minWidth: 0 }}>
-                <Caption muted mono text={item().type} />
-              </View>
-              <Text
-                class="text-foreground text-xs flex-1"
-                style={{ minWidth: 0, userSelect: 'text', fontFamily: 'monospace', lineHeight: 16 }}
-              >
-                {JSON.stringify(item().value ?? null)}
-              </Text>
-            </View>
-          )}
-        </Each>
+            )}
+          </Each>
+        </View>
       </View>
     </View>
   )

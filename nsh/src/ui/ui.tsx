@@ -61,12 +61,12 @@ export function Action(p: {
         flexDirection: 'row',
         gap: p.glyph ? 6 : 0,
         paddingHorizontal: p.compact ? 8 : 10,
-        height: p.compact ? 23 : 28,
+        height: p.compact ? 24 : 30,
         borderWidth: 1,
         borderRadius: 3,
         alignItems: 'center',
         justifyContent: 'center',
-        borderColor: token(p.danger ? 'destructive' : p.primary ? 'primary' : 'border'),
+        borderColor: token(p.danger ? 'destructive' : p.primary ? 'primary' : 'lineStrong'),
         backgroundColor: token(p.danger ? 'red' : p.primary ? 'primary' : p.active ? 'accent' : 'secondary'),
         opacity: p.disabled ? 0.55 : 1
       }}
@@ -85,7 +85,7 @@ export function Action(p: {
       <Text
         style={{
           fontSize: 12,
-          fontWeight: '500',
+          fontWeight: p.primary ? '600' : '500',
           numberOfLines: 1,
           textOverflow: 'ellipsis',
           maxWidth: p.id === 'recent' ? 490 : p.id === 'current-branch' || p.id === 'switch-repository' ? 180 : 270,

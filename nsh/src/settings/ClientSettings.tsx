@@ -24,7 +24,7 @@ const pages = ['general', 'accounts', 'identity', 'integrations', 'storage', 'ma
 const labels = {
   general: 'clientSettingsGeneral',
   accounts: 'accounts',
-  identity: 'defaultCommitIdentity',
+  identity: 'optionsCommitIdentity',
   integrations: 'clientSettingsIntegrations',
   storage: 'clientSettingsStorage',
   maintenance: 'maintenance'
@@ -90,56 +90,58 @@ export function ClientSettings(p: { ui: UI; initial?: SettingsPage }) {
           <Scroll
             testID={'settings-panel-' + page()}
             style={{ flex: 1 }}
-            contentStyle={{ paddingVertical: 20, paddingHorizontal: page() === 'accounts' ? 22 : 69, gap: 20 }}
+            contentStyle={{ paddingVertical: 20, paddingHorizontal: 22, alignItems: 'center' }}
           >
-            <View
-              class="gap-3 flex-row items-center"
-              style={{ borderBottomWidth: 1, borderColor: token('border'), paddingBottom: 14 }}
-            >
+            <View style={{ width: '100%', maxWidth: page() === 'accounts' ? 9999 : 590, gap: 20 }}>
               <View
-                class="items-center justify-center"
-                style={{
-                  height: 36,
-                  width: 36,
-                  borderRadius: 5,
-                  borderWidth: 1,
-                  borderColor: token('border'),
-                  backgroundColor: token('background')
-                }}
+                class="gap-3 flex-row items-center"
+                style={{ borderBottomWidth: 1, borderColor: token('border'), paddingBottom: 14 }}
               >
-                <Icon name={icons[page()]} size={17} />
+                <View
+                  class="items-center justify-center"
+                  style={{
+                    height: 36,
+                    width: 36,
+                    borderRadius: 5,
+                    borderWidth: 1,
+                    borderColor: token('border'),
+                    backgroundColor: token('background')
+                  }}
+                >
+                  <Icon name={icons[page()]} size={17} />
+                </View>
+                <View class="flex-1">
+                  <Text class="text-foreground font-semibold" style={{ fontSize: 14 }}>
+                    {t(labels[page()])}
+                  </Text>
+                  <Caption text={t(captions[page()])} muted />
+                </View>
               </View>
-              <View class="flex-1">
-                <Text class="text-foreground font-semibold" style={{ fontSize: 14 }}>
-                  {t(labels[page()])}
-                </Text>
-                <Caption text={t(captions[page()])} muted />
-              </View>
+              <If when={p.ui.state().prefsError}>
+                <Text style={{ fontSize: 12, color: token('destructive') }}>{t('nativePreferencesError')}</Text>
+              </If>
+              <If when={desk.panelError()}>
+                <Text style={{ fontSize: 12, color: token('destructive') }}>{p.ui.errorText()}</Text>
+              </If>
+              <If when={page() === 'general'}>
+                <General ui={p.ui} />
+              </If>
+              <If when={page() === 'accounts'}>
+                <Accounts ui={p.ui} />
+              </If>
+              <If when={page() === 'identity'}>
+                <Identity ui={p.ui} />
+              </If>
+              <If when={page() === 'integrations'}>
+                <Integrations ui={p.ui} />
+              </If>
+              <If when={page() === 'storage'}>
+                <Storage ui={p.ui} />
+              </If>
+              <If when={page() === 'maintenance'}>
+                <Maintenance ui={p.ui} />
+              </If>
             </View>
-            <If when={p.ui.state().prefsError}>
-              <Text style={{ fontSize: 12, color: token('destructive') }}>{t('nativePreferencesError')}</Text>
-            </If>
-            <If when={desk.panelError()}>
-              <Text style={{ fontSize: 12, color: token('destructive') }}>{p.ui.errorText()}</Text>
-            </If>
-            <If when={page() === 'general'}>
-              <General ui={p.ui} />
-            </If>
-            <If when={page() === 'accounts'}>
-              <Accounts ui={p.ui} />
-            </If>
-            <If when={page() === 'identity'}>
-              <Identity ui={p.ui} />
-            </If>
-            <If when={page() === 'integrations'}>
-              <Integrations ui={p.ui} />
-            </If>
-            <If when={page() === 'storage'}>
-              <Storage ui={p.ui} />
-            </If>
-            <If when={page() === 'maintenance'}>
-              <Maintenance ui={p.ui} />
-            </If>
           </Scroll>
         )}
       </Each>
@@ -155,7 +157,7 @@ function General(p: { ui: UI }) {
 
   function commit() {
     const n = Number(limit())
-    const next = Number.isFinite(n) && n >= 1 ? Math.round(n) : desk.options().binaryLimit
+    const next = Number.isFinite(n) && n >= 0.01 ? Math.round(n * 100) / 100 : desk.options().binaryLimit
     limit.set(String(next))
     if (next !== desk.options().binaryLimit) desk.save({ binaryLimit: next })
   }
@@ -257,7 +259,7 @@ function General(p: { ui: UI }) {
               option(
                 'appearance-' + theme(),
                 theme() === 'system' ? 'monitor' : theme() === 'dark' ? 'moon' : 'sun',
-                word(theme() === 'system' ? 'auto' : theme() === 'dark' ? 'themeDark' : 'themeLight'),
+                t(theme() === 'system' ? 'useSystemSetting' : theme() === 'dark' ? 'dark' : 'light'),
                 state().prefs.theme === theme(),
                 () => {
                   setColorScheme(theme())
@@ -273,21 +275,6 @@ function General(p: { ui: UI }) {
           active={state().prefs.sidebar}
           set={(sidebar) => controller.configure({ sidebar })}
         />
-      </View>
-
-      <Legend label={t('interfaceLanguage')} />
-      <View class="gap-2 flex-row" style={{ marginTop: 4 }}>
-        <Each of={['zh-CN', 'en-US'] as const}>
-          {(lang) =>
-            option(
-              'language-' + lang(),
-              'languages',
-              t(lang() === 'zh-CN' ? 'simplifiedChinese' : 'englishLanguageName'),
-              p.ui.language() === lang(),
-              () => controller.configure({ language: lang() })
-            )
-          }
-        </Each>
       </View>
 
       <Legend label={t('codeColorSchemes')} />
@@ -318,7 +305,7 @@ function General(p: { ui: UI }) {
         <View class="gap-2 flex-row items-center" style={{ flexWrap: 'wrap' }}>
           <Action
             id="color-scheme-import"
-            glyph="download"
+            glyph="upload"
             label={t('importColorScheme')}
             disabled={schemeBusy()}
             onPress={() => void importScheme()}
@@ -337,14 +324,22 @@ function General(p: { ui: UI }) {
             onPress={() => void colorSchemes.openDirectory()}
           />
         </View>
-        <If when={colorSchemes.directoryPath()}>
-          <Caption text={colorSchemes.directoryPath()} mono muted lines={1} />
-        </If>
         <If when={schemeMessage()}>
           <Text style={{ fontSize: 12, color: token('destructive') }}>{schemeMessage()}</Text>
         </If>
         <If when={colorSchemes.warnings().length > 0}>
-          <View class="gap-1">
+          <View
+            class="gap-1 p-2.5"
+            style={{
+              borderWidth: 1,
+              borderColor: token('alert'),
+              borderRadius: 4,
+              backgroundColor: token('orange')
+            }}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '600', color: token('alert') }}>
+              {t('colorSchemeWarningsHeading')}
+            </Text>
             <Each of={colorSchemes.warnings()} key="index">
               {(warn) => (
                 <Text style={{ fontSize: 11, color: token('alert') }}>{`${warn().fileName}: ${warn().reason}`}</Text>
@@ -357,7 +352,7 @@ function General(p: { ui: UI }) {
             <Each of={colorSchemes.schemes()} key={(item) => item.id}>
               {(item) => (
                 <View
-                  class="gap-2 px-2 py-1.5 flex-row items-center"
+                  class="gap-2 px-2.5 py-1.5 flex-row items-center"
                   style={{
                     borderWidth: 1,
                     borderColor: token('border'),
@@ -365,16 +360,24 @@ function General(p: { ui: UI }) {
                     backgroundColor: token('card')
                   }}
                 >
-                  <Text class="text-foreground text-xs font-medium flex-1" style={{ numberOfLines: 1 }}>
-                    {item().name}
-                  </Text>
+                  <View class="flex-1" style={{ minWidth: 0 }}>
+                    <Text class="text-foreground text-xs font-medium" style={{ numberOfLines: 1 }}>
+                      {item().name}
+                    </Text>
+                    <Text
+                      class="text-muted-foreground text-[10px]"
+                      style={{ fontFamily: 'monospace', numberOfLines: 1 }}
+                    >
+                      {item().fileName}
+                    </Text>
+                  </View>
                   <Text class="text-muted-foreground text-[10px]">
                     {t(item().appearance === 'dark' ? 'dark' : 'light')}
                   </Text>
                   <Action
                     id={'delete-scheme-' + item().id}
                     compact
-                    danger
+                    glyph="trash-2"
                     label={t('removeColorScheme')}
                     disabled={schemeBusy()}
                     onPress={() => void deleteScheme(item().id)}
@@ -386,11 +389,26 @@ function General(p: { ui: UI }) {
         </If>
       </View>
 
+      <Legend label={t('interfaceLanguage')} />
+      <View class="gap-2 flex-row" style={{ marginTop: 4 }}>
+        <Each of={['zh-CN', 'en-US'] as const}>
+          {(lang) =>
+            option(
+              'language-' + lang(),
+              'languages',
+              t(lang() === 'zh-CN' ? 'simplifiedChinese' : 'englishLanguageName'),
+              p.ui.language() === lang(),
+              () => controller.configure({ language: lang() })
+            )
+          }
+        </Each>
+      </View>
+
       <Legend label={t('binaryPreview')} />
       <View class="gap-2 flex-row items-center" style={{ marginTop: 4 }}>
         <View class="gap-1 flex-1">
           <Caption text={t('binaryPreviewLimit')} strong />
-          <Caption text={word('limitHelp')} muted />
+          <Caption text={t('binaryPreviewLimitDescription')} muted />
         </View>
         <View style={{ width: 88 }}>
           <FieldInput
@@ -423,7 +441,7 @@ function Identity(p: { ui: UI }) {
   return (
     <View class="gap-3 flex-row">
       <View class="pt-1">
-        <Author identity={email() || author()} online={p.ui.state().workspace?.remoteState === 'online'} detail />
+        <Author identity={email() || author()} initials={author() || email()} detail />
       </View>
       <View class="gap-2 flex-1">
         <View class="gap-2 flex-row">

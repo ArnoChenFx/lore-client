@@ -28,14 +28,14 @@ export function Storage(p: { ui: UI }) {
     async (request) => (await gateway.call('lore_shared_store_list', request)).value as LoreSharedStoreRegistry
   )
   const busy = () => !!desk.busy() || info.loading()
-  const valid = (value: string, min: number) => {
+  const valid = (value: string, min: number, max?: number) => {
     const trimmed = value.trim()
     if (!trimmed) return true
     if (!/^\d+$/.test(trimmed)) return false
     const num = Number(trimmed)
-    return Number.isSafeInteger(num) && (num === 0 || num >= min)
+    return Number.isSafeInteger(num) && (num === 0 || (num >= min && (max === undefined || num <= max)))
   }
-  const limitsValid = computed(() => valid(maxSize(), 1) && valid(capacity(), 1048576))
+  const limitsValid = computed(() => valid(maxSize(), 1, 0xffffffff) && valid(capacity(), 1048576))
   const allowed = computed(() => /^lore:\/\/[^@/?#\s]+$/.test(remote().trim()) && limitsValid())
   async function pick() {
     try {
@@ -81,11 +81,11 @@ export function Storage(p: { ui: UI }) {
           <Check
             id="store-auto"
             label={t('useSharedStoreAutomatically')}
+            hint={t('sharedStoreAutomaticDescription')}
             active={!!info.value()?.useAutomatically}
             disabled={busy() || !info.value()}
             set={policy}
           />
-          <Caption text={t('sharedStoreAutomaticDescription')} muted />
         </View>
         <Action
           id="store-refresh"
@@ -158,7 +158,9 @@ export function Storage(p: { ui: UI }) {
       </View>
       <View class="gap-2 flex-row items-center">
         <View class="flex-1">
-          <Caption text={t(limitsValid() ? 'storeLimitHint' : 'storeLimitInvalid')} muted />
+          <Text style={{ fontSize: 11, color: token(limitsValid() ? 'muted-foreground' : 'destructive') }}>
+            {t(limitsValid() ? 'storeLimitHint' : 'storeLimitInvalid')}
+          </Text>
         </View>
         <Action
           id="store-create"
@@ -182,22 +184,43 @@ export function Storage(p: { ui: UI }) {
               detail={t('sharedStoreExactSavingsUnavailable')}
             />
             <Each of={summary().stores} key={(item) => item.path}>
-              {(item) => (
-                <View class="gap-1 py-1">
-                  <Caption text={item().remoteUrl || t('noSharedStoreRemote')} strong />
-                  <Caption text={item().path} mono />
-                  <Caption
-                    muted
-                    text={
-                      !item().exists
-                        ? t('sharedStoreMissingOnDisk')
-                        : item().scanError
-                          ? word('storeReadError')
-                          : p.ui.storageText('sharedStoreUsage', item().fileCount, formatBytes(item().sizeBytes))
-                    }
-                  />
-                </View>
-              )}
+              {(item) => {
+                const healthy = () => item().exists && !item().scanError
+                return (
+                  <View
+                    class="gap-1 p-2.5"
+                    style={{
+                      borderWidth: 1,
+                      borderColor: token('border'),
+                      borderRadius: 4,
+                      backgroundColor: token('card')
+                    }}
+                  >
+                    <View class="gap-2 flex-row items-center">
+                      <View
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 4,
+                          backgroundColor: token(healthy() ? 'success' : 'alert')
+                        }}
+                      />
+                      <Caption text={item().remoteUrl || t('noSharedStoreRemote')} strong />
+                    </View>
+                    <Caption text={item().path} mono />
+                    <Caption
+                      muted
+                      text={
+                        !item().exists
+                          ? t('sharedStoreMissingOnDisk')
+                          : item().scanError
+                            ? word('storeReadError')
+                            : p.ui.storageText('sharedStoreUsage', item().fileCount, formatBytes(item().sizeBytes))
+                      }
+                    />
+                  </View>
+                )
+              }}
             </Each>
             <If when={!summary().stores.length}>
               <Caption text={t('noSharedStoresConfigured')} muted />
@@ -211,6 +234,7 @@ export function Storage(p: { ui: UI }) {
           <Check
             id="store-instances"
             label={t('sharedStoreListInstances')}
+            hint={t('sharedStoreListInstancesDescription')}
             active={include()}
             disabled={registry.loading()}
             set={(v) => {
@@ -218,7 +242,6 @@ export function Storage(p: { ui: UI }) {
               registryRequest.set(null)
             }}
           />
-          <Caption text={t('sharedStoreListInstancesDescription')} muted />
         </View>
         <Action
           id="store-registry"

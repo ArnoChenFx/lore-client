@@ -371,14 +371,14 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
                   <If when={p.changes && row().file}>
                     {(file) => <Badge action={(file() as NativeReaderChange).action} />}
                   </If>
-                  <If when={!p.changes ? state().changes?.find((c) => c.path === row().path) : undefined}>
-                    {(change) => <Badge action={change().action} />}
+                  <If when={!p.changes}>
+                    <View style={{ width: 14, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                      <If when={state().changes?.find((c) => c.path === row().path)}>
+                        {(change) => <Badge action={change().action} />}
+                      </If>
+                    </View>
                   </If>
-                  <Icon
-                    name={row().file?.contentClassification.kind === 'binary' ? 'file-code' : 'file'}
-                    size={13}
-                    tone="muted-foreground"
-                  />
+                  <Icon name="file" size={13} tone="muted-foreground" />
                   <View class="flex-1">
                     <Text
                       style={{
@@ -448,10 +448,18 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
 }
 
 function Files(props: { ui: UI }) {
+  const { state, t, word } = props.ui
   return (
-    <If when={props.ui.state().files}>
+    <If
+      when={state().files}
+      else={
+        <Note
+          text={state().busy === 'files' ? word('loading') : state().error ? word('unavailable') : t('nativeNoFiles')}
+        />
+      }
+    >
       {(files) => (
-        <If when={files().length} else={<Note text={props.ui.t('nativeNoFiles')} />}>
+        <If when={files().length} else={<Note text={t('nativeNoFiles')} />}>
           <FileList ui={props.ui} items={files()} />
         </If>
       )}
@@ -468,11 +476,14 @@ function Patch(props: { ui: UI }) {
     const rev = state().revision
     return rev ? (rev.parentIds[state().compareParentIndex] ?? rev.parentIds[0]) : undefined
   })
-  const liveStats = signal<{ additions: number; deletions: number } | null>(null)
-  // 只有正文返回后才计算增删，列表阶段不把未知数字显示成零。
+  const statsKey = computed(() =>
+    JSON.stringify([state().revision?.revision ?? '', compareParent() ?? '', selected()?.path ?? ''])
+  )
+  const liveStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
+  // 只有正文返回后才计算增删，列表阶段不把未知数字显示成零；切换文件时立即淘汰旧统计。
   const stats = computed(() => {
     const live = liveStats()
-    if (live) return live
+    if (live && live.key === statsKey()) return live.stats
     const data = patch()
     if (!data || data.binary || !data.patch) return null
     return countUnifiedDiffLines(parseUnifiedDiff(data.patch))
@@ -542,7 +553,12 @@ function Patch(props: { ui: UI }) {
             {selected()?.path ?? ''}
           </Text>
         </View>
-        <DiffControls ui={ui} />
+        <DiffControls
+          ui={ui}
+          showTextLayoutOptions={Boolean(
+            selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && !patch()?.binary
+          )}
+        />
         <If when={stats()}>
           {(s) => (
             <View class="gap-1 flex-row">
@@ -585,7 +601,7 @@ function Patch(props: { ui: UI }) {
             path={selected()?.path}
             contextKey={JSON.stringify([state().revision?.revision ?? '', compareParent() ?? ''])}
             loadFullFiles={loadFullFiles}
-            onStats={(s) => liveStats.set(s)}
+            onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
           />
         )}
       </If>
@@ -595,10 +611,20 @@ function Patch(props: { ui: UI }) {
 
 function Changes(props: { ui: UI }) {
   const ui = props.ui
-  const { state, t, controller } = ui
+  const { state, t, controller, desk, word } = ui
   const files = computed(() => state().changes)
+  const diffVisible = () => desk.options().revisionChangesDiffVisible !== false
   return (
-    <If when={files()}>
+    <If
+      when={files()}
+      else={
+        <Note
+          text={
+            state().busy === 'changes' ? word('loading') : state().error ? word('unavailable') : t('nativeNoChanges')
+          }
+        />
+      }
+    >
       {(changes) => (
         <If when={changes().length > 0} else={<Note text={t('nativeNoChanges')} />}>
           <ResizablePanelGroup
@@ -607,16 +633,18 @@ function Changes(props: { ui: UI }) {
             handleAccessibilityLabel={t('resizeTheRevisionFileList')}
           >
             <ResizablePanel
-              class="border-border border-r"
+              class={diffVisible() ? 'border-border border-r' : undefined}
               minSize={165}
-              fixed
-              size={state().prefs.filesWidth}
-              onResize={(e) => controller.resize({ filesWidth: e.size })}
+              fixed={diffVisible()}
+              size={diffVisible() ? state().prefs.filesWidth : undefined}
+              onResize={(e) => {
+                if (diffVisible()) controller.resize({ filesWidth: e.size })
+              }}
             >
               <FileList ui={ui} items={changes()} changes />
             </ResizablePanel>
-            <ResizablePanel minSize={178}>
-              <If when={state().selection}>
+            <ResizablePanel minSize={178} visible={diffVisible()}>
+              <If when={diffVisible() && state().selection}>
                 <Patch ui={ui} />
               </If>
             </ResizablePanel>
@@ -631,42 +659,54 @@ export function Inspector(props: { ui: UI }) {
   const ui = props.ui
   const { state, t, controller, desk } = ui
   const entry = () => state().revision
-  const author = computed(() => {
+  const authorParts = computed(() => {
     const identity = entry()?.authorIdentity ?? ''
     const parsed = parseCommitIdentity(identity)
     const name = desk.authorNames().get(identity) ?? parsed.name
-    return name && parsed.email && name !== parsed.email
-      ? name + ' <' + parsed.email + '>'
-      : name || parsed.email || identity || t('unknownAuthor')
+    const displayName = name || parsed.email || identity || t('unknownAuthor')
+    const displayEmail = parsed.email && parsed.email !== displayName ? parsed.email : undefined
+    return { name: displayName, email: displayEmail }
   })
   const full = signal(false)
   const showOverview = () => void controller.inspector(state().prefs.inspector === 'overview' ? 'changes' : 'overview')
+  const revDiffVisible = () => desk.options().revisionChangesDiffVisible !== false
   return (
     <View class="flex-1">
       <View
         testID="inspector-author"
         class="gap-2 flex-row items-center"
         style={{
-          height: 42,
+          height: 44,
           paddingHorizontal: 8,
           backgroundColor: token('panel'),
           borderBottomWidth: 1,
           borderColor: token('border')
         }}
       >
-        <Author detail identity={entry()?.authorIdentity ?? ''} online={state().workspace?.remoteState === 'online'} />
+        <Author detail identity={entry()?.authorIdentity ?? ''} />
         <View
           class="flex-1"
           role="button"
           focusable
           testID="tab-overview"
           accessibilityLabel={t('overview')}
-          tooltip={<Hint text={author()} />}
+          tooltip={
+            <Hint text={authorParts().email ? `${authorParts().name} <${authorParts().email}>` : authorParts().name} />
+          }
           onPress={showOverview}
         >
-          <Text class="text-foreground font-semibold text-xs" style={{ numberOfLines: 1 }}>
-            {author()}
-          </Text>
+          <View class="gap-1.5 flex-row items-center">
+            <Text class="text-foreground font-semibold text-xs" style={{ numberOfLines: 1 }}>
+              {authorParts().name}
+            </Text>
+            <If when={authorParts().email}>
+              {(email) => (
+                <Text style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1, flex: 1 }}>
+                  {email()}
+                </Text>
+              )}
+            </If>
+          </View>
           <View class="gap-2 flex-row items-center">
             <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
               {entry() ? '#' + entry()!.revisionNumber : '—'}
@@ -682,6 +722,15 @@ export function Inspector(props: { ui: UI }) {
         <If when={entry()}>
           {(row) => (
             <View class="flex-row items-center">
+              <If when={state().prefs.inspector === 'changes'}>
+                <Tool
+                  id="toggle-revision-diff"
+                  label={t(revDiffVisible() ? 'hideDiffView' : 'showDiffView')}
+                  selected={revDiffVisible()}
+                  icon={revDiffVisible() ? 'panel-right-close' : 'panel-right-open'}
+                  onPress={() => desk.save({ revisionChangesDiffVisible: !revDiffVisible() })}
+                />
+              </If>
               <Tool
                 id="revision-actions"
                 label={ui.word('actions')}
@@ -707,14 +756,14 @@ export function Inspector(props: { ui: UI }) {
             <View
               style={{
                 minHeight: 46,
-                maxHeight: full() ? 220 : 88,
+                maxHeight: full() ? 228 : 96,
                 borderBottomWidth: 1,
                 borderColor: token('border'),
                 paddingHorizontal: 14,
                 paddingVertical: 6
               }}
             >
-              <Scroll style={{ maxHeight: full() ? 204 : 72 }}>
+              <Scroll style={{ maxHeight: full() ? 196 : 64 }}>
                 <TextView
                   markdown={revision().message || t('nativeNoMessage')}
                   selectable
@@ -740,7 +789,7 @@ export function Inspector(props: { ui: UI }) {
             </View>
             <View
               class="flex-row items-center"
-              style={{ height: 32, paddingHorizontal: 12, gap: 14, borderBottomWidth: 1, borderColor: token('border') }}
+              style={{ height: 34, paddingHorizontal: 12, gap: 14, borderBottomWidth: 1, borderColor: token('border') }}
             >
               <Each of={['changes', 'files'] as const}>
                 {(id) => (
@@ -753,7 +802,7 @@ export function Inspector(props: { ui: UI }) {
                     accessibilityState={{ selected: state().prefs.inspector === id() }}
                     class="gap-1 px-2 flex-row items-center"
                     style={{
-                      height: 32,
+                      height: 34,
                       borderBottomWidth: 2,
                       borderColor: state().prefs.inspector === id() ? token('primary') : 'transparent'
                     }}
@@ -776,15 +825,29 @@ export function Inspector(props: { ui: UI }) {
                 )}
               </Each>
               <View class="flex-1" />
-              <If when={revision().parentIds.length > 1 && state().prefs.inspector === 'changes'}>
-                <View class="gap-1 flex-row items-center" style={{ width: 170 }}>
+              <If when={state().prefs.inspector === 'overview'}>
+                <Text class="text-muted-foreground text-xs">{t('overview')}</Text>
+              </If>
+            </View>
+            <If when={revision().parentIds.length > 1 && state().prefs.inspector === 'changes'}>
+              <View
+                class="gap-2 px-3 flex-row items-center"
+                style={{
+                  height: 38,
+                  backgroundColor: token('subtle'),
+                  borderBottomWidth: 1,
+                  borderColor: token('border')
+                }}
+              >
+                <Text class="text-muted-foreground text-[11px]">{t('compareAgainstParent')}</Text>
+                <View style={{ flex: 1, maxWidth: 220 }}>
                   <Choice
                     id="compare-parent-select"
-                    label={t('parentRevision')}
+                    label={t('compareAgainstParent')}
                     value={String(state().compareParentIndex)}
                     options={revision().parentIds.map((pid, idx) => ({
                       value: String(idx),
-                      title: `P${idx + 1} · ${pid.slice(0, 8)}`
+                      title: ui.fmt('status.parentRevisionOption', { index: idx + 1, id: pid.slice(0, 8) })
                     }))}
                     onChange={(value) => {
                       const idx = Number.parseInt(value, 10)
@@ -792,11 +855,8 @@ export function Inspector(props: { ui: UI }) {
                     }}
                   />
                 </View>
-              </If>
-              <If when={state().prefs.inspector === 'overview'}>
-                <Text class="text-muted-foreground text-xs">{t('overview')}</Text>
-              </If>
-            </View>
+              </View>
+            </If>
             <If when={state().prefs.inspector === 'overview'}>
               <Overview ui={ui} />
             </If>

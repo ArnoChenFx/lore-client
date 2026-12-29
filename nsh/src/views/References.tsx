@@ -38,7 +38,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
     const rows: Row[] = []
     if (!data) return rows
     const term = query().trim().toLowerCase()
-    const open = (id: string) => !collapsed().has(id)
+    const open = (id: string) => (term ? true : !collapsed().has(id))
     const matches = (v: Pointer) => {
       if (!term) return true
       if (v.name.toLowerCase().includes(term)) return true
@@ -106,11 +106,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
   const match = (row: Row) => {
     const v = row.pointer
     if (!v) return false
-    return (
-      selected() === row.id ||
-      (!selected() && !!v.branch?.current) ||
-      !!(v.tag && v.revision === state().revision?.revision)
-    )
+    return selected() === row.id || (!selected() && !!v.branch?.current)
   }
   function toggle(id: string) {
     const next = new Set(collapsed())
@@ -123,6 +119,16 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
     selected.set(row.id)
     p.dismiss?.()
     desk.context({ tag: row.pointer.tag, branch: row.pointer.branch }, point)
+  }
+  function locate(row: Row) {
+    const target = row.pointer
+    if (!target?.revision) return
+    selected.set(target.id)
+    const entry = ws()?.entries.find((item) => item.revision === target.revision)
+    p.dismiss?.()
+    desk.activate('history')
+    if (entry) void controller.selectRevision(entry)
+    else void controller.browse(target.revision)
   }
   function choose(row: Row, double = false) {
     const target = row.pointer
@@ -137,12 +143,9 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
       void desk.execute('lore_branch_switch', { repositoryPath: desk.root(), branch: b.name })
       return
     }
-    if (!target.revision) return
-    const entry = ws()?.entries.find((item) => item.revision === target.revision)
-    p.dismiss?.()
-    desk.activate('history')
-    if (entry) void controller.selectRevision(entry)
-    else void controller.browse(target.revision)
+    // 弹出式下拉菜单中单击仅选中分支以便双击检出；点击行尾定位按钮或固定侧栏单击才跳转历史。
+    if (p.popup && !double && b) return
+    locate(row)
   }
   function add(tag: boolean) {
     const data = ws()
@@ -204,7 +207,6 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
               auto={p.popup}
               change={(value) => {
                 query.set(value)
-                if (value) collapsed.set(new Set())
               }}
             />
             <Tool
@@ -263,7 +265,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
           </Each>
           <Tool
             id="picker-pin"
-            icon="panel-left-close"
+            icon="panel-left"
             width={36}
             label={t('pinBranchSidebar')}
             onPress={() => {
@@ -284,7 +286,6 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
             value={query()}
             change={(v) => {
               query.set(v)
-              if (v) collapsed.set(new Set())
             }}
           />
           <Tool
@@ -404,21 +405,32 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
                   {(n) => <Text style={{ fontSize: 10, color: token('alert'), marginRight: 4 }}>{'↓' + n()}</Text>}
                 </If>
               </If>
-              <If when={row().pointer?.revision}>
+              <If when={p.popup && row().pointer?.revision}>
                 <Text
                   style={{
                     fontFamily: 'monospace',
                     fontSize: 10,
                     color: token('muted-foreground'),
-                    width: p.popup ? 72 : 58,
+                    width: 66,
                     textAlign: 'right',
-                    marginRight: 4
+                    marginRight: 2
                   }}
                 >
                   {row().pointer?.revision?.slice(0, 8)}
                 </Text>
               </If>
             </View>
+            <If when={p.popup && row().pointer?.revision}>
+              <Tool
+                id={'locate-' + row().id}
+                label={t('locateRevisionInHistory')}
+                icon="history"
+                size={12}
+                width={22}
+                height={22}
+                onPress={() => locate(row())}
+              />
+            </If>
             <If when={row().type === 'group'}>
               <Tool
                 id={row().id === 'tags' ? 'add-tag' : 'add-branch'}

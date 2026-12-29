@@ -412,12 +412,14 @@ export function ViewRules(p: { ui: UI }) {
         </View>
         <Action
           id="preview-view"
+          glyph="file-search"
           label={t('previewImpact')}
           disabled={!view.value() || !revision() || read.loading()}
           onPress={() => void read.read('lore_repository_view_preview', args())}
         />
         <Action
           id="apply-view"
+          glyph="save"
           label={t('applyView')}
           primary
           disabled={!enabled()}
@@ -426,6 +428,43 @@ export function ViewRules(p: { ui: UI }) {
           }}
         />
       </View>
+      <If when={!preview() && (view.value()?.diagnostics?.length ?? 0) > 0}>
+        <View class="gap-1">
+          <Each of={view.value()?.diagnostics ?? []} key="index">
+            {(diag) => (
+              <View
+                class="px-2 py-1 flex-row items-center"
+                style={{
+                  gap: 8,
+                  borderRadius: 3,
+                  borderWidth: 1,
+                  borderColor: token(diag().severity === 'error' ? 'destructive' : 'alert'),
+                  backgroundColor: token(diag().severity === 'error' ? 'red' : 'orange')
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'monospace',
+                    color: token(diag().severity === 'error' ? 'destructive' : 'alert')
+                  }}
+                >
+                  {diag().line > 0 ? p.ui.fmt('status.lineNumber', { line: diag().line }) : t('view')}
+                </Text>
+                <Text
+                  style={{
+                    fontSize: 11,
+                    flex: 1,
+                    color: token(diag().severity === 'error' ? 'destructive' : 'alert')
+                  }}
+                >
+                  {t(diag().code)}
+                </Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
       <If when={preview()}>
         {(data) => (
           <Box title={t('repositoryViewImpactPreview')}>
@@ -456,7 +495,7 @@ export function ViewRules(p: { ui: UI }) {
                           color: token(diag().severity === 'error' ? 'destructive' : 'alert')
                         }}
                       >
-                        {`L${diag().line}`}
+                        {diag().line > 0 ? p.ui.fmt('status.lineNumber', { line: diag().line }) : t('view')}
                       </Text>
                       <Text
                         style={{

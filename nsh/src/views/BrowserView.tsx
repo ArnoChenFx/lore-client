@@ -214,13 +214,13 @@ export function BrowserView(p: { ui: UI }) {
     }
   }
   const path = () => selected()?.entry.path ?? ''
-  const asset = () => !!binaryPreviewKind(path()) && (desk.options().binaryDiff || !/[.](csv|svg)$/i.test(path()))
+  // 工作区文件浏览器独立预览不受 Diff 的 binaryDiff 开关影响。
+  const asset = () => !!binaryPreviewKind(path())
   const text = useRead(
     () =>
       selected() && !selected()!.deletedOnly && !asset() ? JSON.stringify([desk.root(), path(), desk.epoch()]) : null,
     () => gateway.content(desk.root(), path())
   )
-  const lines = computed(() => text.value()?.split(/\r?\n/) ?? [])
   return (
     <Split
       ui={ui}
@@ -255,6 +255,7 @@ export function BrowserView(p: { ui: UI }) {
               id="collapse-directory"
               icon="chevrons-up"
               label={t('collapseAllFolders')}
+              disabled={expanded().size === 0}
               outline
               onPress={() => expanded.set(new Set())}
             />
@@ -347,113 +348,145 @@ export function BrowserView(p: { ui: UI }) {
       )}
       right={() => (
         <View class="flex-1" style={{ backgroundColor: token('panel') }}>
-          <View
-            class="gap-1 px-3 flex-row items-center"
-            style={{ height: 48, borderBottomWidth: 1, borderColor: token('border') }}
-          >
-            <View class="flex-1">
-              <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
-                {selected()?.entry.name ?? word('root')}
-              </Text>
-              <Text
-                style={{
-                  fontSize: 10,
-                  color: token('muted-foreground'),
-                  numberOfLines: 1,
-                  textOverflow: 'ellipsis-start'
-                }}
-              >
-                {path() || desk.root()}
-              </Text>
-            </View>
-            <If when={selected()}>
-              {(file) => (
-                <View class="gap-1 flex-row items-center">
-                  <If when={file().change}>
-                    <Action id="show-change" label={t('viewInChanges')} onPress={() => showChange(file())} />
-                  </If>
-                  <Action
-                    id="open-file"
-                    label={t('open')}
-                    hint={t('openWithDefaultApp')}
-                    disabled={file().deletedOnly}
-                    onPress={() => openFile(file())}
-                  />
-                  <Tool
-                    id="show-folder"
-                    label={command('lore_reveal_workspace_file')}
-                    icon="folder-open"
-                    disabled={file().deletedOnly}
-                    onPress={() =>
-                      void desk.execute('lore_reveal_workspace_file', {
-                        repositoryPath: desk.root(),
-                        relativePath: path()
-                      })
-                    }
-                  />
-                  <Tool
-                    id="file-history"
-                    label={t('fileHistory')}
-                    icon="history"
-                    onPress={() => desk.popup.set({ kind: 'log', path: path() })}
-                  />
-                  <Tool id="file-menu" label={word('actions')} icon="ellipsis" onPress={() => menu(file())} />
+          <If
+            when={selected()}
+            else={
+              <View class="flex-1">
+                <View class="px-2 flex-row items-center justify-end" style={{ height: 34 }}>
+                  <Reveal ui={ui} />
                 </View>
-              )}
-            </If>
-            <Reveal ui={ui} />
-          </View>
-          <If when={!selected()}>
-            <View class="flex-1 items-center justify-center">
-              <Icon name="file" size={30} tone="faint" />
-              <Note text={t('selectFileToPreview')} />
-            </View>
-          </If>
-          <If when={selected()}>
+                <View class="gap-2 p-6 flex-1 items-center justify-center">
+                  <Icon name="folder-tree" size={28} tone="faint" />
+                  <Text class="text-foreground text-sm font-semibold">{t('selectFileToPreview')}</Text>
+                  <Text class="text-muted-foreground text-xs">{t('selectFileFromTreeHint')}</Text>
+                </View>
+              </View>
+            }
+          >
             {(file) => (
-              <If
-                when={file().deletedOnly}
-                else={
-                  <If
-                    when={asset() || text.error() === 'workspace_text_unavailable'}
-                    else={
-                      <If
-                        when={text.error() === 'workspace_text_too_large'}
-                        else={
-                          <If
-                            when={text.error() === 'workspace_text_decode_failed'}
-                            else={
-                              <If
-                                when={text.error()}
-                                else={
-                                  <View class="flex-1">
-                                    <If
-                                      when={text.loading()}
-                                      else={<CodeView ui={ui} content={text.value() ?? ''} filePath={path()} />}
-                                    >
-                                      <Note text={word('loading')} />
-                                    </If>
+              <View class="flex-1">
+                <View
+                  class="gap-1 px-3 flex-row items-center"
+                  style={{ height: 48, borderBottomWidth: 1, borderColor: token('border') }}
+                >
+                  <View class="flex-1">
+                    <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
+                      {file().entry.name}
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        color: token('muted-foreground'),
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis-start'
+                      }}
+                    >
+                      {file().deletedOnly ? path() : `${path()} · ${formatBytes(file().entry.size)}`}
+                    </Text>
+                  </View>
+                  <View class="gap-1 flex-row items-center">
+                    <If when={file().change}>
+                      <Action
+                        id="show-change"
+                        glyph="file-diff"
+                        label={t('viewInChanges')}
+                        onPress={() => showChange(file())}
+                      />
+                    </If>
+                    <Action
+                      id="open-file"
+                      glyph="external-link"
+                      label={t('open')}
+                      hint={t('openWithDefaultApp')}
+                      disabled={file().deletedOnly}
+                      onPress={() => openFile(file())}
+                    />
+                    <Tool
+                      id="show-folder"
+                      label={command('lore_reveal_workspace_file')}
+                      icon="folder-open"
+                      disabled={file().deletedOnly}
+                      onPress={() =>
+                        void desk.execute('lore_reveal_workspace_file', {
+                          repositoryPath: desk.root(),
+                          relativePath: path()
+                        })
+                      }
+                    />
+                    <Tool
+                      id="file-history"
+                      label={t('fileHistory')}
+                      icon="history"
+                      onPress={() => desk.popup.set({ kind: 'log', path: path() })}
+                    />
+                    <Tool id="file-menu" label={word('actions')} icon="ellipsis" onPress={() => menu(file())} />
+                  </View>
+                  <Reveal ui={ui} />
+                </View>
+                <If
+                  when={file().deletedOnly}
+                  else={
+                    <If
+                      when={asset()}
+                      else={
+                        <If
+                          when={text.error() === 'workspace_text_too_large'}
+                          else={
+                            <If
+                              when={text.error() === 'workspace_text_decode_failed'}
+                              else={
+                                <If
+                                  when={text.error()}
+                                  else={
+                                    <View class="flex-1">
+                                      <If
+                                        when={text.loading()}
+                                        else={<CodeView ui={ui} content={text.value() ?? ''} filePath={path()} />}
+                                      >
+                                        <Note text={word('loading')} />
+                                      </If>
+                                    </View>
+                                  }
+                                >
+                                  <View class="gap-2 p-6 flex-1 items-center justify-center">
+                                    <Icon name="triangle-alert" size={24} tone="alert" />
+                                    <Text class="text-foreground text-sm font-semibold">
+                                      {t('unableToLoadFilePreview')}
+                                    </Text>
+                                    <Text class="text-muted-foreground text-xs">{word('unavailable')}</Text>
                                   </View>
-                                }
-                              >
-                                <AssetComparison ui={ui} after={{ path: path() }} standalone />
-                              </If>
-                            }
-                          >
-                            <Note text={t('binaryPreviewUnsupportedSizeOnly')} />
-                          </If>
-                        }
-                      >
-                        <Note text={t('binaryPreviewSizeOnly')} />
-                      </If>
-                    }
-                  >
-                    <AssetComparison ui={ui} after={{ path: path() }} standalone />
-                  </If>
-                }
-              >
-                <Note text={word('removed')} />
-              </If>
+                                </If>
+                              }
+                            >
+                              <View class="gap-2 p-6 flex-1 items-center justify-center">
+                                <Icon name="file" size={24} tone="muted-foreground" />
+                                <Text class="text-foreground text-sm font-semibold">
+                                  {t('workspacePreviewUnsupported')}
+                                </Text>
+                                <Text class="text-muted-foreground text-xs">{formatBytes(file().entry.size)}</Text>
+                              </View>
+                            </If>
+                          }
+                        >
+                          <View class="gap-2 p-6 flex-1 items-center justify-center">
+                            <Icon name="triangle-alert" size={24} tone="alert" />
+                            <Text class="text-foreground text-sm font-semibold">{t('workspacePreviewTextLimit')}</Text>
+                            <Text class="text-muted-foreground text-xs">{formatBytes(file().entry.size)}</Text>
+                          </View>
+                        </If>
+                      }
+                    >
+                      <AssetComparison ui={ui} after={{ path: path() }} standalone />
+                    </If>
+                  }
+                >
+                  <View class="gap-2 p-6 flex-1 items-center justify-center">
+                    <Icon name="triangle-alert" size={24} tone="alert" />
+                    <Text class="text-foreground text-sm font-semibold">{file().entry.name}</Text>
+                    <Text class="text-muted-foreground text-xs">{word('removed')}</Text>
+                  </View>
+                </If>
+              </View>
             )}
           </If>
         </View>

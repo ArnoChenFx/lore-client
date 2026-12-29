@@ -13,7 +13,7 @@ import { buildEditorStyles, spansToEditorDecorations } from '../app/colorSchemes
 import type { UI } from '../ui/ui'
 
 export function CodeView(p: { ui: UI; content: string; filePath: string; testID?: string }) {
-  const highlight = signal<NativeHighlightOutput | null>(null)
+  const highlight = signal<{ key: string; output: NativeHighlightOutput | null } | null>(null)
   const cleanPath = computed(() => normalizePatchPath(p.filePath))
   const schemeKey = computed(() => {
     const store = p.ui.colorSchemes
@@ -22,27 +22,32 @@ export function CodeView(p: { ui: UI; content: string; filePath: string; testID?
       store.activeSchemeId(),
       store.resolvedAppearance(),
       store.revision(),
-      p.content.length
+      p.content.length,
+      p.content.slice(0, 64)
     ])
   })
 
   let ticket = 0
   effect(() => {
-    // 依赖 schemeKey 和 p.content，确保换文件、换配色方案或重载自定义 JSON 后刷新高亮。
-    void schemeKey()
+    // 依赖 schemeKey 和 p.content，确保换文件、换配色方案或重载自定义 JSON 后立即清掉旧文件高亮。
+    const key = schemeKey()
     const content = p.content
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
     const currentTicket = ++ticket
     void p.ui.gateway.highlightCode(path, schemeId, appearance, content).then((result) => {
-      if (currentTicket === ticket) highlight.set(result)
+      if (currentTicket === ticket) highlight.set({ key, output: result })
     })
   })
 
-  const decorations = computed<EditorDecoration[]>(() => spansToEditorDecorations(highlight()))
-  const styles = computed(() => buildEditorStyles(highlight()?.palette ?? null))
-  const hasNativeHighlight = computed(() => highlight() !== null)
+  const currentHighlight = computed(() => {
+    const state = highlight()
+    return state && state.key === schemeKey() ? state.output : null
+  })
+  const decorations = computed<EditorDecoration[]>(() => spansToEditorDecorations(currentHighlight()))
+  const styles = computed(() => buildEditorStyles(currentHighlight()?.palette ?? null))
+  const hasNativeHighlight = computed(() => currentHighlight() !== null)
 
   return (
     <View class="flex-1" testID={p.testID ?? 'code-view'}>

@@ -68,17 +68,17 @@ export function Choice(p: {
       items={p.options}
       disabled={!!p.disabled}
       style={{
-        // 与 FieldInput 使用同一外框高度，避免下拉框和输入框在同一行出现上下错位。
+        // 与 FieldInput 和 Action 统一 30px 高度，避免同行出现上下错位。
         minWidth: 0,
         flexShrink: 1,
-        height: 32,
+        height: 30,
         borderWidth: 1,
         borderRadius: 3,
-        borderColor: token('border'),
+        borderColor: token('lineStrong'),
         backgroundColor: token('input'),
         opacity: p.disabled ? 0.55 : 1
       }}
-      focusVisibleStyle={{ borderColor: token('focus') }}
+      focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
       hoverStyle={{ borderColor: token('focus') }}
       popupStyle={{
         borderWidth: 1,
@@ -89,7 +89,7 @@ export function Choice(p: {
       itemClass="hover:bg-accent focus:bg-chosen"
       itemStyle={{ fontSize: 12, color: token('foreground'), padding: 7 }}
       trigger={
-        <View class="px-2 gap-1 flex-row items-center" style={{ height: 30 }} tooltip={<Hint text={title()} />}>
+        <View class="px-2 gap-1 flex-row items-center" style={{ height: 28 }} tooltip={<Hint text={title()} />}>
           <Text class="text-foreground text-xs flex-1" style={{ numberOfLines: 1, textOverflow: 'ellipsis' }}>
             {title()}
           </Text>

@@ -61,6 +61,7 @@ export type Popup =
       kind: 'activity' | 'search' | 'commands' | 'about'
     }
   | { kind: 'log'; path: string }
+  | { kind: 'tagDetails'; tag: LoreTag }
   | {
       kind: 'confirm'
       action: ActionSpec

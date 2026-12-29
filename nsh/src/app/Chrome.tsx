@@ -80,16 +80,19 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
   function closeMenu() {
     menuPath.set(null)
     menuPoint.set(null)
-    renamePath.set(null)
   }
   function rename(path: string) {
+    // 关闭右键菜单后在仓库列表对应行内联编辑，对齐 Tauri RepositoryDropdown 交互。
+    closeMenu()
     renamePath.set(path)
     renameValue.set(displayName(path))
-    menuPath.set(path)
   }
   function finishRename(path: string) {
     saveCustomization(path, { name: renameValue() })
-    closeMenu()
+    renamePath.set(null)
+  }
+  function cancelRename() {
+    renamePath.set(null)
   }
   const displayIcon = (path: string): RepositoryIconId => {
     const icon = customization(path)?.icon
@@ -201,22 +204,84 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
               />
               <Icon name={displayIcon(path())} />
               <View class="flex-1">
-                <Text style={{ color: token('foreground'), fontSize: 13, fontWeight: '600', numberOfLines: 1 }}>
-                  {displayName(path())}
-                </Text>
-                <Text
-                  style={{
-                    color: token('muted-foreground'),
-                    fontSize: 11,
-                    numberOfLines: 1,
-                    textOverflow: 'ellipsis-start'
-                  }}
+                <If
+                  when={renamePath() === path()}
+                  else={
+                    <View>
+                      <Text style={{ color: token('foreground'), fontSize: 13, fontWeight: '600', numberOfLines: 1 }}>
+                        {displayName(path())}
+                      </Text>
+                      <Text
+                        style={{
+                          color: token('muted-foreground'),
+                          fontSize: 11,
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis-start'
+                        }}
+                      >
+                        {path()}
+                      </Text>
+                    </View>
+                  }
                 >
-                  {path()}
-                </Text>
+                  <View
+                    class="gap-1 flex-row items-center"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') cancelRename()
+                    }}
+                  >
+                    <Input
+                      testID="repository-tab-rename"
+                      value={renameValue()}
+                      autoFocus
+                      accessibilityLabel={t('renameRepositoryTab')}
+                      autoCorrect={false}
+                      style={{
+                        flex: 1,
+                        height: 26,
+                        paddingHorizontal: 6,
+                        borderWidth: 1,
+                        borderRadius: 3,
+                        borderColor: token('focus'),
+                        color: token('foreground'),
+                        backgroundColor: token('input'),
+                        fontSize: 12
+                      }}
+                      onChange={(e) => renameValue.set(e.value)}
+                      onSubmit={() => finishRename(path())}
+                    />
+                    <Tool
+                      id="repository-tab-rename-save"
+                      label={word('save')}
+                      icon="check"
+                      tone="brand"
+                      size={13}
+                      width={24}
+                      height={24}
+                      onPress={() => finishRename(path())}
+                    />
+                    <Tool
+                      id="repository-tab-rename-cancel"
+                      label={t('cancel')}
+                      icon="x"
+                      size={12}
+                      width={24}
+                      height={24}
+                      onPress={cancelRename}
+                    />
+                  </View>
+                </If>
               </View>
-              <If when={path() === desk.root()}>
-                <Icon name="check" tone="brand" />
+              <If when={path() === desk.root() && renamePath() !== path()}>
+                <View class="gap-1 flex-row items-center">
+                  <If when={p.ui.state().workspace?.ahead}>
+                    {(n) => <Text style={{ fontSize: 10, color: token('brand') }}>{'↑' + n()}</Text>}
+                  </If>
+                  <If when={p.ui.state().workspace?.behind}>
+                    {(n) => <Text style={{ fontSize: 10, color: token('alert') }}>{'↓' + n()}</Text>}
+                  </If>
+                  <Icon name="check" tone="brand" />
+                </View>
               </If>
               <Tool
                 id={'close-' + path()}
@@ -234,7 +299,24 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
         </Each>
       </Scroll>
       <If when={!roots().length}>
-        <Text class="p-3 text-muted-foreground text-xs">{t('nativeNoMatches')}</Text>
+        <Text class="p-3 text-muted-foreground text-xs">
+          {t(desk.options().openRoots.length ? 'noMatchingRepositories' : 'noOpenRepositories')}
+        </Text>
+      </If>
+      <If when={desk.options().openRoots.length > 1}>
+        <Text
+          style={{
+            fontSize: 10,
+            color: token('faint'),
+            paddingHorizontal: 8,
+            paddingTop: 6,
+            marginTop: 4,
+            borderTopWidth: 1,
+            borderColor: token('lineSoft')
+          }}
+        >
+          {t('repositorySortHint')}
+        </Text>
       </If>
       <If when={menuSelection()}>
         {(selection) => {
@@ -297,6 +379,7 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
             <Menu
               anchor={selection().point}
               id="repository-tab-menu"
+              header={{ title: displayName(path), subtitle: path }}
               width={220}
               close={closeMenu}
               items={items}
@@ -401,7 +484,8 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
                                   role="button"
                                   focusable
                                   testID={'repository-tab-icon-' + iconId}
-                                  accessibilityLabel={t('workspaceIcon') + ' · ' + iconId}
+                                  accessibilityLabel={p.ui.fmt(`workspaceIcons.${iconId}`)}
+                                  tooltip={<Hint text={p.ui.fmt(`workspaceIcons.${iconId}`)} />}
                                   accessibilityState={{ checked: displayIcon(path) === iconId }}
                                   style={{
                                     width: 30,
@@ -470,58 +554,6 @@ function Projects(p: { ui: UI; close: () => void; add: () => void }) {
                   <Icon name="check" tone="brand" size={14} />
                 </If>
               </View>
-              <If when={renamePath() === path}>
-                <View
-                  class="gap-2"
-                  style={{
-                    paddingHorizontal: 8,
-                    paddingTop: 7,
-                    paddingBottom: 4,
-                    marginTop: 4,
-                    borderTopWidth: 1,
-                    borderColor: token('border')
-                  }}
-                >
-                  <Input
-                    testID="repository-tab-rename"
-                    value={renameValue()}
-                    accessibilityLabel={t('renameRepositoryTab')}
-                    autoCorrect={false}
-                    style={{
-                      height: 30,
-                      paddingHorizontal: 8,
-                      borderWidth: 1,
-                      borderRadius: 3,
-                      borderColor: token('border'),
-                      color: token('foreground'),
-                      backgroundColor: token('input'),
-                      fontSize: 12
-                    }}
-                    focusStyle={{ borderColor: token('focus') }}
-                    hoverStyle={{ borderColor: token('focus') }}
-                    onChange={(e) => renameValue.set(e.value)}
-                    onSubmit={() => finishRename(path)}
-                  />
-                  <View
-                    role="button"
-                    focusable
-                    accessibilityLabel={word('save')}
-                    style={{
-                      height: 28,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      borderWidth: 1,
-                      borderRadius: 3,
-                      borderColor: token('focus'),
-                      backgroundColor: token('primary')
-                    }}
-                    hoverStyle={{ backgroundColor: token('primaryHover') }}
-                    onPress={() => finishRename(path)}
-                  >
-                    <Text style={{ fontSize: 12, color: token('primary-foreground') }}>{word('save')}</Text>
-                  </View>
-                </View>
-              </If>
             </Menu>
           )
         }}
@@ -547,7 +579,9 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
     active.set(active() === menu ? null : menu)
   }
   const root = desk.root
-  const name = () => pathName(root())
+  const name = () =>
+    (desk.options().repositoryTabCustomizations ?? []).find((item) => item.repositoryPath === root())?.name ||
+    pathName(root())
   const branch = () => state().workspace?.branch || t('noAttachedBranch')
   const side = () => state().prefs.sidebar
   const pinned = () => controller.configure({ sidebar: !side() })
@@ -1057,7 +1091,12 @@ export function StatusBar(p: { ui: UI; pending: string }) {
     () => true,
     async () => (await p.ui.gateway.call('lore_runtime_info', {})).value as { libraryVersion: string }
   )
-  const cell = (icon: Glyph, text: string, action: () => void) => (
+  const cell = (
+    icon: Glyph,
+    text: string,
+    action: () => void,
+    tone: 'brand' | 'muted-foreground' = 'muted-foreground'
+  ) => (
     <View
       class="gap-1 flex-row items-center"
       role="button"
@@ -1069,7 +1108,7 @@ export function StatusBar(p: { ui: UI; pending: string }) {
       hoverStyle={{ backgroundColor: token('hover') }}
       focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
     >
-      <Icon name={icon} size={12} tone="muted-foreground" />
+      <Icon name={icon} size={12} tone={tone} />
       <Text style={{ fontSize: 10, color: token('soft'), numberOfLines: 1, maxWidth: 295 }}>{text}</Text>
     </View>
   )
@@ -1078,17 +1117,23 @@ export function StatusBar(p: { ui: UI; pending: string }) {
     if (!snap?.conflict) return t('noActiveConflicts')
     const unresolved =
       snap.changes.filter((f) => f.conflictUnresolved).length + (snap.conflict.linkConflicts?.length ?? 0)
-    if (unresolved > 0) return `${word('conflicting')} (${unresolved})`
-    return word('resolved')
+    const total = snap.changes.filter((f) => f.conflict).length + (snap.conflict.linkConflicts?.length ?? 0)
+    if (unresolved > 0) return p.ui.fmt('status.unresolvedConflicts', { count: unresolved })
+    return p.ui.fmt('status.conflictsResolved', { count: Math.max(1, total) })
   }
   return (
     <View
       testID="statusbar"
       class="flex-row items-center"
-      style={{ height: 25, backgroundColor: token('chrome'), borderTopWidth: 1, borderColor: token('border') }}
+      style={{ height: 25, backgroundColor: token('input'), borderTopWidth: 1, borderColor: token('border') }}
     >
       <If when={!!desk.root()}>
-        {cell('git-branch', state().workspace?.branch || t('noAttachedBranch'), () => desk.showOverview('allBranches'))}
+        {cell(
+          'git-branch',
+          state().workspace?.branch || t('noAttachedBranch'),
+          () => desk.showOverview('allBranches'),
+          'brand'
+        )}
         {cell(
           'cloud',
           t(

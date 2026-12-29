@@ -16,7 +16,7 @@ import {
   type ChangeTreeRow
 } from '../../../src/shared/portable'
 import type { ChangeFile, ConflictSession } from '../../../src/types'
-import { Split } from '../app/Workspace'
+import { Reveal, Split } from '../app/Workspace'
 import { DiffControls, FieldInput, Check } from '../ui/controls'
 import { Tool, Icon, Filter, Count, Badge } from '../ui/Surface'
 import { Action, Hint, Note, scrollListItemIntoView, type UI } from '../ui/ui'
@@ -274,7 +274,19 @@ export function ChangesView(p: { ui: UI }) {
             size={12}
             outline
             selected={!isTree()}
-            onPress={() => desk.save(staged ? { localStagedTree: false } : { localTree: false })}
+            onPress={() => {
+              // 切到平铺视图时把已选目录 ID 展开为后代文件 ID，防止平铺列表出现幽灵目录选区。
+              if (selection().staged === staged && selection().ids.some((id) => id.startsWith('dir:'))) {
+                const expandedIds = files().map((f) => f.id)
+                selection.set({
+                  staged,
+                  ids: expandedIds,
+                  primary: expandedIds[0] ?? '',
+                  anchor: expandedIds[0] ?? null
+                })
+              }
+              desk.save(staged ? { localStagedTree: false } : { localTree: false })
+            }}
           />
           <View
             role="button"
@@ -368,7 +380,10 @@ export function ChangesView(p: { ui: UI }) {
               }}
               hoverStyle={{ backgroundColor: token('hover') }}
             >
-              <If when={row().kind === 'directory'}>
+              <If
+                when={row().kind === 'directory'}
+                else={isTree() ? <View style={{ width: 15, flexShrink: 0 }} /> : undefined}
+              >
                 <Tool
                   id={'fold-' + prefix + row().path}
                   icon={folded[index]().has(row().path) ? 'chevron-right' : 'chevron-down'}
@@ -387,7 +402,8 @@ export function ChangesView(p: { ui: UI }) {
                 tooltip={<Hint text={row().path} />}
                 onContextMenu={(e) => menu(staged, row(), e.pagePosition)}
                 onPress={(e) => {
-                  if (e.clickCount === 2 || (e.clickCount === 0 && selected(row().id))) {
+                  // 仅双击行执行暂存/取消暂存，避免键盘 Space 误触发写操作（Enter 已由 List onKeyDown 处理）。
+                  if (e.clickCount === 2) {
                     if (!blocked())
                       void desk.stage(selected(row().id) && chosen().length ? chosen() : rowFiles(row()), staged)
                   } else select(staged, row(), e.modifiers.control || e.modifiers.platform, e.modifiers.shift, false)
@@ -461,12 +477,16 @@ export function ChangesView(p: { ui: UI }) {
                   </Text>
                 </If>
               </View>
-              <View style={{ width: 36 }}>
+              <View style={{ width: 26, alignItems: 'center', justifyContent: 'center' }}>
                 <If when={hover() === row().id && !blocked()}>
-                  <Action
+                  <Tool
                     id={'stage-row-' + row().id}
-                    label={staged ? '−' : '＋'}
-                    hint={command(staged ? 'lore_unstage' : 'lore_stage')}
+                    icon={staged ? 'minus' : 'plus'}
+                    label={command(staged ? 'lore_unstage' : 'lore_stage')}
+                    size={13}
+                    width={22}
+                    height={22}
+                    outline
                     onPress={() => void desk.stage(rowFiles(row()), staged)}
                   />
                 </If>
@@ -486,8 +506,13 @@ export function ChangesView(p: { ui: UI }) {
     if (s.kind === 'revert') return refLabel ? `${word('finishRevert')} (${refLabel})` : word('finishRevert')
     return refLabel ? `${word('finishPick')} (${refLabel})` : word('finishPick')
   }
+  const messageOverridden = signal(false)
   const message = () =>
-    draft().version === desk.committed() && draft().text ? draft().text : session() ? sessionMessage() : ''
+    draft().version === desk.committed() && (draft().text || messageOverridden())
+      ? draft().text
+      : session()
+        ? sessionMessage()
+        : ''
   function submit() {
     const root = desk.root()
     desk.popup.set({
@@ -516,8 +541,8 @@ export function ChangesView(p: { ui: UI }) {
     const c = session()
     if (!c || c.kind === 'unknown') return
     const selectedPaths = changeFileOperationPaths(selectedConflictFiles())
-    const paths = action === 'abort' ? [] : action === 'restart' ? selectedPaths : selectedPaths
-    if (action !== 'abort' && action !== 'restart' && !paths.length) return
+    const paths = action === 'abort' ? [] : selectedPaths
+    if (action !== 'abort' && !paths.length) return
     void desk.execute(
       'lore_conflict_action',
       { repositoryPath: desk.root(), operation: c.kind, action, paths },
@@ -527,11 +552,14 @@ export function ChangesView(p: { ui: UI }) {
 
   const height = signal(500)
   const split = () => desk.options().stageSplit
-  const commitHeight = () => Math.max(88, Math.min(240, desk.options().localChangesCommitMessageHeight ?? 104))
+  const commitHeight = () => Math.max(104, Math.min(240, desk.options().localChangesCommitMessageHeight ?? 108))
+  const diffVisible = () => desk.options().localChangesDiffVisible !== false
+  const totalConflictCount = () => conflictFiles().length + (session()?.linkConflicts?.length ?? 0)
 
   return (
     <Split
       ui={ui}
+      hideRight={!diffVisible()}
       left={() => (
         <View class="flex-1">
           <View class="border-border flex-1 border-r">
@@ -557,6 +585,15 @@ export function ChangesView(p: { ui: UI }) {
                   {ui.fmt('status.selectedItemsCount', { count: files().length })}
                 </Text>
               </If>
+              <Tool
+                id="toggle-local-diff"
+                label={t(diffVisible() ? 'hideDiffView' : 'showDiffView')}
+                icon={diffVisible() ? 'panel-right-close' : 'panel-right-open'}
+                size={13}
+                selected={diffVisible()}
+                outline
+                onPress={() => desk.save({ localChangesDiffVisible: !diffVisible() })}
+              />
               <Tool
                 id="changes-refresh"
                 label={t('refresh')}
@@ -591,7 +628,7 @@ export function ChangesView(p: { ui: UI }) {
                           : unresolved()
                             ? 'conflicting'
                             : 'resolved'
-                      ) + (conflictFiles().length ? ` (${unresolvedCount()}/${conflictFiles().length})` : '')}
+                      ) + (totalConflictCount() ? ` (${unresolvedCount()}/${totalConflictCount()})` : '')}
                     </Text>
                   </View>
                   <Each of={activeSession().linkConflicts ?? []}>
@@ -625,41 +662,45 @@ export function ChangesView(p: { ui: UI }) {
                     )}
                   </Each>
                   <View class="gap-1 flex-row" style={{ flexWrap: 'wrap' }}>
-                    <Action
-                      id="conflict-mine"
-                      compact
-                      label={word('mine')}
-                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
-                      onPress={() => conflict('mine')}
-                    />
-                    <Action
-                      id="conflict-theirs"
-                      compact
-                      label={word('theirs')}
-                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
-                      onPress={() => conflict('theirs')}
-                    />
-                    <Action
-                      id="conflict-resolve"
-                      compact
-                      label={word('resolve')}
-                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
-                      onPress={() => conflict('resolve')}
-                    />
-                    <Action
-                      id="conflict-unresolve"
-                      compact
-                      label={word('unresolve')}
-                      disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedResolved()}
-                      onPress={() => conflict('unresolve')}
-                    />
-                    <Action
-                      id="conflict-restart"
-                      compact
-                      label={word('restart')}
-                      disabled={!!desk.busy() || activeSession().kind === 'unknown'}
-                      onPress={() => conflict('restart')}
-                    />
+                    <If when={conflictFiles().length > 0}>
+                      <Action
+                        id="conflict-resolve"
+                        compact
+                        label={word('resolve')}
+                        disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
+                        onPress={() => conflict('resolve')}
+                      />
+                      <Action
+                        id="conflict-mine"
+                        compact
+                        label={word('mine')}
+                        disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
+                        onPress={() => conflict('mine')}
+                      />
+                      <Action
+                        id="conflict-theirs"
+                        compact
+                        label={word('theirs')}
+                        disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedUnresolved()}
+                        onPress={() => conflict('theirs')}
+                      />
+                      <Action
+                        id="conflict-unresolve"
+                        compact
+                        label={word('unresolve')}
+                        disabled={!!desk.busy() || activeSession().kind === 'unknown' || !hasSelectedResolved()}
+                        onPress={() => conflict('unresolve')}
+                      />
+                      <Action
+                        id="conflict-restart"
+                        compact
+                        label={word('restart')}
+                        disabled={
+                          !!desk.busy() || activeSession().kind === 'unknown' || !selectedConflictFiles().length
+                        }
+                        onPress={() => conflict('restart')}
+                      />
+                    </If>
                     <Action
                       id="conflict-abort"
                       compact
@@ -692,7 +733,7 @@ export function ChangesView(p: { ui: UI }) {
                 </ResizablePanel>
                 <ResizablePanel minSize={94}>{group(true)}</ResizablePanel>
                 <ResizablePanel
-                  minSize={88}
+                  minSize={104}
                   maxSize={240}
                   size={commitHeight()}
                   onResize={(e) => desk.resize({ localChangesCommitMessageHeight: Math.round(e.size) })}
@@ -728,9 +769,10 @@ export function ChangesView(p: { ui: UI }) {
                           embedded
                           label={word('commitHint')}
                           multi
-                          height={Math.max(44, commitHeight() - 52)}
+                          height={Math.max(44, commitHeight() - 56)}
                           value={message()}
                           set={(v) => {
+                            messageOverridden.set(true)
                             draft.set({ version: desk.committed(), text: v })
                             desk.drafts.set(desk.root(), v)
                           }}
@@ -849,10 +891,11 @@ function LocalDiff(p: {
     () => gateway.patch(desk.root(), p.file, opts().contextLines, ignoreEol(), ignoreInline())
   )
 
-  const diffStats = signal<{ additions: number; deletions: number } | null>(null)
+  const statsKey = computed(() => JSON.stringify([desk.root(), path(), p.file.staged, desk.epoch()]))
+  const diffStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
   const counts = computed(() => {
     const live = diffStats()
-    if (live) return live
+    if (live && live.key === statsKey()) return live.stats
     const d = query.value()
     return d?.patch ? countUnifiedDiffLines(parseUnifiedDiff(d.patch)) : null
   })
@@ -900,8 +943,9 @@ function LocalDiff(p: {
         </If>
         <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{word('workspaceDiff')}</Text>
         <If when={!inlineConflict()}>
-          <DiffControls ui={p.ui} workspace />
+          <DiffControls ui={p.ui} workspace showTextLayoutOptions={!binary()} />
         </If>
+        <Reveal ui={p.ui} />
       </View>
 
       <If when={inlineConflict()}>
@@ -924,7 +968,7 @@ function LocalDiff(p: {
                   command: 'lore_write_conflict_resolution',
                   args: {
                     repositoryPath: desk.root(),
-                    relativePath: path(),
+                    path: path(),
                     expectedSession: p.session,
                     expectedContent,
                     content: resolvedContent
@@ -954,7 +998,7 @@ function LocalDiff(p: {
                 contextKey={JSON.stringify([desk.status()?.head ?? '', p.file.staged, p.file.status])}
                 patch={query.value()?.patch ?? ''}
                 loadFullFiles={loadFullFiles}
-                onStats={(s) => diffStats.set(s)}
+                onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
               />
             </If>
           }

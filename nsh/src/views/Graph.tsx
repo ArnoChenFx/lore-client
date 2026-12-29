@@ -34,20 +34,20 @@ export function Graph(props: {
             cx.bezierCurveTo(ax, (ay + by) / 2, bx, (ay + by) / 2, bx, by)
           }
           cx.strokeStyle = color(line.colorIndex)
-          cx.lineWidth = line.topLane === 0 && line.bottomLane === 0 ? 1.7 : 1.6
+          cx.lineWidth = line.role === 'main' ? 1.7 : 1.6
           cx.stroke()
         }
-        const emphasized = Boolean(props.selected || props.head)
+        const selected = Boolean(props.selected)
         cx.beginPath()
-        cx.arc(x(row.nodeLane), props.height / 2, emphasized ? 5.5 : 4.5, 0, Math.PI * 2)
+        cx.arc(x(row.nodeLane), props.height / 2, selected ? 5.4 : 4.7, 0, Math.PI * 2)
         cx.fillStyle = token('background')
         cx.fill()
         cx.strokeStyle = color(row.nodeColorIndex)
-        cx.lineWidth = emphasized ? 2.0 : 1.8
+        cx.lineWidth = selected ? 2.0 : 1.8
         cx.stroke()
-        if (props.selected || props.head || row.isMerge) {
+        if (selected) {
           cx.beginPath()
-          cx.arc(x(row.nodeLane), props.height / 2, props.selected ? 2.4 : 2, 0, Math.PI * 2)
+          cx.arc(x(row.nodeLane), props.height / 2, 1.7, 0, Math.PI * 2)
           cx.fillStyle = color(row.nodeColorIndex)
           cx.fill()
         }

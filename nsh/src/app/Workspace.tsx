@@ -137,8 +137,14 @@ export function resetLayout(ui: UI) {
 }
 
 /** 把宽度交还 NSH 处理鼠标拖动、键盘和双击复位；收起右面板不删除其首选宽度。 */
-export function Split(p: { ui: UI; left: () => ReturnType<typeof View>; right: () => ReturnType<typeof View> }) {
+export function Split(p: {
+  ui: UI
+  hideRight?: boolean
+  left: () => ReturnType<typeof View>
+  right: () => ReturnType<typeof View>
+}) {
   const { desk, state, t } = p.ui
+  const collapsed = () => !!desk.options().inspectorCollapsed || !!p.hideRight
   const preferred = () =>
     workspaceCenter(desk.width(), state().prefs.sidebar ? state().prefs.sidebarWidth : 0, desk.options().primaryWidth)
   return (
@@ -149,11 +155,11 @@ export function Split(p: { ui: UI; left: () => ReturnType<typeof View>; right: (
     >
       <ResizablePanel
         minSize={320}
-        fixed={!desk.options().inspectorCollapsed}
-        size={desk.options().inspectorCollapsed ? undefined : preferred()}
+        fixed={!collapsed()}
+        size={collapsed() ? undefined : preferred()}
         class="border-border border-r"
         onResize={(e) => {
-          if (!desk.options().inspectorCollapsed) desk.resize({ primaryWidth: e.size })
+          if (!collapsed()) desk.resize({ primaryWidth: e.size })
         }}
       >
         <View class="flex-1" testID="primary-panel">
@@ -161,8 +167,8 @@ export function Split(p: { ui: UI; left: () => ReturnType<typeof View>; right: (
           {p.left()}
         </View>
       </ResizablePanel>
-      <ResizablePanel minSize={350} visible={!desk.options().inspectorCollapsed}>
-        <If when={!desk.options().inspectorCollapsed}>
+      <ResizablePanel minSize={350} visible={!collapsed()}>
+        <If when={!collapsed()}>
           <View class="flex-1" testID="detail-panel">
             {p.right()}
           </View>

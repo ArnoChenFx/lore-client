@@ -247,20 +247,22 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
             <Text class="text-foreground font-semibold" style={{ fontSize: 22 }}>
               {t('openOrInitializeALoreProject')}
             </Text>
-            <View class="gap-2 flex-row items-center" style={{ marginTop: 12 }}>
+            <View class="gap-2 flex-row items-center" style={{ marginTop: 20 }}>
               <View
                 testID="choose-folder"
                 role="button"
                 focusable
                 disabled={disable()}
                 accessibilityLabel={t('chooseAProjectDirectory')}
-                class="gap-2 px-4 flex-row items-center"
+                class="gap-2 px-4 flex-row items-center justify-center"
                 style={{
+                  minWidth: 170,
                   height: 38,
                   borderRadius: 4,
                   borderWidth: 1,
                   borderColor: token('primary'),
-                  backgroundColor: token('primary')
+                  backgroundColor: token('primary'),
+                  opacity: disable() ? 0.55 : 1
                 }}
                 hoverStyle={{ backgroundColor: token('primaryHover'), borderColor: token('primaryHover') }}
                 focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
@@ -277,16 +279,18 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                 focusable
                 disabled={disable()}
                 accessibilityLabel={t('browseRemoteRepositories')}
-                class="gap-2 px-4 flex-row items-center"
+                class="gap-2 px-4 flex-row items-center justify-center"
                 style={{
+                  minWidth: 170,
                   height: 38,
                   borderRadius: 4,
                   borderWidth: 1,
-                  borderColor: token('border'),
-                  backgroundColor: token('panel')
+                  borderColor: token('lineStrong'),
+                  backgroundColor: token('secondary'),
+                  opacity: disable() ? 0.55 : 1
                 }}
                 hoverStyle={{ backgroundColor: token('hover'), borderColor: token('focus') }}
-                focusVisibleStyle={{ borderColor: token('focus') }}
+                focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
                 onPress={() => desk.form('lore_repository_list')}
               >
                 <Icon name="cloud-cog" size={16} />

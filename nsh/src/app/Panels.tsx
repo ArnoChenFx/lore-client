@@ -152,10 +152,10 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
   const placeholder = () => t(palette ? 'typeACommandOrSearchActions' : 'searchRevisionsBranchesOrFilePaths')
   const rows = computed(() => {
     const term = query().trim().toLowerCase()
-    const items: { icon: Glyph; label: string; description: string; run: () => void }[] = []
-    function add(icon: Glyph, label: string, description: string, run: () => void) {
+    const items: { icon: Glyph; label: string; description: string; badge?: string; run: () => void }[] = []
+    function add(icon: Glyph, label: string, description: string, run: () => void, badge?: string) {
       if (items.length >= 150 || (term && !(label + ' ' + description).toLowerCase().includes(term))) return
-      items.push({ icon, label, description, run })
+      items.push({ icon, label, description, badge, run })
     }
     const ws = state().workspace
     // 高频导航与专用工具页排在前列；仓库工具路由到对应的 RepositorySettings 分类，与 Tauri 对齐。
@@ -166,6 +166,18 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
         add('file-stack', word('changes'), ws.root, () => desk.activate('changes'))
         add('git-branch', t('branchOverview'), ws.branch, () => desk.showOverview('allBranches'))
         add('tags', t('tagList'), ws.root, () => desk.showOverview('allTags'))
+        if (ws.head) {
+          add('git-branch-plus', t('newBranch_2'), ws.branch, () =>
+            desk.form('lore_branch_create_from', { branch: '', sourceBranch: ws.branch, sourceRevision: ws.head }, [
+              'sourceBranch',
+              'sourceRevision'
+            ])
+          )
+          add('tag', t('newTag_2'), ws.branch, () =>
+            desk.form('lore_tag_create', { branch: ws.branch, revision: ws.head }, ['branch', 'revision'])
+          )
+        }
+        add('search', t('searchCurrentRepository'), ws.root, () => desk.popup.set({ kind: 'search' }))
         add('panel-left', t(state().prefs.sidebar ? 'hideBranchSidebar' : 'showBranchSidebar'), t('view'), () =>
           controller.configure({ sidebar: !state().prefs.sidebar })
         )
@@ -187,17 +199,19 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
           add(iconName, t(titleKey), t('repositoryTools'), () => desk.popup.set({ kind: 'tools', initial: index }))
         }
       }
-      add('folder-open', t('openAnotherRepository'), word('repositories'), () => desk.showingPicker.set(true))
+      add('folder-open', t('openProjectDirectory'), word('repositories'), () => desk.showingPicker.set(true))
       add('key-round', t('manageLoreAccounts'), t('clientSettings'), () =>
         desk.popup.set({ kind: 'settings', page: 'accounts' })
       )
-      add('sliders-horizontal', t('clientSettings'), t('client'), () => desk.popup.set({ kind: 'settings' }))
+      add('settings-2', t('clientSettings'), t('client'), () => desk.popup.set({ kind: 'settings' }))
       add('bell', t('operationHistory'), t('client'), () => desk.popup.set({ kind: 'activity' }))
       if (ws)
         for (const [group, ops] of groups)
           for (const op of ops) add(toolIcons[group], command(op), word(group), () => launch(p.ui, op))
     }
     if (ws && !palette) {
+      // 全局搜索在空输入时展示居中引导空态，不倾倒 150 条混合记录（对齐 Tauri SearchDialog）。
+      if (!term) return items
       const go = (id: string) => {
         const entry = ws.entries.find((row) => row.revision === id)
         desk.activate('history')
@@ -209,27 +223,42 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
         add(
           'git-commit-horizontal',
           row.message.split('\n')[0] || t('nativeNoMessage'),
-          row.revision + ' · ' + row.authorIdentity,
-          () => go(row.revision)
+          row.revision.slice(0, 8) + ' · ' + row.authorIdentity,
+          () => go(row.revision),
+          t('revisions')
         )
       }
       for (const ref of ws.branches)
-        if (ref.latest) add('git-branch', ref.name, t('branch') + ' · ' + ref.latest, () => go(ref.latest!))
-      for (const tag of ws.tags) add('tag', tag.name, t('tags') + ' · ' + tag.revision, () => go(tag.revision))
+        if (ref.latest) add('git-branch', ref.name, ref.latest.slice(0, 8), () => go(ref.latest!), t('branches'))
+      for (const tag of ws.tags)
+        add('tag', tag.name, `${tag.branch} · ${tag.revision.slice(0, 8)}`, () => go(tag.revision), t('tags'))
       for (const file of desk.status()?.changes ?? [])
-        add('file-diff', file.name, file.path, () => {
-          desk.fileFocus.set(file.id)
-          desk.activate('changes')
-        })
+        add(
+          'file-diff',
+          file.name,
+          file.path,
+          () => {
+            desk.fileFocus.set(file.id)
+            desk.activate('changes')
+          },
+          t('workspace')
+        )
       for (const file of state().changes ?? [])
-        add('file', file.path, t('revisionInspector'), () => {
-          desk.activate('history')
-          const key = JSON.stringify([desk.root(), state().revision?.revision, 'changes'])
-          desk.revisionSelection.set({ key, paths: [file.path], primary: file.path, anchor: file.path })
-          void controller.inspector('changes').then(() => controller.selectFile(file))
-        })
+        add(
+          'file',
+          file.path,
+          t('revisionInspector'),
+          () => {
+            desk.activate('history')
+            const key = JSON.stringify([desk.root(), state().revision?.revision, 'changes'])
+            desk.revisionSelection.set({ key, paths: [file.path], primary: file.path, anchor: file.path })
+            void controller.inspector('changes').then(() => controller.selectFile(file))
+          },
+          t('changes')
+        )
+      for (const path of desk.options().recentRoots)
+        add('boxes', path, word('repositories'), () => void desk.open(path), word('repositories'))
     }
-    for (const path of desk.options().recentRoots) add('boxes', path, word('repositories'), () => void desk.open(path))
     return items
   })
   function choose(index: number) {
@@ -286,60 +315,83 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
         <Tool id="close-panel" label={t('close')} icon="x" onPress={() => desk.popup.set(null)} />
       </View>
       <If when={!rows().length}>
-        <Note text={word('noResults')} />
+        <View class="gap-2 p-6 flex-1 items-center justify-center">
+          <Icon name={palette ? 'command' : 'search'} size={24} tone="faint" />
+          <Text class="text-foreground text-xs font-semibold">
+            {!palette && !query().trim() ? t('enterAKeywordToStartSearching') : t('noMatchingResults')}
+          </Text>
+          <Text class="text-muted-foreground text-xs">
+            {!palette && !query().trim()
+              ? t('searchLimitedCurrentlyLoadedRepository_c907')
+              : t('tryTitleAuthorIdBranch_90ac')}
+          </Text>
+        </View>
       </If>
-      <List
-        each={rows()}
-        keyExtractor={(_, i) => String(i)}
-        ref={(r) => {
-          list.set(r)
-        }}
-        estimatedItemSize={43}
-        style={{ flex: 1, padding: 6 }}
-      >
-        {(item, i) => (
-          <View
-            class="gap-2 px-2 flex-row items-center"
-            role="button"
-            testID={'find-' + i()}
-            focusable
-            accessibilityLabel={item().label}
-            onFocus={() => active.set(i())}
-            onMouseEnter={() => active.set(i())}
-            onPress={() => choose(i())}
-            style={{ height: 43, borderRadius: 3, backgroundColor: active() === i() ? token('accent') : 'transparent' }}
-            focusVisibleStyle={{ backgroundColor: token('chosen') }}
-          >
+      <If when={rows().length > 0}>
+        <List
+          each={rows()}
+          keyExtractor={(_, i) => String(i)}
+          ref={(r) => {
+            list.set(r)
+          }}
+          estimatedItemSize={43}
+          style={{ flex: 1, padding: 6 }}
+        >
+          {(item, i) => (
             <View
+              class="gap-2 px-2 flex-row items-center"
+              role="button"
+              testID={'find-' + i()}
+              focusable
+              accessibilityLabel={item().label}
+              onFocus={() => active.set(i())}
+              onMouseEnter={() => active.set(i())}
+              onPress={() => choose(i())}
               style={{
-                width: 27,
-                height: 27,
-                borderWidth: 1,
-                borderColor: token('border'),
+                height: 43,
                 borderRadius: 3,
-                backgroundColor: token('secondary'),
-                justifyContent: 'center',
-                alignItems: 'center'
+                backgroundColor: active() === i() ? token('accent') : 'transparent'
               }}
+              focusVisibleStyle={{ backgroundColor: token('chosen') }}
             >
-              <Icon name={item().icon} tone={active() === i() ? 'foreground' : 'muted-foreground'} />
-            </View>
-            <View class="gap-1 flex-1">
-              <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
-                {item().label}
-              </Text>
-              <Text
-                style={{ fontSize: 10, numberOfLines: 1, textOverflow: 'ellipsis', color: token('muted-foreground') }}
+              <View
+                style={{
+                  width: 27,
+                  height: 27,
+                  borderWidth: 1,
+                  borderColor: token('border'),
+                  borderRadius: 3,
+                  backgroundColor: token('secondary'),
+                  justifyContent: 'center',
+                  alignItems: 'center'
+                }}
               >
-                {item().description}
-              </Text>
+                <Icon name={item().icon} tone={active() === i() ? 'foreground' : 'muted-foreground'} />
+              </View>
+              <View class="gap-1 flex-1">
+                <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                  {item().label}
+                </Text>
+                <Text
+                  style={{ fontSize: 10, numberOfLines: 1, textOverflow: 'ellipsis', color: token('muted-foreground') }}
+                >
+                  {item().description}
+                </Text>
+              </View>
+              <If when={item().badge}>
+                {(badgeText) => (
+                  <Text style={{ fontSize: 10, color: token('muted-foreground'), paddingHorizontal: 6 }}>
+                    {badgeText()}
+                  </Text>
+                )}
+              </If>
+              <If when={i() === active()}>
+                <Icon name="corner-down-left" tone="muted-foreground" size={13} />
+              </If>
             </View>
-            <If when={i() === active()}>
-              <Icon name="corner-down-left" tone="muted-foreground" size={13} />
-            </If>
-          </View>
-        )}
-      </List>
+          )}
+        </List>
+      </If>
       <View
         class="px-3 gap-1 flex-row items-center"
         style={{ height: 30, borderTopWidth: 1, borderColor: token('border') }}
@@ -365,53 +417,145 @@ function Body(p: { ui: UI; panel: Popup }) {
   if (panel.kind === 'references') return <ObjectActions ui={p.ui} target={panel.target} />
   if (panel.kind === 'settings') return <ClientSettings ui={p.ui} initial={panel.page} />
   if (panel.kind === 'log') return <FileLog ui={p.ui} path={panel.path} />
-  if (panel.kind === 'search' || panel.kind === 'commands') return <Search ui={p.ui} mode={panel.kind} />
-  if (panel.kind === 'activity')
-    return (
-      <View class="flex-1" style={{ gap: 8 }}>
-        <View class="gap-2 flex-row items-center justify-end">
-          <Action
-            id="clear-activity"
-            compact
-            label={p.ui.t('clear')}
-            disabled={!desk.history().some((item) => !['queued', 'running', 'streaming'].includes(item.phase))}
-            onPress={() => desk.clearHistory()}
-          />
-        </View>
-        <Scroll style={{ flex: 1 }} contentStyle={{ gap: 4 }}>
-          <Each of={desk.history()} key="index">
-            {(item) => (
-              <View class="border-border gap-1 py-2 border-b">
-                <View class="gap-3 flex-row items-center">
-                  <Text class="text-foreground text-sm flex-1">{command(item().command)}</Text>
-                  <Text class="text-muted-foreground text-xs">{word(item().phase)}</Text>
-                </View>
-                <Text class="text-muted-foreground text-xs">{item().root}</Text>
-                <If when={item().detail}>
-                  <Text class="text-muted-foreground text-xs">
-                    {item().detail === 'conflict'
-                      ? word('conflictChanged')
-                      : item().detail === 'refresh'
-                        ? word('refreshFailure')
-                        : item().detail}
-                  </Text>
-                </If>
-              </View>
-            )}
-          </Each>
-          <If when={!desk.history().length}>
-            <Note text={word('empty')} />
-          </If>
-        </Scroll>
+  if (panel.kind === 'tagDetails') {
+    const tag = panel.tag
+    const detailRow = (label: string, value: string, mono = false) => (
+      <View class="gap-2 py-1.5 flex-row" style={{ borderBottomWidth: 1, borderColor: token('lineSoft') }}>
+        <Text class="text-muted-foreground text-xs" style={{ width: 120 }}>
+          {label}
+        </Text>
+        <Text
+          class="text-foreground text-xs flex-1"
+          style={{ fontFamily: mono ? 'monospace' : undefined, userSelect: 'text' }}
+        >
+          {value}
+        </Text>
       </View>
     )
+    return (
+      <View class="gap-3 flex-1">
+        <Scroll style={{ flex: 1 }}>
+          {detailRow(p.ui.t('tags'), tag.name)}
+          {detailRow('ID', tag.id, true)}
+          {detailRow(p.ui.t('branch'), tag.branch)}
+          {detailRow(p.ui.t('revision'), tag.revision, true)}
+          {detailRow(p.ui.t('description'), tag.message || p.ui.t('noTagDescription'))}
+          {detailRow(p.ui.t('updated'), tag.updatedAt != null ? new Date(tag.updatedAt).toLocaleString() : '—')}
+        </Scroll>
+        <View
+          class="gap-2 pt-3 flex-row items-center justify-end"
+          style={{ borderTopWidth: 1, borderColor: token('border') }}
+        >
+          <Action
+            id="tag-details-copy"
+            glyph="copy"
+            label={p.ui.t('copyTagInformation')}
+            onPress={() =>
+              void Clipboard.writeText(
+                [`Tag: ${tag.name}`, `ID: ${tag.id}`, `Branch: ${tag.branch}`, `Revision: ${tag.revision}`, tag.message]
+                  .filter(Boolean)
+                  .join('\n')
+              )
+            }
+          />
+          <Action id="tag-details-close" primary label={p.ui.t('close')} onPress={desk.closePanel} />
+        </View>
+      </View>
+    )
+  }
+  if (panel.kind === 'search' || panel.kind === 'commands') return <Search ui={p.ui} mode={panel.kind} />
+  if (panel.kind === 'activity') {
+    const hasCompleted = () => desk.history().some((item) => !['queued', 'running', 'streaming'].includes(item.phase))
+    const phaseIcon = (
+      phase: string
+    ): { name: Glyph; tone: 'success' | 'destructive' | 'brand' | 'muted-foreground' } =>
+      phase === 'succeeded'
+        ? { name: 'circle-check', tone: 'success' }
+        : phase === 'failed'
+          ? { name: 'triangle-alert', tone: 'destructive' }
+          : phase === 'running' || phase === 'streaming'
+            ? { name: 'activity', tone: 'brand' }
+            : { name: 'history', tone: 'muted-foreground' }
+    return (
+      <View class="flex-1" style={{ gap: 8 }}>
+        <If
+          when={desk.history().length > 0}
+          else={
+            <View class="gap-2 p-6 flex-1 items-center justify-center">
+              <Icon name="activity" size={24} tone="faint" />
+              <Text class="text-muted-foreground text-xs">{p.ui.t('noOperationsInThisSession')}</Text>
+            </View>
+          }
+        >
+          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 4 }}>
+            <Each of={desk.history()} key="index">
+              {(item) => {
+                const icon = phaseIcon(item().phase)
+                return (
+                  <View class="border-border gap-1 py-2 border-b">
+                    <View class="gap-2 flex-row items-center">
+                      <Icon name={icon.name} size={14} tone={icon.tone} />
+                      <Text class="text-foreground text-xs font-semibold flex-1">{command(item().command)}</Text>
+                      <Text class="text-muted-foreground text-xs">{word(item().phase)}</Text>
+                      <Text style={{ fontSize: 10, color: token('faint'), fontFamily: 'monospace' }}>
+                        {new Date(item().start).toLocaleTimeString()}
+                      </Text>
+                    </View>
+                    <Text class="text-muted-foreground text-xs">{item().root}</Text>
+                    <If when={item().detail}>
+                      <Text class="text-muted-foreground text-xs">
+                        {item().detail === 'conflict'
+                          ? word('conflictChanged')
+                          : item().detail === 'refresh'
+                            ? word('refreshFailure')
+                            : item().detail}
+                      </Text>
+                    </If>
+                  </View>
+                )
+              }}
+            </Each>
+          </Scroll>
+        </If>
+        <If when={desk.history().length > 0}>
+          <View
+            class="gap-2 pt-3 flex-row items-center justify-end"
+            style={{ borderTopWidth: 1, borderColor: token('border') }}
+          >
+            <Action
+              id="clear-activity"
+              compact
+              label={p.ui.t('clearCompletedRecords')}
+              disabled={!hasCompleted()}
+              onPress={() => desk.clearHistory()}
+            />
+          </View>
+        </If>
+      </View>
+    )
+  }
   if (panel.kind === 'result')
     return (
       <Scroll style={{ flex: 1 }}>
         <ResultRows ui={p.ui} command={panel.command} result={panel.result} server={panel.server} />
       </Scroll>
     )
-  if (panel.kind === 'confirm')
+  if (panel.kind === 'confirm') {
+    const destructive = new Set<Command>([
+      'lore_auth_clear',
+      'lore_branch_reset',
+      'lore_branch_archive',
+      'lore_discard_workspace_files',
+      'lore_file_reset',
+      'lore_tag_delete',
+      'lore_revision_restore',
+      'lore_conflict_action',
+      'lore_layer_remove',
+      'lore_link_remove',
+      'lore_repository_instance_prune',
+      'lore_repository_verify',
+      'lore_repository_verify_fragment'
+    ]).has(panel.action.command)
     return (
       <View class="gap-3 flex-1">
         <Text class="text-foreground text-sm">{word(panel.impact)}</Text>
@@ -421,13 +565,13 @@ function Body(p: { ui: UI; panel: Popup }) {
         <Scroll style={{ flex: 1 }}>
           <Details ui={p.ui} values={panel.action.args as Record<string, unknown>} />
         </Scroll>
-        <View class="gap-2 flex-row items-center">
+        <View class="gap-2 pt-3 flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('border') }}>
           <View class="flex-1" />
           <Action id="cancel" label={word('cancel')} onPress={desk.closePanel} />
           <Action
             id="confirm"
-            primary={panel.action.command !== 'lore_auth_clear'}
-            danger={panel.action.command === 'lore_auth_clear'}
+            primary={!destructive}
+            danger={destructive}
             label={word('confirm')}
             disabled={!!desk.busy()}
             onPress={() => {
@@ -437,6 +581,7 @@ function Body(p: { ui: UI; panel: Popup }) {
         </View>
       </View>
     )
+  }
   return <Note text={word('about')} />
 }
 
@@ -444,7 +589,8 @@ export function Panels(p: { ui: UI }) {
   const { desk, word, command } = p.ui
   const searchPanel = (panel: Popup) => panel.kind === 'commands' || panel.kind === 'search'
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
-  const wide = (kind: Popup['kind']) => kind === 'settings' || kind === 'tools' || kind === 'about'
+  const wide = (kind: Popup['kind']) =>
+    kind === 'settings' || kind === 'tools' || kind === 'about' || kind === 'activity'
   // 原生对话框栈只允许最上方接收输入。保留下层的组件实例，取消确认才不会丢失草稿、选区和滚动位置。
   const panels = computed(() => {
     const top = desk.popup()
@@ -463,12 +609,16 @@ export function Panels(p: { ui: UI }) {
         return word('actions')
       case 'log':
         return word('historyForFile')
+      case 'tagDetails':
+        return p.ui.t('viewTagDetails')
       case 'result':
         return command(panel.command)
       case 'confirm':
         return command(panel.action.command)
       case 'activity':
         return word('operations')
+      case 'about':
+        return appInfo().name || word('about')
       default:
         return word(panel.kind)
     }
@@ -518,7 +668,11 @@ export function Panels(p: { ui: UI }) {
                               ? 948
                               : panel().kind === 'references'
                                 ? 370
-                                : 630,
+                                : panel().kind === 'about'
+                                  ? 490
+                                  : panel().kind === 'tagDetails'
+                                    ? 480
+                                    : 630,
                       height: searchPanel(panel())
                         ? 494
                         : panel().kind === 'settings'
@@ -527,7 +681,11 @@ export function Panels(p: { ui: UI }) {
                             ? '93.5%'
                             : panel().kind === 'graph'
                               ? 608
-                              : 534,
+                              : panel().kind === 'tagDetails'
+                                ? 360
+                                : panel().kind === 'about'
+                                  ? 480
+                                  : 534,
                       maxHeight: panel().kind === 'settings' ? '95%' : panel().kind === 'tools' ? 700 : 800
                     }}
                   >
@@ -556,10 +714,12 @@ export function Panels(p: { ui: UI }) {
                             <Icon
                               name={
                                 panel().kind === 'settings'
-                                  ? 'sliders-horizontal'
+                                  ? 'settings-2'
                                   : panel().kind === 'tools'
                                     ? 'database'
-                                    : 'circle-question-mark'
+                                    : panel().kind === 'activity'
+                                      ? 'activity'
+                                      : 'panels-top-left'
                               }
                               size={18}
                             />
@@ -568,7 +728,13 @@ export function Panels(p: { ui: UI }) {
                         <View class="flex-1">
                           <If when={wide(panel().kind)}>
                             <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
-                              {panel().kind === 'settings' ? p.ui.word('clientMark') : p.ui.word('toolMark')}
+                              {panel().kind === 'settings'
+                                ? p.ui.word('clientMark')
+                                : panel().kind === 'tools'
+                                  ? p.ui.word('toolMark')
+                                  : panel().kind === 'activity'
+                                    ? p.ui.t('session').toUpperCase()
+                                    : p.ui.word('about').toUpperCase()}
                             </Text>
                           </If>
                           <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
@@ -680,7 +846,6 @@ function About(p: { ui: UI }) {
         </View>
       </View>
       <View class="gap-2" style={{ padding: 12, borderWidth: 1, borderColor: token('border'), borderRadius: 4 }}>
-        <Text class="text-foreground text-sm font-semibold">{t('applicationVersion')}</Text>
         <View class="gap-2 flex-row">
           <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
             {t('applicationVersion')}

@@ -55,9 +55,9 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
   function locate(id: string, revision: string | null) {
     selected.set(id)
     if (!revision) return
+    // 单击总览卡片仅更新检查器，不改写当前历史列表查询锚点，与 Tauri BranchOverview 一致。
     const entry = ws()?.entries.find((e) => e.revision === revision)
     if (entry) void controller.selectRevision(entry)
-    else void controller.browse(revision)
   }
   function add() {
     const data = ws()
@@ -189,7 +189,14 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
               {text()}
             </Text>
             <If when={tag && i() < 2}>
-              <Text style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1 }}>
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: token('muted-foreground'),
+                  fontFamily: i() === 1 ? 'monospace' : undefined,
+                  numberOfLines: 1
+                }}
+              >
                 {i() === 0 ? t('repositorySharedMetadata') : tag?.revision.slice(0, 8)}
               </Text>
             </If>
@@ -217,37 +224,53 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
       <If
         when={p.tags}
         else={
-          <Scroll style={{ flex: 1 }} contentStyle={{ padding: 12, gap: 10 }}>
-            <If when={current()}>
-              {(b) => (
-                <View
-                  class="gap-2 flex-row items-center"
-                  style={{
-                    borderRadius: 4,
-                    borderWidth: 1,
-                    borderColor: token('lineStrong'),
-                    height: 70,
-                    backgroundColor: token('secondary'),
-                    padding: 10
-                  }}
-                >
-                  <Icon name="git-branch" size={22} />
-                  <View class="gap-1 flex-1">
-                    <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('current')}</Text>
-                    <Text class="text-foreground font-semibold text-sm" style={{ numberOfLines: 1 }}>
-                      {b().name}
-                    </Text>
-                    <Text class="text-muted-foreground text-xs">{b().latest?.slice(0, 8) ?? '—'}</Text>
+          <If
+            when={(ws()?.branches.filter((b) => !b.archived).length ?? 0) > 0}
+            else={
+              <View class="gap-3 p-6 flex-1 items-center justify-center">
+                <Icon name="git-branch" size={26} tone="muted-foreground" />
+                <Text class="text-muted-foreground text-xs">{t('thisRepositoryHasNoBranches')}</Text>
+                <Action id="create-first-branch" primary label={t('newBranch')} disabled={!ws()?.head} onPress={add} />
+              </View>
+            }
+          >
+            <Scroll style={{ flex: 1 }} contentStyle={{ padding: 12, gap: 10 }}>
+              <If when={current()}>
+                {(b) => (
+                  <View
+                    class="gap-2 flex-row items-center"
+                    style={{
+                      borderRadius: 4,
+                      borderWidth: 1,
+                      borderColor: token('lineStrong'),
+                      height: 70,
+                      backgroundColor: token('secondary'),
+                      padding: 10
+                    }}
+                  >
+                    <Icon name="git-branch" size={22} tone="soft" />
+                    <View class="gap-1 flex-1">
+                      <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('current')}</Text>
+                      <Text class="text-foreground font-semibold text-sm" style={{ numberOfLines: 1 }}>
+                        {b().name}
+                      </Text>
+                      <Text class="text-muted-foreground text-xs" style={{ fontFamily: 'monospace' }}>
+                        {b().latest ? p.ui.fmt('status.pointsToRevision', { id: b().latest!.slice(0, 8) }) : '—'}
+                      </Text>
+                    </View>
+                    <View class="gap-1 flex-row items-center">
+                      <Icon name="circle-check" size={13} tone="soft" />
+                      <Text style={{ fontSize: 11, color: token('soft') }}>{t('workspaceAttached')}</Text>
+                    </View>
                   </View>
-                  <Text style={{ fontSize: 11, color: token('success') }}>{t('workspaceAttached')}</Text>
-                </View>
-              )}
-            </If>
-            <View class="gap-4 flex-row">
-              {branchColumn(false)}
-              {branchColumn(true)}
-            </View>
-          </Scroll>
+                )}
+              </If>
+              <View class="gap-4 flex-row">
+                {branchColumn(false)}
+                {branchColumn(true)}
+              </View>
+            </Scroll>
+          </If>
         }
       >
         <View
@@ -261,8 +284,12 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
           else={
             <View class="gap-3 p-6 flex-1 items-center justify-center">
               <Icon name="tags" size={26} tone="muted-foreground" />
-              <Text class="text-muted-foreground text-xs">{t('thisRepositoryHasNoTags')}</Text>
-              <Action id="create-first-tag" primary label={t('newTag')} disabled={!ws()?.head} onPress={add} />
+              <Text class="text-muted-foreground text-xs">
+                {t((ws()?.tags.length ?? 0) > 0 ? 'noMatchingTags' : 'thisRepositoryHasNoTags')}
+              </Text>
+              <If when={(ws()?.tags.length ?? 0) === 0}>
+                <Action id="create-first-tag" primary label={t('newTag')} disabled={!ws()?.head} onPress={add} />
+              </If>
             </View>
           }
         >

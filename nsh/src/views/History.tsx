@@ -4,12 +4,14 @@ import { nativeTimestamp } from '../../../src/features/native-reader/layout'
 import { branchFor } from '../../../src/features/native-reader/navigation'
 import {
   revisionsForLaneMode,
-  branchPointersForLaneMode
+  branchPointersForLaneMode,
+  revisionIdsAheadOfHead
 } from '../../../src/features/revision-inspector/revisionHistoryMode'
 import {
   projectRevisionHistory,
   calculateRevisionGraphLayout,
-  calculateFlatRevisionGraphLayout
+  calculateFlatRevisionGraphLayout,
+  shouldDisplayRevisionAuthorEmail
 } from '../../../src/shared/portable'
 import { Choice } from '../settings/Shared'
 import { Author } from '../ui/Author'
@@ -44,7 +46,8 @@ export function History(props: { ui: UI }) {
     const rawDate = filterBeforeDate().trim()
     let beforeDateMs: number | undefined
     if (rawDate) {
-      const parsed = Date.parse(rawDate)
+      // 纯日期 YYYY-MM-DD 补齐到当天 23:59:59.999，与 Tauri HistoryPanel 对齐，避免漏掉当天修订。
+      const parsed = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? `${rawDate}T23:59:59.999` : rawDate)
       if (Number.isFinite(parsed)) beforeDateMs = parsed
     }
     filterOpen.set(false)
@@ -106,28 +109,13 @@ export function History(props: { ui: UI }) {
     return !!model?.flat && (!id || !!model.firstParents?.has(id))
   })
   const rows = computed(() => (isFlat() ? (projection()?.flat ?? []) : (projection()?.all ?? [])))
-  // 计算 HEAD 之前的祖先集合，用于柔和降权展示位于当前工作区 HEAD 前方的修订（与 Tauri HistoryPanel 一致）。
-  const headAncestors = computed(() => {
-    const current = workspace()
-    const headId = current?.head
-    if (!current || !headId) return null
-    const byId = new Map(current.entries.map((e) => [e.revision, e]))
-    if (!byId.has(headId)) return null
-    const visited = new Set<string>()
-    const stack = [headId]
-    while (stack.length) {
-      const id = stack.pop()!
-      if (visited.has(id)) continue
-      visited.add(id)
-      const entry = byId.get(id)
-      if (entry) {
-        for (const pid of entry.parentIds) {
-          if (byId.has(pid) && !visited.has(pid)) stack.push(pid)
-        }
-      }
-    }
-    return visited
-  })
+  // 与 Tauri HistoryPanel 一致，只对当前投影中排在 HEAD 之前的较新修订做柔和降权，不把其他并行分支的旧修订变淡。
+  const aheadOfHeadIds = computed(() =>
+    revisionIdsAheadOfHead(
+      rows().map((item) => item.revision),
+      workspace()?.head ?? ''
+    )
+  )
   // 筛选只限制已有历史。图谱按显示序列的真实 parentIds 重新计算，禁止按分支名猜连线。
   const filtered = computed(() => {
     const term = query().trim().toLowerCase()
@@ -307,10 +295,10 @@ export function History(props: { ui: UI }) {
                     label={t('branch')}
                     value={filterBranch()}
                     options={[
-                      { value: '', title: ui.word('allBranches') },
+                      { value: '', title: t('currentBranch') },
                       ...(workspace()?.branches ?? [])
-                        .filter((b) => !b.archived)
-                        .map((b) => ({ value: b.name, title: b.name + (b.remote ? ` (${t('remote')})` : '') }))
+                        .filter((b) => !b.archived && !b.remote)
+                        .map((b) => ({ value: b.name, title: b.name }))
                     ]}
                     onChange={(value) => filterBranch.set(value)}
                   />
@@ -374,6 +362,7 @@ export function History(props: { ui: UI }) {
           id="columns"
           icon="columns-3"
           label={ui.word('columnOptions')}
+          selected={!showAuthor() || !showTime() || ui.desk.options().flatHistory}
           expanded={columns()}
           bind={(r) => {
             anchor.set(r)
@@ -450,11 +439,14 @@ export function History(props: { ui: UI }) {
             tooltip={<Hint text={row().entry.message + '\n' + row().entry.authorIdentity} />}
             style={{
               height: 50,
-              backgroundColor: token(row().entry.revision === active() ? 'accent' : 'background'),
-              opacity:
-                headAncestors() && !headAncestors()!.has(row().entry.revision) && row().entry.revision !== active()
-                  ? 0.62
-                  : 1
+              backgroundColor: token(
+                row().entry.revision === active()
+                  ? 'accent'
+                  : aheadOfHeadIds().has(row().entry.revision)
+                    ? 'subtle'
+                    : 'background'
+              ),
+              opacity: aheadOfHeadIds().has(row().entry.revision) && row().entry.revision !== active() ? 0.68 : 1
             }}
             hoverStyle={{ backgroundColor: token('hover') }}
             onContextMenu={(e) => {
@@ -553,7 +545,12 @@ export function History(props: { ui: UI }) {
                   >
                     {ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author}
                   </Text>
-                  <If when={row().revision.authorEmail}>
+                  <If
+                    when={shouldDisplayRevisionAuthorEmail(
+                      ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author,
+                      row().revision.authorEmail
+                    )}
+                  >
                     <Text
                       style={{
                         numberOfLines: 1,
