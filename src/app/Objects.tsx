@@ -32,6 +32,7 @@ type ActionRow = {
   danger?: boolean
   disabled?: boolean
   onPress: () => void
+  submenu?: ActionRow[]
 }
 
 export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; align?: 'start' | 'end' }) {
@@ -52,7 +53,16 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
     id: string,
     text: string,
     action: () => void,
-    options?: boolean | { disabled?: boolean; icon?: Glyph; separate?: boolean; danger?: boolean; detail?: string }
+    options?:
+      | boolean
+      | {
+          disabled?: boolean
+          icon?: Glyph
+          separate?: boolean
+          danger?: boolean
+          detail?: string
+          submenu?: ActionRow[]
+        }
   ) => {
     const opts = typeof options === 'boolean' ? { disabled: options } : (options ?? {})
     rows.push({
@@ -63,12 +73,31 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
       separate: opts.separate,
       danger: opts.danger,
       disabled: opts.disabled,
+      submenu: opts.submenu,
       onPress: () => {
         close()
         action()
       }
     })
   }
+  const subRow = (
+    id: string,
+    text: string,
+    action: () => void,
+    options?: { disabled?: boolean; icon?: Glyph; separate?: boolean; danger?: boolean; detail?: string }
+  ): ActionRow => ({
+    id,
+    text,
+    detail: options?.detail,
+    icon: options?.icon,
+    separate: options?.separate,
+    danger: options?.danger,
+    disabled: options?.disabled,
+    onPress: () => {
+      close()
+      action()
+    }
+  })
   const field = (
     op: Command,
     values: Record<string, unknown>,
@@ -428,10 +457,10 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         () => void desk.execute('lore_open_workspace_file', { ...repo, relativePath: primaryRelPath }),
         { disabled: !single || file.status === 'deleted', icon: 'file' }
       )
-      for (const [index, tool] of diffs.entries()) {
-        add(
+      const diffRows: ActionRow[] = diffs.map((tool, index) =>
+        subRow(
           index === 0 ? 'external' : 'external-' + tool.id,
-          t('externalDiff') + ' · ' + tool.name,
+          diffs.length === 1 ? t('externalDiff') + ' · ' + tool.name : tool.name,
           () =>
             void desk.execute('lore_open_external_diff', {
               ...repo,
@@ -450,6 +479,10 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             }),
           { icon: 'external-link' }
         )
+      )
+      if (diffRows.length === 1) rows.push(diffRows[0])
+      else if (diffRows.length > 1) {
+        add('external-diff-menu', t('externalDiff'), () => {}, { icon: 'external-link', submenu: diffRows })
       }
       if (conflict && file.conflict) {
         field('lore_write_conflict_resolution', { expectedSession: conflict, path: primaryRelPath }, ['path'], {
@@ -457,10 +490,10 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
           icon: 'git-merge'
         })
         if (conflict.incomingRevision) {
-          for (const [index, tool] of merges.entries()) {
-            add(
+          const mergeRows: ActionRow[] = merges.map((tool, index) =>
+            subRow(
               index === 0 ? 'merge-external' : 'merge-external-' + tool.id,
-              t('externalMerge') + ' · ' + tool.name,
+              merges.length === 1 ? t('externalMerge') + ' · ' + tool.name : tool.name,
               () =>
                 void desk.execute('lore_open_external_merge', {
                   ...repo,
@@ -472,6 +505,10 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
                 }),
               { icon: 'external-link' }
             )
+          )
+          if (mergeRows.length === 1) rows.push(mergeRows[0])
+          else if (mergeRows.length > 1) {
+            add('external-merge-menu', t('externalMerge'), () => {}, { icon: 'external-link', submenu: mergeRows })
           }
         }
       }
@@ -512,17 +549,31 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         icon: 'history',
         separate: true
       })
-      field('lore_lock_file_acquire', { paths: selected, branch: ws.branch }, ['paths', 'branch'], {
-        disabled: allDeleted,
+      add('lock-menu', t('collaborativeLocks'), () => {}, {
         icon: 'lock-keyhole',
-        label: t('acquireCollaborativeLock')
-      })
-      field('lore_lock_file_release', { paths: selected, branch: ws.branch }, ['paths', 'branch'], {
-        icon: 'lock-keyhole',
-        label: t('releaseMyCollaborativeLocks')
-      })
-      add('lock-manager', t('openCollaborativeLockManager'), () => desk.popup.set({ kind: 'tools', initial: 5 }), {
-        icon: 'settings-2'
+        submenu: [
+          subRow(
+            'lore_lock_file_acquire',
+            t('acquireCollaborativeLock'),
+            () => desk.form('lore_lock_file_acquire', { paths: selected, branch: ws.branch }, ['paths', 'branch']),
+            { disabled: allDeleted, icon: 'lock-keyhole' }
+          ),
+          subRow(
+            'lore_lock_file_release',
+            t('releaseMyCollaborativeLocks'),
+            () => desk.form('lore_lock_file_release', { paths: selected, branch: ws.branch }, ['paths', 'branch']),
+            { icon: 'lock-keyhole' }
+          ),
+          subRow(
+            'lock-manager',
+            t('openCollaborativeLockManager'),
+            () => desk.popup.set({ kind: 'tools', initial: 5 }),
+            {
+              icon: 'settings-2',
+              separate: true
+            }
+          )
+        ]
       })
       let mutationSeparated = false
       const takeMutationSep = () => {
@@ -561,54 +612,60 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         },
         { disabled: !!conflict || allUnstaged.length === 0, icon: 'download' }
       )
-      add(
-        'ignore-repo',
-        t('ignoreSelectedPaths'),
-        () =>
-          void desk.execute('lore_ignore_paths', {
-            ...repo,
-            paths: selected,
-            byExtension: false,
-            instanceOnly: false
-          }),
-        { disabled: !!conflict, icon: 'shield-alert' }
-      )
-      add(
-        'ignore-ext',
-        t('ignoreSelectedExtensions'),
-        () =>
-          void desk.execute('lore_ignore_paths', {
-            ...repo,
-            paths: selected,
-            byExtension: true,
-            instanceOnly: false
-          }),
-        { disabled: !!conflict || !allHaveExtension, icon: 'shield-alert' }
-      )
-      add(
-        'ignore-instance',
-        t('ignoreSelectedPathsInstance'),
-        () =>
-          void desk.execute('lore_ignore_paths', {
-            ...repo,
-            paths: selected,
-            byExtension: false,
-            instanceOnly: true
-          }),
-        { disabled: !!conflict, icon: 'shield-alert' }
-      )
-      add(
-        'ignore-instance-ext',
-        t('ignoreSelectedExtensionsInstance'),
-        () =>
-          void desk.execute('lore_ignore_paths', {
-            ...repo,
-            paths: selected,
-            byExtension: true,
-            instanceOnly: true
-          }),
-        { disabled: !!conflict || !allHaveExtension, icon: 'shield-alert' }
-      )
+      add('ignore-menu', t('ignore'), () => {}, {
+        disabled: !!conflict,
+        icon: 'shield-alert',
+        submenu: [
+          subRow(
+            'ignore-repo',
+            t('ignoreSelectedPaths'),
+            () =>
+              void desk.execute('lore_ignore_paths', {
+                ...repo,
+                paths: selected,
+                byExtension: false,
+                instanceOnly: false
+              }),
+            { disabled: !!conflict, icon: 'shield-alert' }
+          ),
+          subRow(
+            'ignore-ext',
+            t('ignoreSelectedExtensions'),
+            () =>
+              void desk.execute('lore_ignore_paths', {
+                ...repo,
+                paths: selected,
+                byExtension: true,
+                instanceOnly: false
+              }),
+            { disabled: !!conflict || !allHaveExtension, icon: 'shield-alert' }
+          ),
+          subRow(
+            'ignore-instance',
+            t('ignoreSelectedPathsInstance'),
+            () =>
+              void desk.execute('lore_ignore_paths', {
+                ...repo,
+                paths: selected,
+                byExtension: false,
+                instanceOnly: true
+              }),
+            { disabled: !!conflict, icon: 'shield-alert', separate: true }
+          ),
+          subRow(
+            'ignore-instance-ext',
+            t('ignoreSelectedExtensionsInstance'),
+            () =>
+              void desk.execute('lore_ignore_paths', {
+                ...repo,
+                paths: selected,
+                byExtension: true,
+                instanceOnly: true
+              }),
+            { disabled: !!conflict || !allHaveExtension, icon: 'shield-alert' }
+          )
+        ]
+      })
       field('lore_file_unmergeable_set', { paths: selected, decision: 'auto' }, ['paths'], {
         disabled: !!conflict || allDeleted,
         icon: 'git-merge',
@@ -693,6 +750,26 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
       }
     }
   }
+  const toMenuItem = (row: ActionRow) => ({
+    id: 'object-' + row.id,
+    label: row.text,
+    detail: row.detail,
+    disabled: row.disabled,
+    danger: row.danger,
+    run: row.onPress,
+    icon: row.icon,
+    separate: row.separate,
+    submenu: row.submenu?.map((child) => ({
+      id: 'object-' + child.id,
+      label: child.text,
+      detail: child.detail,
+      disabled: child.disabled,
+      danger: child.danger,
+      run: child.onPress,
+      icon: child.icon,
+      separate: child.separate
+    }))
+  })
   // 指针触发的菜单跟随点击位置并避开视口边缘。键盘和显式操作按钮也可打开同一套动作。
   if (p.point) {
     return (
@@ -704,22 +781,14 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         width={p.ui.language() === 'zh-CN' ? 248 : 308}
         close={close}
         keyboard
-        items={rows.map((row) => ({
-          id: 'object-' + row.id,
-          label: row.text,
-          detail: row.detail,
-          disabled: row.disabled,
-          danger: row.danger,
-          run: row.onPress,
-          icon: row.icon,
-          separate: row.separate
-        }))}
+        items={rows.map(toMenuItem)}
       />
     )
   }
+  const flatRows = rows.flatMap((row) => (row.submenu?.length ? row.submenu : [row]))
   const focus = focusGroup(
-    () => rows.length,
-    (index) => !!rows[index].disabled
+    () => flatRows.length,
+    (index) => !!flatRows[index].disabled
   )
   return (
     <View
@@ -739,7 +808,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         <If when={branch?.archived}>
           <Note text={word('unarchiveUnavailable')} />
         </If>
-        <Each of={rows} key={(row) => row.id}>
+        <Each of={flatRows} key={(row) => row.id}>
           {(row, i) => (
             <Action
               id={'object-' + row().id}
