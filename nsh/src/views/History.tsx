@@ -1,4 +1,5 @@
 import { List, Overlay, Scroll, Text, View, computed, effect, signal, token, type ListRef, type ViewRef } from 'nsh'
+import { Button } from 'nsh/base'
 
 import { nativeTimestamp } from '../../../src/features/native-reader/layout'
 import { branchFor } from '../../../src/features/native-reader/navigation'
@@ -253,11 +254,15 @@ export function History(props: { ui: UI }) {
           <Tool
             id="history-filter-options"
             icon="list-filter"
-            label={ui.word('historyOptions')}
-            selected={hasActiveFilter()}
+            label={t('filterOptions')}
+            selected={filterOpen() || hasActiveFilter()}
             expanded={filterOpen()}
             bind={(r) => filterAnchor.set(r)}
-            onPress={() => filterOpen.set(!filterOpen())}
+            onPress={() => {
+              const next = !filterOpen()
+              filterOpen.set(next)
+              if (next) columns.set(false)
+            }}
           />
           <If when={filterOpen()}>
             <Overlay
@@ -271,81 +276,102 @@ export function History(props: { ui: UI }) {
               <View
                 testID="history-filter-popover"
                 role="dialog"
-                accessibilityLabel={ui.word('historyOptions')}
+                accessibilityLabel={t('filterOptions')}
                 style={{
-                  width: 288,
-                  padding: 10,
-                  gap: 8,
+                  width: 298,
+                  padding: 9,
+                  gap: 9,
                   backgroundColor: token('sheet'),
                   borderWidth: 1,
                   borderColor: token('lineStrong'),
-                  borderRadius: 5
+                  borderRadius: 4
                 }}
               >
+                <View class="flex-row items-center" style={{ minHeight: 22, gap: 6 }}>
+                  <Icon name="list-filter" size={13} tone="muted-foreground" />
+                  <Text style={{ fontSize: 11, fontWeight: '600', color: token('foreground') }}>
+                    {t('filterOptions')}
+                  </Text>
+                </View>
                 <Check
                   id="filter-merges-only"
                   active={mergesOnly()}
                   label={t('mergeRevisionsOnly')}
                   set={(next) => mergesOnly.set(next)}
                 />
-                <View class="gap-1">
-                  <Text class="text-muted-foreground text-[11px]">{t('branch')}</Text>
-                  <Choice
-                    id="filter-branch-select"
-                    label={t('branch')}
-                    value={filterBranch()}
-                    options={[
-                      { value: '', title: t('currentBranch') },
-                      ...(workspace()?.branches ?? [])
-                        .filter((b) => !b.archived && !b.remote)
-                        .map((b) => ({ value: b.name, title: b.name }))
-                    ]}
-                    onChange={(value) => filterBranch.set(value)}
-                  />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-muted-foreground text-[11px]">{ui.field('revision')}</Text>
-                  <FieldInput
-                    id="filter-start-revision"
-                    label={ui.field('revision')}
-                    value={filterStart()}
-                    set={(v) => filterStart.set(v)}
-                    height={28}
-                    mono
-                  />
-                </View>
-                <View class="gap-1">
-                  <Text class="text-muted-foreground text-[11px]">{ui.field('date')}</Text>
-                  <FieldInput
-                    id="filter-before-date"
-                    label="YYYY-MM-DD"
-                    placeholder="YYYY-MM-DD"
-                    value={filterBeforeDate()}
-                    set={(v) => filterBeforeDate.set(v)}
-                    height={28}
-                  />
-                </View>
-                <View class="gap-2 flex-row items-center">
-                  <Text class="text-muted-foreground flex-1 text-[11px]">{ui.field('limit')}</Text>
-                  <View style={{ width: 84 }}>
-                    <FieldInput
-                      id="filter-limit"
-                      label={ui.field('limit')}
-                      value={filterLimit()}
-                      set={(v) => filterLimit.set(v)}
-                      height={26}
-                      maxLength={4}
-                    />
+                <View style={{ height: 1, backgroundColor: token('lineSoft') }} />
+                <View style={{ gap: 7 }}>
+                  <View class="flex-row items-center" style={{ gap: 8 }}>
+                    <Text class="text-muted-foreground flex-1 text-[11px]">{t('historyStartingRevision')}</Text>
+                    <View style={{ width: 148 }}>
+                      <FieldInput
+                        id="filter-start-revision"
+                        label={t('historyStartingRevision')}
+                        placeholder={t('revisionId')}
+                        value={filterStart()}
+                        set={(v) => filterStart.set(v)}
+                        height={26}
+                        mono
+                      />
+                    </View>
+                  </View>
+                  <View class="flex-row items-center" style={{ gap: 8 }}>
+                    <Text class="text-muted-foreground flex-1 text-[11px]">{t('historyBranch')}</Text>
+                    <View style={{ width: 148 }}>
+                      <Choice
+                        id="filter-branch-select"
+                        label={t('historyBranch')}
+                        value={filterBranch()}
+                        options={[
+                          { value: '', title: t('currentBranch') },
+                          ...(workspace()?.branches ?? [])
+                            .filter((b) => !b.archived && !b.remote)
+                            .map((b) => ({ value: b.name, title: b.name }))
+                        ]}
+                        onChange={(value) => filterBranch.set(value)}
+                      />
+                    </View>
+                  </View>
+                  <View class="flex-row items-center" style={{ gap: 8 }}>
+                    <Text class="text-muted-foreground flex-1 text-[11px]">{t('historyBeforeDate')}</Text>
+                    <View style={{ width: 148 }}>
+                      <FieldInput
+                        id="filter-before-date"
+                        label={t('historyBeforeDate')}
+                        placeholder="YYYY-MM-DD"
+                        value={filterBeforeDate()}
+                        set={(v) => filterBeforeDate.set(v)}
+                        height={26}
+                      />
+                    </View>
+                  </View>
+                  <View class="flex-row items-center" style={{ gap: 8 }}>
+                    <Text class="text-muted-foreground flex-1 text-[11px]">{t('historyLimit')}</Text>
+                    <View style={{ width: 148 }}>
+                      <FieldInput
+                        id="filter-limit"
+                        label={t('historyLimit')}
+                        value={filterLimit()}
+                        set={(v) => filterLimit.set(v)}
+                        height={26}
+                        maxLength={4}
+                      />
+                    </View>
                   </View>
                 </View>
                 <Check
                   id="filter-only-branch"
                   active={filterOnlyBranch()}
-                  label={ui.field('onlyBranch')}
+                  label={t('historyOnlySelectedBranch')}
                   set={(next) => filterOnlyBranch.set(next)}
                 />
-                <View class="gap-2 pt-1 flex-row justify-end">
-                  <Action id="filter-reset" compact label={t('restoreDefaults')} onPress={clearHistoryFilter} />
+                <View
+                  class="gap-2 flex-row justify-end"
+                  style={{ paddingTop: 8, borderTopWidth: 1, borderColor: token('lineSoft') }}
+                >
+                  <If when={hasActiveFilter()}>
+                    <Action id="filter-reset" compact label={t('restoreDefaults')} onPress={clearHistoryFilter} />
+                  </If>
                   <Action
                     id="filter-apply"
                     compact
@@ -358,44 +384,167 @@ export function History(props: { ui: UI }) {
             </Overlay>
           </If>
         </View>
-        <Tool
-          id="columns"
-          icon="columns-3"
-          label={ui.word('columnOptions')}
-          selected={!showAuthor() || !showTime() || ui.desk.options().flatHistory}
-          expanded={columns()}
-          bind={(r) => {
-            anchor.set(r)
-          }}
-          onPress={() => columns.set(!columns())}
-        />
-        <If when={columns()}>
-          <Menu
-            id="column-menu"
-            anchor={anchor()!}
-            close={() => columns.set(false)}
-            items={[
-              {
-                id: 'column-author',
-                label: t('author'),
-                checked: showAuthor(),
-                run: () => ui.desk.save({ hideAuthor: showAuthor() })
-              },
-              {
-                id: 'column-time',
-                label: t('time'),
-                checked: showTime(),
-                run: () => ui.desk.save({ hideTime: showTime() })
-              },
-              {
-                id: 'flat-history',
-                label: t('revisionLaneFlat'),
-                checked: ui.desk.options().flatHistory,
-                run: () => ui.desk.save({ flatHistory: !ui.desk.options().flatHistory })
-              }
-            ]}
+        <View>
+          <Tool
+            id="columns"
+            icon="columns-3"
+            label={t('historyDisplayOptions')}
+            selected={columns() || !showAuthor() || !showTime()}
+            expanded={columns()}
+            bind={(r) => {
+              anchor.set(r)
+            }}
+            onPress={() => {
+              const next = !columns()
+              columns.set(next)
+              if (next) filterOpen.set(false)
+            }}
           />
-        </If>
+          <If when={columns()}>
+            <Overlay
+              anchor={anchor()!}
+              align="end"
+              placement="bottom"
+              margin={4}
+              onPressOutside={() => columns.set(false)}
+              onCancel={() => columns.set(false)}
+            >
+              <View
+                testID="column-menu"
+                role="dialog"
+                accessibilityLabel={t('historyDisplayOptions')}
+                style={{
+                  width: 298,
+                  padding: 9,
+                  gap: 9,
+                  backgroundColor: token('sheet'),
+                  borderWidth: 1,
+                  borderColor: token('lineStrong'),
+                  borderRadius: 4
+                }}
+              >
+                <View class="flex-row items-center" style={{ minHeight: 22, gap: 6 }}>
+                  <Icon name="columns-3" size={13} tone="muted-foreground" />
+                  <Text style={{ fontSize: 11, fontWeight: '600', color: token('foreground') }}>
+                    {t('visibleColumns')}
+                  </Text>
+                </View>
+                <View class="flex-row" style={{ gap: 7 }}>
+                  <View class="flex-1">
+                    <Check
+                      id="column-author"
+                      active={showAuthor()}
+                      label={t('showAuthor')}
+                      set={(checked) => ui.desk.save({ hideAuthor: !checked })}
+                    />
+                  </View>
+                  <View class="flex-1">
+                    <Check
+                      id="column-time"
+                      active={showTime()}
+                      label={t('showTime')}
+                      set={(checked) => ui.desk.save({ hideTime: !checked })}
+                    />
+                  </View>
+                </View>
+                <View style={{ height: 1, backgroundColor: token('lineSoft') }} />
+                <View class="flex-row items-center" style={{ minHeight: 22, gap: 6 }}>
+                  <Icon name="git-graph" size={13} tone="muted-foreground" />
+                  <Text style={{ fontSize: 11, fontWeight: '600', color: token('foreground') }}>
+                    {t('revisionLanePresentation')}
+                  </Text>
+                </View>
+                <View role="radiogroup" accessibilityLabel={t('revisionLanePresentation')} style={{ gap: 5 }}>
+                  <Each
+                    of={[
+                      {
+                        id: 'topology-history',
+                        flat: false,
+                        icon: 'git-graph' as const,
+                        label: t('revisionLaneTopology'),
+                        description: t('revisionLaneTopologyDescription')
+                      },
+                      {
+                        id: 'flat-history',
+                        flat: true,
+                        icon: 'align-justify' as const,
+                        label: t('revisionLaneFlat'),
+                        description: t('revisionLaneFlatDescription')
+                      }
+                    ]}
+                    key={(item) => item.id}
+                  >
+                    {(item) => {
+                      const activeMode = () => Boolean(ui.desk.options().flatHistory) === item().flat
+                      return (
+                        <Button
+                          testID={item().id}
+                          role="radio"
+                          accessibilityLabel={item().label}
+                          accessibilityState={{ checked: activeMode() }}
+                          onPress={() => ui.desk.save({ flatHistory: item().flat })}
+                          class="flex-row items-center"
+                          style={{
+                            minHeight: 42,
+                            gap: 7,
+                            paddingHorizontal: 7,
+                            paddingVertical: 5,
+                            borderRadius: 3,
+                            borderWidth: 1,
+                            borderColor: token(activeMode() ? 'lineStrong' : 'border'),
+                            backgroundColor: token(activeMode() ? 'accent' : 'input')
+                          }}
+                          hoverStyle={{
+                            borderColor: token('lineStrong'),
+                            backgroundColor: token(activeMode() ? 'accent' : 'hover')
+                          }}
+                          focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+                        >
+                          <View
+                            class="items-center justify-center"
+                            style={{
+                              width: 14,
+                              height: 14,
+                              borderRadius: 7,
+                              borderWidth: 1,
+                              flexShrink: 0,
+                              borderColor: token(activeMode() ? 'focus' : 'lineStrong'),
+                              backgroundColor: token('card')
+                            }}
+                          >
+                            <If when={activeMode()}>
+                              <View
+                                style={{
+                                  width: 6,
+                                  height: 6,
+                                  borderRadius: 3,
+                                  backgroundColor: token('focus')
+                                }}
+                              />
+                            </If>
+                          </View>
+                          <Icon name={item().icon} size={14} tone={activeMode() ? 'foreground' : 'muted-foreground'} />
+                          <View class="flex-1" style={{ gap: 2 }}>
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '600',
+                                color: token(activeMode() ? 'foreground' : 'muted-foreground')
+                              }}
+                            >
+                              {item().label}
+                            </Text>
+                            <Text style={{ fontSize: 10, color: token('faint') }}>{item().description}</Text>
+                          </View>
+                        </Button>
+                      )
+                    }}
+                  </Each>
+                </View>
+              </View>
+            </Overlay>
+          </If>
+        </View>
       </View>
       <View
         class="flex-row items-center"
