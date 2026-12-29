@@ -605,19 +605,292 @@ fn valid_collapsed_directories(items: &[RepositoryCollapsedDirectories]) -> bool
         })
 }
 
+const CURRENT_CONFIG_DIR_NAME: &str = "com.arnochenfx.loreclient";
+const LEGACY_TAURI_CONFIG_DIR_NAME: &str = "com.lore.client";
+
+static LEGACY_TAURI_MIGRATED: std::sync::Once = std::sync::Once::new();
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LegacyTauriWorkspaceLayout {
+    sidebar_width: Option<f64>,
+    inspector_width: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LegacyTauriDiffPreferences {
+    context_lines: Option<u32>,
+    diff_style: Option<String>,
+    expand_full_file: Option<bool>,
+    ignore_whitespace_eol: Option<bool>,
+    ignore_whitespace_inline: Option<bool>,
+    dark_color_scheme: Option<String>,
+    light_color_scheme: Option<String>,
+}
+
+/// 旧版 Tauri 正式客户端（`com.lore.client`）的 `client-preferences.json` 只读兼容投影。
+/// 未知字段自动忽略，仅提取可安全映射到当前原生客户端偏好的非敏感选项。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct LegacyTauriPreferences {
+    theme: Option<String>,
+    language: Option<String>,
+    automatically_check_for_updates: Option<bool>,
+    default_identity: Option<String>,
+    branch_sidebar_visible: Option<bool>,
+    workspace_layout: Option<LegacyTauriWorkspaceLayout>,
+    inspector_tab: Option<String>,
+    local_changes_view: Option<String>,
+    local_changes_staged_view: Option<String>,
+    local_changes_stage_split: Option<f64>,
+    local_changes_commit_message_height: Option<f64>,
+    local_changes_collapsed_directories: Option<Vec<RepositoryCollapsedDirectories>>,
+    local_changes_diff_visible: Option<bool>,
+    revision_changes_view: Option<String>,
+    revision_changes_browser_width: Option<f64>,
+    revision_changes_diff_visible: Option<bool>,
+    binary_diff_visible: Option<bool>,
+    binary_preview_limit_mib: Option<f64>,
+    revision_history_lane_mode: Option<String>,
+    revision_history_show_author: Option<bool>,
+    revision_history_show_time: Option<bool>,
+    diff: Option<LegacyTauriDiffPreferences>,
+    external_diff_tools: Option<Vec<ExternalDiffPreference>>,
+    external_merge_tools: Option<Vec<ExternalDiffPreference>>,
+    auth_account_bindings: Option<Vec<RepositoryAuthAccountBinding>>,
+    repository_tab_customizations: Option<Vec<RepositoryTabCustomization>>,
+    repository_paths: Option<Vec<String>>,
+    active_repository_path: Option<String>,
+}
+
+fn convert_legacy_tauri_preferences(bytes: &[u8]) -> Option<Preferences> {
+    let legacy: LegacyTauriPreferences = serde_json::from_slice(bytes).ok()?;
+    let positive_finite = |value: Option<f64>, fallback: f64| match value {
+        Some(n) if n.is_finite() && n > 0.0 => n,
+        _ => fallback,
+    };
+
+    let theme = match legacy.theme.as_deref() {
+        Some("light" | "dark" | "system") => legacy.theme.unwrap(),
+        _ => "system".to_owned(),
+    };
+    let language = match legacy.language.as_deref() {
+        Some("zh-CN" | "en-US") => legacy.language,
+        _ => None,
+    };
+    let inspector = match legacy.inspector_tab.as_deref() {
+        Some("overview" | "changes" | "files") => legacy.inspector_tab.unwrap(),
+        _ => "changes".to_owned(),
+    };
+    let diff = legacy.diff.unwrap_or_default();
+    let split = diff.diff_style.as_deref() == Some("split");
+    let tree = legacy.revision_changes_view.as_deref() != Some("flat");
+    let layout = legacy.workspace_layout.unwrap_or_default();
+    let last_root = legacy
+        .active_repository_path
+        .filter(|path| !path.trim().is_empty() && Path::new(path).is_absolute());
+
+    let open_roots: Vec<String> = legacy
+        .repository_paths
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|path| !path.trim().is_empty() && Path::new(path).is_absolute())
+        .take(256)
+        .collect();
+    let recent_roots = open_roots.clone();
+
+    let bindings: Vec<RepositoryAuthAccountBinding> = legacy
+        .auth_account_bindings
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| {
+            Path::new(&b.repository_path).is_absolute()
+                && !b.user_id.trim().is_empty()
+                && b.user_id.len() <= 512
+                && !b.auth_url.trim().is_empty()
+                && !b.auth_url.contains(['?', '#', '@'])
+                && b.auth_url.len() <= 2048
+        })
+        .take(256)
+        .collect();
+
+    let stage_split = match legacy.local_changes_stage_split {
+        Some(n) if n.is_finite() => n.clamp(0.10, 0.90),
+        _ => 0.58,
+    };
+    let max_mib = (u64::MAX / (1024 * 1024)) as f64;
+    let binary_limit = match legacy.binary_preview_limit_mib {
+        Some(n) if n.is_finite() && (0.01..=max_mib).contains(&n) => n,
+        _ => 20.0,
+    };
+    let context_lines = diff.context_lines.unwrap_or(3).min(100);
+    let dark_color_scheme = diff
+        .dark_color_scheme
+        .filter(|id| is_valid_color_scheme_id(id))
+        .unwrap_or_else(default_dark_color_scheme);
+    let light_color_scheme = diff
+        .light_color_scheme
+        .filter(|id| is_valid_color_scheme_id(id))
+        .unwrap_or_else(default_light_color_scheme);
+    let external_diff_tools = legacy
+        .external_diff_tools
+        .filter(|tools| valid_tool_group(tools));
+    let external_merge_tools = legacy
+        .external_merge_tools
+        .filter(|tools| valid_tool_group(tools));
+    let local_changes_commit_message_height = legacy
+        .local_changes_commit_message_height
+        .filter(|h| h.is_finite() && *h > 0.0 && *h <= 2000.0);
+    let local_changes_collapsed_directories = legacy
+        .local_changes_collapsed_directories
+        .filter(|items| valid_collapsed_directories(items))
+        .unwrap_or_default();
+    let repository_tab_customizations = legacy
+        .repository_tab_customizations
+        .filter(|items| valid_repository_tab_customizations(items))
+        .unwrap_or_default();
+
+    let preferences = Preferences {
+        language,
+        theme,
+        sidebar: legacy.branch_sidebar_visible.unwrap_or(true),
+        split,
+        inspector,
+        tree,
+        last_root,
+        sidebar_width: positive_finite(layout.sidebar_width, 224.0),
+        inspector_width: positive_finite(layout.inspector_width, 620.0),
+        files_width: positive_finite(legacy.revision_changes_browser_width, 220.0),
+        desktop: Some(DesktopOptions {
+            bindings,
+            open_roots,
+            recent_roots,
+            view: "history".to_owned(),
+            identity: legacy.default_identity.unwrap_or_default(),
+            server: "lore://127.0.0.1:41337".to_owned(),
+            stage_split,
+            changes_width: default_changes_width(),
+            browser_width: default_browser_width(),
+            context_lines,
+            ignore_whitespace: diff.ignore_whitespace_eol.unwrap_or(false)
+                || diff.ignore_whitespace_inline.unwrap_or(false),
+            ignore_whitespace_eol: diff.ignore_whitespace_eol,
+            ignore_whitespace_inline: diff.ignore_whitespace_inline,
+            expand_full_file: diff.expand_full_file.unwrap_or(false),
+            dark_color_scheme,
+            light_color_scheme,
+            binary_diff: legacy.binary_diff_visible.unwrap_or(true),
+            binary_limit,
+            auto_check_updates: legacy.automatically_check_for_updates,
+            watch: true,
+            diff_tool: String::new(),
+            merge_tool: String::new(),
+            external_diff_tools,
+            external_merge_tools,
+            flat_history: legacy.revision_history_lane_mode.as_deref() != Some("graph"),
+            primary_width: None,
+            inspector_collapsed: false,
+            local_changes_diff_visible: legacy.local_changes_diff_visible,
+            revision_changes_diff_visible: legacy.revision_changes_diff_visible,
+            hide_author: !legacy.revision_history_show_author.unwrap_or(true),
+            hide_time: !legacy.revision_history_show_time.unwrap_or(true),
+            local_tree: legacy.local_changes_view.as_deref().map(|v| v == "tree"),
+            local_staged_tree: legacy
+                .local_changes_staged_view
+                .as_deref()
+                .map(|v| v == "tree"),
+            local_changes_push_after_commit: Some(true),
+            local_changes_commit_message_height,
+            local_changes_collapsed_directories,
+            repository_tab_customizations,
+        }),
+    };
+
+    let encoded = serde_json::to_vec(&preferences).ok()?;
+    decode_preferences(&encoded).ok()
+}
+
+/// 首次启动新版客户端时，从旧版 Tauri 配置目录（`com.lore.client`）无损迁移缺失的
+/// 偏好设置、作者缓存和自定义配色方案到 `com.arnochenfx.loreclient`。
+/// 绝不覆盖目标目录已有文件，也绝不修改或删除旧目录数据。
+fn migrate_legacy_tauri_config_in_base(base_config_dir: &Path) {
+    let legacy_dir = base_config_dir.join(LEGACY_TAURI_CONFIG_DIR_NAME);
+    let target_dir = base_config_dir.join(CURRENT_CONFIG_DIR_NAME);
+    if !legacy_dir.is_dir() {
+        return;
+    }
+
+    let target_prefs = target_dir.join("client-preferences.json");
+    if !target_prefs.exists() {
+        let legacy_prefs = legacy_dir.join("client-preferences.json");
+        if fs::symlink_metadata(&legacy_prefs).is_ok_and(|meta| meta.file_type().is_file()) {
+            if let Ok(raw) = fs::read(&legacy_prefs) {
+                if let Some(converted) = convert_legacy_tauri_preferences(&raw) {
+                    if let Ok(encoded) = serde_json::to_vec_pretty(&converted) {
+                        if fs::create_dir_all(&target_dir).is_ok() {
+                            let _ =
+                                crate::atomic_file::write_file_atomically(&target_prefs, &encoded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let target_cache = target_dir.join("revision-author-cache.json");
+    if !target_cache.exists() {
+        let legacy_cache = legacy_dir.join("revision-author-cache.json");
+        if fs::symlink_metadata(&legacy_cache).is_ok_and(|meta| meta.file_type().is_file()) {
+            if let Ok(bytes) = fs::read(&legacy_cache) {
+                if fs::create_dir_all(&target_dir).is_ok() {
+                    let _ = crate::atomic_file::write_file_atomically(&target_cache, &bytes);
+                }
+            }
+        }
+    }
+
+    let legacy_schemes = legacy_dir.join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME);
+    if let Ok(entries) = fs::read_dir(&legacy_schemes) {
+        let target_schemes = target_dir.join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file()
+                || path.extension().and_then(|ext| ext.to_str()) != Some("json")
+            {
+                continue;
+            }
+            let destination = target_schemes.join(entry.file_name());
+            if destination.exists() {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&path) {
+                if fs::create_dir_all(&target_schemes).is_ok() {
+                    let _ = crate::atomic_file::write_file_atomically(&destination, &bytes);
+                }
+            }
+        }
+    }
+}
+
 fn preferences_path() -> Result<PathBuf, LoreCommandError> {
     Ok(config_directory()?.join("client-preferences.json"))
 }
 
 pub fn config_directory() -> Result<PathBuf, LoreCommandError> {
-    directories::BaseDirs::new()
-        .map(|dirs| dirs.config_dir().join("com.arnochenfx.loreclient"))
+    let base = directories::BaseDirs::new()
+        .map(|dirs| dirs.config_dir().to_path_buf())
         .ok_or_else(|| {
             LoreCommandError::new(
                 "reader_preferences_unavailable",
                 "No application configuration directory",
             )
-        })
+        })?;
+    LEGACY_TAURI_MIGRATED.call_once(|| migrate_legacy_tauri_config_in_base(&base));
+    Ok(base.join(CURRENT_CONFIG_DIR_NAME))
 }
 
 fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
@@ -870,6 +1143,160 @@ mod tests {
         ] {
             assert_eq!(check_status(status, &[]).unwrap_err().code, code);
         }
+    }
+
+    #[test]
+    fn migrates_legacy_tauri_config_non_destructively() {
+        let base = tempfile::tempdir().unwrap();
+        let legacy = base.path().join(LEGACY_TAURI_CONFIG_DIR_NAME);
+        let target = base.path().join(CURRENT_CONFIG_DIR_NAME);
+        fs::create_dir_all(legacy.join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME)).unwrap();
+
+        let repo_root = base.path().join("sample-repo");
+        let repo_path = repo_root.to_string_lossy().into_owned();
+        let legacy_prefs = serde_json::json!({
+            "version": 5,
+            "theme": "dark",
+            "language": "zh-CN",
+            "automaticallyCheckForUpdates": false,
+            "defaultIdentity": "Studio <studio@example.com>",
+            "branchSidebarVisible": false,
+            "workspaceLayout": { "sidebarWidth": 260, "inspectorWidth": 640 },
+            "inspectorTab": "files",
+            "localChangesView": "tree",
+            "localChangesStagedView": "flat",
+            "localChangesStageSplit": 0.62,
+            "localChangesCommitMessageHeight": 120,
+            "localChangesCollapsedDirectories": [
+                { "repositoryPath": repo_path, "unstaged": ["assets"], "staged": [] }
+            ],
+            "localChangesDiffVisible": false,
+            "revisionChangesView": "flat",
+            "revisionChangesBrowserWidth": 280,
+            "revisionChangesDiffVisible": true,
+            "binaryDiffVisible": false,
+            "binaryPreviewLimitMib": 32.5,
+            "revisionHistoryLaneMode": "graph",
+            "revisionHistoryShowAuthor": false,
+            "revisionHistoryShowTime": true,
+            "diff": {
+                "contextLines": 5,
+                "diffStyle": "split",
+                "expandFullFile": true,
+                "ignoreWhitespaceEol": true,
+                "ignoreWhitespaceInline": false,
+                "darkColorScheme": "tokyo-night",
+                "lightColorScheme": "github-light"
+            },
+            "externalDiffTools": [{
+                "id": "diff-code",
+                "kind": "vscode",
+                "name": "VS Code",
+                "executable": "code",
+                "arguments": ["--diff", "{before}", "{after}"],
+                "primary": true
+            }],
+            "externalMergeTools": [],
+            "authAccountBindings": [{
+                "repositoryPath": repo_path,
+                "authUrl": "https://auth.example.com",
+                "userId": "user-1"
+            }],
+            "repositoryTabCustomizations": [{
+                "repositoryPath": repo_path,
+                "color": "#78a4ff",
+                "icon": "gamepad"
+            }],
+            "repositoryPaths": [repo_path],
+            "activeRepositoryPath": repo_path
+        });
+        let legacy_bytes = serde_json::to_vec_pretty(&legacy_prefs).unwrap();
+        fs::write(legacy.join("client-preferences.json"), &legacy_bytes).unwrap();
+        fs::write(
+            legacy.join("revision-author-cache.json"),
+            b"{\"entries\":1}",
+        )
+        .unwrap();
+        fs::write(
+            legacy
+                .join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME)
+                .join("custom-dark.json"),
+            b"{\"name\":\"Custom Dark\"}",
+        )
+        .unwrap();
+
+        migrate_legacy_tauri_config_in_base(base.path());
+
+        let migrated_raw = fs::read(target.join("client-preferences.json")).unwrap();
+        let migrated = decode_preferences(&migrated_raw).unwrap();
+        assert_eq!(migrated.theme, "dark");
+        assert_eq!(migrated.language.as_deref(), Some("zh-CN"));
+        assert!(!migrated.sidebar);
+        assert!(migrated.split);
+        assert_eq!(migrated.inspector, "files");
+        assert!(!migrated.tree);
+        assert_eq!(migrated.sidebar_width, 260.0);
+        assert_eq!(migrated.inspector_width, 640.0);
+        assert_eq!(migrated.files_width, 280.0);
+        assert_eq!(migrated.last_root.as_deref(), Some(repo_path.as_str()));
+
+        let desktop = migrated.desktop.unwrap();
+        assert_eq!(desktop.identity, "Studio <studio@example.com>");
+        assert_eq!(desktop.auto_check_updates, Some(false));
+        assert_eq!(desktop.stage_split, 0.62);
+        assert_eq!(desktop.context_lines, 5);
+        assert!(desktop.expand_full_file);
+        assert_eq!(desktop.ignore_whitespace_eol, Some(true));
+        assert_eq!(desktop.ignore_whitespace_inline, Some(false));
+        assert_eq!(desktop.dark_color_scheme, "tokyo-night");
+        assert_eq!(desktop.light_color_scheme, "github-light");
+        assert!(!desktop.binary_diff);
+        assert_eq!(desktop.binary_limit, 32.5);
+        assert!(!desktop.flat_history);
+        assert!(desktop.hide_author);
+        assert!(!desktop.hide_time);
+        assert_eq!(desktop.local_tree, Some(true));
+        assert_eq!(desktop.local_staged_tree, Some(false));
+        assert_eq!(desktop.local_changes_diff_visible, Some(false));
+        assert_eq!(desktop.revision_changes_diff_visible, Some(true));
+        assert_eq!(desktop.local_changes_commit_message_height, Some(120.0));
+        assert_eq!(desktop.open_roots, vec![repo_path.clone()]);
+        assert_eq!(desktop.bindings.len(), 1);
+        assert_eq!(desktop.external_diff_tools.as_ref().map(Vec::len), Some(1));
+        assert_eq!(desktop.external_merge_tools.as_ref().map(Vec::len), Some(0));
+        assert_eq!(desktop.repository_tab_customizations.len(), 1);
+        assert_eq!(desktop.local_changes_collapsed_directories.len(), 1);
+
+        // 旧版 Tauri 目录必须保持原样不被删除或改写。
+        assert_eq!(
+            fs::read(legacy.join("client-preferences.json")).unwrap(),
+            legacy_bytes
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("revision-author-cache.json")).unwrap(),
+            "{\"entries\":1}"
+        );
+        assert_eq!(
+            fs::read_to_string(
+                target
+                    .join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME)
+                    .join("custom-dark.json")
+            )
+            .unwrap(),
+            "{\"name\":\"Custom Dark\"}"
+        );
+
+        // 目标目录已有文件绝不能被再次迁移覆盖。
+        fs::write(
+            target.join("revision-author-cache.json"),
+            b"{\"entries\":9}",
+        )
+        .unwrap();
+        migrate_legacy_tauri_config_in_base(base.path());
+        assert_eq!(
+            fs::read_to_string(target.join("revision-author-cache.json")).unwrap(),
+            "{\"entries\":9}"
+        );
     }
 }
 
