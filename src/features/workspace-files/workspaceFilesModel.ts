@@ -208,3 +208,8 @@ export function buildDemoDirectoryEntries(
 
   return [...entries.values()].sort(compareWorkspaceEntries)
 }
+
+/** 判断仓库相对路径是否为 Markdown 文档，用于浏览页提供渲染预览/原文切换。 */
+export function isMarkdownFilePath(path: string): boolean {
+  return /\.(?:md|markdown|mdown|mkd|mdx)$/i.test(path.trim())
+}

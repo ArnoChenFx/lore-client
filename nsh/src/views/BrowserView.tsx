@@ -1,10 +1,12 @@
-import { List, Text, View, computed, signal, token, effect, cleanup, type ListRef, type ViewRef } from 'nsh'
+import { List, Scroll, Text, View, computed, signal, token, effect, cleanup, type ListRef, type ViewRef } from 'nsh'
+import { TextView } from 'nsh/base'
 
 import {
   collectDirectoriesWithChanges,
   createDirectoryProjection,
   indexTrackedPaths,
   indexWorkspaceChanges,
+  isMarkdownFilePath,
   matchingWorkspacePaths,
   resolveWorkspaceTrackingState,
   type WorkspaceFileNode,
@@ -245,6 +247,7 @@ export function BrowserView(p: { ui: UI }) {
     )
   }
   const fileMenuAnchor = signal<ViewRef | null>(null)
+  const markdownRendered = signal(true)
   function keypress(key: string) {
     const items = rows()
     const i = items.findIndex((item) => item.entry.path === focused())
@@ -507,6 +510,16 @@ export function BrowserView(p: { ui: UI }) {
                     </Text>
                   </View>
                   <View class="gap-1 flex-row items-center">
+                    <If when={isMarkdownFilePath(path()) && !file().deletedOnly && !asset()}>
+                      <Action
+                        id="toggle-markdown-mode"
+                        glyph={markdownRendered() ? 'code' : 'eye'}
+                        label={t(markdownRendered() ? 'markdownSourceMode' : 'markdownPreviewMode')}
+                        hint={t(markdownRendered() ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
+                        active={markdownRendered()}
+                        onPress={() => markdownRendered.set(!markdownRendered())}
+                      />
+                    </If>
                     <If when={file().change}>
                       <Action
                         id="show-change"
@@ -569,7 +582,46 @@ export function BrowserView(p: { ui: UI }) {
                                     <View class="flex-1">
                                       <If
                                         when={text.loading()}
-                                        else={<CodeView ui={ui} content={text.value() ?? ''} filePath={path()} />}
+                                        else={
+                                          <If
+                                            when={isMarkdownFilePath(path()) && markdownRendered()}
+                                            else={<CodeView ui={ui} content={text.value() ?? ''} filePath={path()} />}
+                                          >
+                                            <Scroll
+                                              style={{ flex: 1, backgroundColor: token('panel') }}
+                                              contentStyle={{ paddingHorizontal: 24, paddingVertical: 18 }}
+                                            >
+                                              <TextView
+                                                testID="markdown-preview"
+                                                markdown={text.value() ?? ''}
+                                                selectable
+                                                links="report"
+                                                renderImage={(img) => (
+                                                  <Text style={{ fontSize: 12, color: token('muted-foreground') }}>
+                                                    {img.alt ? `[${img.alt}]` : ''}
+                                                  </Text>
+                                                )}
+                                                styles={{
+                                                  root: { fontSize: 13, lineHeight: 22, color: token('foreground') },
+                                                  paragraph: { fontSize: 13, lineHeight: 22, color: token('soft') },
+                                                  heading: { color: token('foreground'), fontWeight: '600' },
+                                                  code: {
+                                                    fontFamily: 'monospace',
+                                                    fontSize: 12,
+                                                    backgroundColor: token('subtle')
+                                                  },
+                                                  codeBlock: {
+                                                    backgroundColor: token('subtle'),
+                                                    borderColor: token('border')
+                                                  },
+                                                  codeBlockCode: { fontFamily: 'monospace', fontSize: 12 },
+                                                  link: { color: token('brand') },
+                                                  blockquote: { borderColor: token('lineStrong') }
+                                                }}
+                                              />
+                                            </Scroll>
+                                          </If>
+                                        }
                                       >
                                         <Note text={word('loading')} />
                                       </If>

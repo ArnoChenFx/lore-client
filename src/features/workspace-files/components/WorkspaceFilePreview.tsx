@@ -1,4 +1,6 @@
 import {
+  Code,
+  Eye,
   FileCode2,
   FileWarning,
   FolderOpen,
@@ -10,6 +12,8 @@ import {
 } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import Markdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 
 import { useClientPreferences } from '../../../hooks/useClientPreferences'
 import { resolveTheme } from '../../../hooks/useTheme'
@@ -31,7 +35,21 @@ import {
   type BinaryDiffPreviewView
 } from '../../../shared/ui'
 import type { ApplicationMode, ChangeFile, LoreFileLock, WorkspaceDirectoryEntry } from '../../../types'
-import type { WorkspaceTrackingState } from '../workspaceFilesModel'
+import { isMarkdownFilePath, type WorkspaceTrackingState } from '../workspaceFilesModel'
+
+/** Markdown 文件预览保持与修订说明相同的安全边界：禁用原始 HTML，图片不发起外部请求。 */
+const workspaceMarkdownComponents: Components = {
+  a({ children, href, title }) {
+    return (
+      <a href={href} title={title} target="_blank" rel="noopener noreferrer">
+        {children}
+      </a>
+    )
+  },
+  img({ alt }) {
+    return alt ? <span className="workspace-file-preview__markdown-image-alt">[{alt}]</span> : null
+  }
+}
 
 interface WorkspaceFilePreviewProps {
   applicationMode: ApplicationMode
@@ -68,6 +86,7 @@ export function WorkspaceFilePreview({
 }: WorkspaceFilePreviewProps) {
   const { t } = useTranslation()
   const { preferences } = useClientPreferences()
+  const [markdownRendered, setMarkdownRendered] = useState(true)
   const [loaded, setLoaded] = useState<LoadedPreview | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<unknown>(null)
@@ -193,6 +212,8 @@ export function WorkspaceFilePreview({
       : trackingState === 'local'
         ? 'is-local'
         : ''
+  const isMarkdown = isMarkdownFilePath(file.path)
+  const canToggleMarkdown = isMarkdown && change?.status !== 'deleted' && loaded?.kind === 'text'
 
   return (
     <aside className="workspace-file-preview" aria-label={file.name}>
@@ -216,6 +237,18 @@ export function WorkspaceFilePreview({
               <LockKeyhole size={12} />
               <span>{fileLockOwnerLabel(fileLock.owner)}</span>
             </span>
+          )}
+          {canToggleMarkdown && (
+            <TextButton
+              title={t(markdownRendered ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
+              aria-label={t(markdownRendered ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
+              aria-pressed={markdownRendered}
+              className={markdownRendered ? 'is-active' : undefined}
+              onClick={() => setMarkdownRendered((value) => !value)}
+            >
+              {markdownRendered ? <Code size={13} /> : <Eye size={13} />}
+              <span>{t(markdownRendered ? 'markdownSourceMode' : 'markdownPreviewMode')}</span>
+            </TextButton>
           )}
           {change && onViewInChanges && (
             <TextButton
@@ -296,15 +329,23 @@ export function WorkspaceFilePreview({
 
         {!loading && !error && loaded?.kind === 'text' && (
           <div className="workspace-file-preview__code-wrap">
-            <LazyViewBoundary
-              load={loadTextCodeView}
-              resetKey={file.path}
-              viewProps={{
-                content: loaded.content,
-                filePath: file.path,
-                themeType: resolveTheme(preferences.theme)
-              }}
-            />
+            {isMarkdown && markdownRendered ? (
+              <article className="workspace-file-preview__markdown">
+                <Markdown remarkPlugins={[remarkGfm]} components={workspaceMarkdownComponents} skipHtml>
+                  {loaded.content}
+                </Markdown>
+              </article>
+            ) : (
+              <LazyViewBoundary
+                load={loadTextCodeView}
+                resetKey={file.path}
+                viewProps={{
+                  content: loaded.content,
+                  filePath: file.path,
+                  themeType: resolveTheme(preferences.theme)
+                }}
+              />
+            )}
           </div>
         )}
       </div>

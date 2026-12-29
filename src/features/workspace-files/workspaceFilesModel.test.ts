@@ -5,6 +5,7 @@ import {
   buildDemoDirectoryEntries,
   createDirectoryProjection,
   indexTrackedPaths,
+  isMarkdownFilePath,
   matchingWorkspacePaths,
   collectDirectoriesWithChanges,
   mergeDirectoryEntriesWithChanges,
@@ -178,5 +179,14 @@ describe('workspaceFilesModel', () => {
     // HEAD 文件树未加载完成时保持 unknown，避免误将受跟踪文件标为仅本地。
     expect(resolveWorkspaceTrackingState(trackedFile, null, dirtyDirs)).toBe('unknown')
     expect(resolveWorkspaceTrackingState(modifiedFile, null, dirtyDirs)).toBe('changed')
+  })
+
+  it('detects Markdown file extensions case-insensitively', () => {
+    expect(isMarkdownFilePath('README.md')).toBe(true)
+    expect(isMarkdownFilePath('docs/zh-CN/04-guide.MD')).toBe(true)
+    expect(isMarkdownFilePath('notes/design.markdown')).toBe(true)
+    expect(isMarkdownFilePath('docs/component.mdx')).toBe(true)
+    expect(isMarkdownFilePath('src/main.zig')).toBe(false)
+    expect(isMarkdownFilePath('shaders/water.gdshader')).toBe(false)
   })
 })
