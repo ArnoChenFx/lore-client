@@ -20,7 +20,7 @@ import {
 import type { ChangeFile, ConflictSession } from '../types'
 import { DiffControls, FieldInput, Check } from '../ui/controls'
 import { Tool, Icon, Filter, Count, Badge } from '../ui/Surface'
-import { Action, Hint, Note, scrollListItemIntoView, type UI } from '../ui/ui'
+import { Action, Hint, Note, type UI } from '../ui/ui'
 import { ConflictView } from './ConflictView'
 import { AssetComparison, TextPatch, useRead, type FullFileDiffSource } from './Preview'
 
@@ -238,25 +238,21 @@ export function ChangesView(p: { ui: UI }) {
       return next
     })
     const list = signal<ListRef | null>(null)
-    const rowRefs = new Map<string, ViewRef>()
-    // 仅在选中的目标文件 ID 真正切换时才滚入视口；刷新或另一分区变动时不回拉用户已滚动的位置。
-    const targetId = computed(() => {
-      const target = primary()
-      return target && target.staged === staged ? target.id : ''
-    })
-    let lastScrolledId = ''
+    // 仅在跨视图定向聚焦（如“在更改中查看”或冲突聚焦）时自动滚入视口；
+    // 鼠标点击、多选、右击与刷新绝不自动移动滚动条。
+    let lastFocusedId = ''
     effect(() => {
-      const id = targetId()
+      const id = desk.fileFocus()
       if (!id || sectionClosed()) {
-        if (!id) lastScrolledId = ''
+        if (!id) lastFocusedId = ''
         return
       }
-      if (id === lastScrolledId) return
+      if (id === lastFocusedId) return
       const currentRows = rows()
       const i = currentRows.findIndex((row) => row.file?.id === id)
       if (i >= 0) {
-        lastScrolledId = id
-        void scrollListItemIntoView(list(), rowRefs.get(currentRows[i].id), i, 0.6)
+        lastFocusedId = id
+        list()?.scrollToIndex({ index: i, viewPosition: 0.5, animated: false })
       }
     })
     const prefix = staged ? 'staged' : 'unstaged'
@@ -416,12 +412,14 @@ export function ChangesView(p: { ui: UI }) {
                     : e.key === 'ArrowDown'
                       ? i + 1
                       : -1
-            if (rows()[next]) select(staged, rows()[next], false, e.modifiers.shift, false)
+            if (rows()[next]) {
+              select(staged, rows()[next], false, e.modifiers.shift, false)
+              list()?.scrollToIndex({ index: next, viewPosition: 0.5, animated: false })
+            }
           }}
         >
           {(row) => (
             <View
-              ref={(ref) => rowRefs.set(row().id, ref)}
               class="flex-row items-stretch"
               onMouseEnter={() => hover.set(row().id)}
               onMouseLeave={() => hover.set('')}

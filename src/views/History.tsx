@@ -18,7 +18,7 @@ import {
 import { Author } from '../ui/Author'
 import { Check, FieldInput } from '../ui/controls'
 import { Menu, Tool, Icon, Filter, type Tone } from '../ui/Surface'
-import { Action, Hint, Note, scrollListItemIntoView, type UI } from '../ui/ui'
+import { Action, Hint, Note, type UI } from '../ui/ui'
 import { Graph } from './Graph'
 
 export function History(props: { ui: UI }) {
@@ -140,12 +140,23 @@ export function History(props: { ui: UI }) {
     return data.map((item, i) => ({ ...item, layout: graph.rows[i], lanes: graph.laneCount }))
   })
   const list = signal<ListRef | null>(null)
-  const rowRefs = new Map<string, ViewRef>()
+  // 鼠标点击/右击列表行时该行已在视口内，不自动移动滚动条；仅在键盘导航或跨面板定位修订时滚入视口。
+  let suppressScrollRevision = ''
+  let lastScrolledRevision = ''
   effect(() => {
     const id = active()
-    const data = filtered()
-    const index = data.findIndex((item) => item.entry.revision === id)
-    if (index >= 0) void scrollListItemIntoView(list(), id ? rowRefs.get(id) : undefined, index, 0.4)
+    if (!id) {
+      lastScrolledRevision = ''
+      return
+    }
+    if (id === lastScrolledRevision) return
+    lastScrolledRevision = id
+    if (id === suppressScrollRevision) {
+      suppressScrollRevision = ''
+      return
+    }
+    const index = filtered().findIndex((item) => item.entry.revision === id)
+    if (index >= 0) list()?.scrollToIndex({ index, viewPosition: 0.4, animated: false })
   })
   function navigate(key: string) {
     const data = filtered()
@@ -161,7 +172,10 @@ export function History(props: { ui: UI }) {
             : key === 'ArrowDown'
               ? Math.min(index + 1, data.length - 1)
               : -1
-    if (next >= 0) void controller.selectRevision(data[next].entry)
+    if (next >= 0) {
+      suppressScrollRevision = ''
+      void controller.selectRevision(data[next].entry)
+    }
   }
   const now = ui.desk.now
   function relative(stamp: number | null) {
@@ -579,7 +593,6 @@ export function History(props: { ui: UI }) {
       >
         {(row) => (
           <View
-            ref={(ref) => rowRefs.set(row().entry.revision, ref)}
             class="flex-row items-center"
             testID={'revision-' + row().entry.revision}
             role="button"
@@ -599,6 +612,7 @@ export function History(props: { ui: UI }) {
             }}
             hoverStyle={{ backgroundColor: token('hover') }}
             onContextMenu={(e) => {
+              suppressScrollRevision = row().entry.revision
               void controller.selectRevision(row().entry)
               ui.desk.context({ revision: row().entry }, e.pagePosition)
             }}
@@ -613,7 +627,10 @@ export function History(props: { ui: UI }) {
                   { revision: row().entry.revision, branch },
                   branch ? ['revision', 'branch'] : ['revision']
                 )
-              } else void controller.selectRevision(row().entry)
+              } else {
+                suppressScrollRevision = row().entry.revision
+                void controller.selectRevision(row().entry)
+              }
             }}
           >
             <Graph

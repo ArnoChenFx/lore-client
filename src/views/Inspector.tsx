@@ -21,7 +21,7 @@ import type { NativeReaderChange, NativeReaderFile, NativeReaderPreferences } fr
 import { Author } from '../ui/Author'
 import { DiffControls } from '../ui/controls'
 import { Badge, Count, Icon, Filter, Tool } from '../ui/Surface'
-import { Action, Hint, Note, scrollListItemIntoView, type UI, type Label } from '../ui/ui'
+import { Action, Hint, Note, type UI, type Label } from '../ui/ui'
 import { AssetComparison, TextPatch, type FullFileDiffSource } from './Preview'
 
 const tabs = {
@@ -117,7 +117,9 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
     return counts
   })
   const list = signal<ListRef | null>(null)
-  const rowRefs = new Map<string, ViewRef>()
+  // 鼠标点击/右击当前可见项时不自动移动滚动条；仅在跨视图定位或键盘导航时滚入视口。
+  let suppressScrollPath = ''
+  let lastScrolledId = ''
   const key = () => JSON.stringify([desk.root(), state().revision?.revision, p.changes ? 'changes' : 'files'])
   const selected = computed(() => {
     const saved = desk.revisionSelection()
@@ -158,7 +160,6 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
         rows.push({ id: 'file:' + file.path, name: file.path, path: file.path, folder: false, file, depth: 0 })
     return { folders, rows, paths: rows.filter((row) => !row.folder).map((row) => row.path) }
   })
-  let lastScrolledId = ''
   effect(() => {
     const id = selected().primary
     if (!id) {
@@ -166,11 +167,13 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
       return
     }
     if (id === lastScrolledId) return
-    const index = projection().rows.findIndex((row) => !row.folder && row.path === id)
-    if (index >= 0) {
-      lastScrolledId = id
-      void scrollListItemIntoView(list(), rowRefs.get('file:' + id), index, 0.5)
+    lastScrolledId = id
+    if (id === suppressScrollPath) {
+      suppressScrollPath = ''
+      return
     }
+    const index = projection().rows.findIndex((row) => !row.folder && row.path === id)
+    if (index >= 0) list()?.scrollToIndex({ index, viewPosition: 0.5, animated: false })
   })
   function toggle(path: string) {
     const next = new Set(collapsed())
@@ -187,6 +190,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   }
   const treeActionAnchor = signal<ViewRef | null>(null)
   function menu(path: string, point?: MenuAnchor, align?: 'start' | 'end') {
+    suppressScrollPath = path
     const selection = selectChangeContext(selected().paths, path)
     const paths = selection.selectedIds.filter((id) => byPath().has(id))
     update(paths, path, path)
@@ -201,10 +205,12 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
       align
     )
   }
-  function pick(path: string, toggle: boolean, range: boolean) {
+  function pick(path: string, toggle: boolean, range: boolean, fromPointer = false) {
     const old = selected()
     const next = selectChangeFile(projection().paths, old.paths, path, old.anchor, { toggle, range })
-    update(next.selectedIds, next.selectedIds.includes(path) ? path : (next.selectedIds.at(-1) ?? ''), next.anchorId)
+    const primaryPath = next.selectedIds.includes(path) ? path : (next.selectedIds.at(-1) ?? '')
+    if (fromPointer) suppressScrollPath = primaryPath
+    update(next.selectedIds, primaryPath, next.anchorId)
   }
   return (
     <View class="flex-1">
@@ -324,7 +330,6 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
       >
         {(row) => (
           <View
-            ref={(ref) => rowRefs.set(row().id, ref)}
             class="gap-1 px-2 flex-row items-center"
             role="button"
             focusable
@@ -366,7 +371,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
             onPress={(e) => {
               if (row().folder) toggle(row().path)
               else {
-                pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift)
+                pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift, true)
                 if (!p.changes && e.clickCount === 2) {
                   const changed = state().changes?.find((c) => c.path === row().path)
                   if (changed) {
