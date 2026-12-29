@@ -20,22 +20,7 @@ pub async fn lore_commit(
     }
 
     run_lore_task(operation_context, move || {
-        /*
-         * Lore 自身的显式 global identity 优先于仓库配置，因此不能直接把客户端
-         * 默认值塞进去。这里先从磁盘解析仓库配置，只有仓库值不存在时才采用默认值，
-         * 再把最终值显式传给本次调用，确保身份优先级不会受在线认证缓存影响。
-         */
-        let mut globals = global_args(&repository_path)?;
-        /*
-         * 受保护远端的显式绑定必须保留：固定 Lore 版本用同一个 identity 选择 JWT
-         * 并写入 Revision 创建者。未绑定仓库继续沿用“仓库 identity > 客户端默认”
-         * 的离线提交规则。
-         */
-        if globals.identity.is_empty() {
-            let commit_identity =
-                resolve_commit_identity(&repository_path, default_identity.as_deref())?;
-            globals.identity = commit_identity.into();
-        }
+        let globals = commit_globals(&repository_path, default_identity.as_deref())?;
         run_operation("revision.commit", move |callback| {
             lore::runtime().block_on(lore::revision::commit(
                 globals,

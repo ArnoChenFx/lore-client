@@ -2701,6 +2701,61 @@ fn git_style_author_and_email_pass_through_as_single_lore_identity() {
 }
 
 #[test]
+fn commit_globals_prefers_configured_author_identity_over_bound_auth_user_id() {
+    let _operation_scope = test_operation_scope();
+    let (repository_path, _cleanup) = create_configuration_test_repository(
+        "commit-globals-precedence",
+        "identity = \"ArnoChen <arnochen101@gmail.com>\"\nremote_url = \"lore://127.0.0.1:41337\"\n",
+    );
+    let binding_key = repository_binding_key(&repository_path);
+    auth_account_bindings()
+        .lock()
+        .expect("The auth binding store should be writable")
+        .insert(
+            binding_key.clone(),
+            BoundAuthAccount {
+                user_id: "2".to_owned(),
+                auth_url: "https://auth.example.com".to_owned(),
+            },
+        );
+    let path_str = repository_path.to_string_lossy().into_owned();
+
+    // 1. 仓库配置了作者身份时，即使绑定了认证账户，commit 仍必须优先使用仓库身份。
+    let with_repo_identity = commit_globals(&path_str, Some("Default <default@example.com>"))
+        .expect("Repository identity should override bound auth user ID for local commits");
+    assert_eq!(
+        with_repo_identity.identity.as_str(),
+        "ArnoChen <arnochen101@gmail.com>"
+    );
+
+    // 2. 仓库未配置作者身份时，优先使用客户端默认身份，而不是绑定账户的数字 user_id。
+    update_repository_configuration(&repository_path, "", "lore://127.0.0.1:41337").unwrap();
+    let with_default_identity = commit_globals(&path_str, Some("Default <default@example.com>"))
+        .expect("Client default identity should override bound auth user ID");
+    assert_eq!(
+        with_default_identity.identity.as_str(),
+        "Default <default@example.com>"
+    );
+
+    // 3. 仓库与客户端默认身份均留空时，才回退使用绑定的认证账户 ID。
+    let fallback_to_bound = commit_globals(&path_str, None)
+        .expect("Bound auth account should remain fallback when no author identity is configured");
+    assert_eq!(fallback_to_bound.identity.as_str(), "2");
+
+    // 4. 解除绑定后三者全空，必须返回 commit_identity_missing。
+    auth_account_bindings()
+        .lock()
+        .expect("The auth binding store should be writable")
+        .remove(&binding_key);
+    assert_eq!(
+        commit_globals(&path_str, None)
+            .expect_err("Missing all identities must fail")
+            .code,
+        "commit_identity_missing"
+    );
+}
+
+#[test]
 fn repository_configuration_edit_preserves_unknown_tables_and_comments() {
     let _operation_scope = test_operation_scope();
     let (repository_path, _cleanup) = create_configuration_test_repository(

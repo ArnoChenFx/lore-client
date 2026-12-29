@@ -30,6 +30,27 @@ pub(super) fn resolve_commit_identity(
     ))
 }
 
+/// 为本地提交/修订消息改写解析最终 `globals`：
+/// `revision.commit` 与 `revision.amend` 均为纯本地写操作，不向远端请求 JWT，
+/// 因此必须按“仓库 `identity` > 客户端默认 `identity` > 绑定认证账户 `user_id` > 结构化失败”
+/// 决定写入修订元数据的作者身份，避免已绑定账户的 `user_id`（如数字 ID）静默覆盖用户配置的作者名与邮箱。
+pub(super) fn commit_globals(
+    repository_path: &str,
+    default_identity: Option<&str>,
+) -> Result<LoreGlobalArgs, LoreCommandError> {
+    let mut globals = global_args(repository_path)?;
+    let bound_identity = globals.identity.to_string();
+    let commit_identity = match resolve_commit_identity(repository_path, default_identity) {
+        Ok(identity) => identity,
+        Err(error) if error.code == "commit_identity_missing" && !bound_identity.is_empty() => {
+            bound_identity
+        }
+        Err(error) => return Err(error),
+    };
+    globals.identity = commit_identity.into();
+    Ok(globals)
+}
+
 /// 将可能较重的 Lore 调用移出 Tauri IPC 执行线程。
 pub(super) async fn run_lore_task<T>(
     operation_context: OperationContext,

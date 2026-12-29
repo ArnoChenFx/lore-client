@@ -588,7 +588,11 @@ pub async fn lore_revision_amend(
                 "Only the current branch LATEST revision can be amended safely",
             ));
         }
-        let globals = global_args(&repository_path)?;
+        let mut globals = global_args(&repository_path)?;
+        // 本地改写最新修订消息时优先沿用仓库显式配置的作者身份，避免绑定账户 ID 覆盖作者。
+        if let Ok(identity) = resolve_commit_identity(&repository_path, None) {
+            globals.identity = identity.into();
+        }
         run_operation("revision.amend", move |callback| {
             lore::runtime().block_on(lore::revision::amend(
                 globals,
