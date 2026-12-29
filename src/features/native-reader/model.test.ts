@@ -185,6 +185,24 @@ describe('native repository reader', () => {
     expect(diff).not.toHaveBeenCalled()
   })
 
+  it('preserves loaded inspector changes and patch when refreshing the same repository and revision', async () => {
+    const changes = mock(async () => [text])
+    const diff = mock(async (root: string, target: string, path: string) => ({
+      path,
+      binary: false,
+      patch: root + '-' + target
+    }))
+    const { app, read } = await fixture({ changes, diff })
+    await app.open('project')
+    expect(changes).toHaveBeenCalledTimes(1)
+    expect(diff).toHaveBeenCalledTimes(1)
+    const initialPatch = read().patch
+    await app.open('project')
+    expect(changes).toHaveBeenCalledTimes(1)
+    expect(diff).toHaveBeenCalledTimes(1)
+    expect(read().patch).toBe(initialPatch)
+  })
+
   it('maps native failures to stable codes without returning demo content', async () => {
     const bind = async () => JSON.stringify({ Err: { code: 'reader_permission_denied', message: 'native details' } })
     const api = nativeReader({

@@ -9,29 +9,78 @@ import type { StructuredAssetPreview as StructuredAssetPreviewData } from '../ty
 import { Icon } from '../ui/Surface'
 import { Action, Note, type Label, type UI } from '../ui/ui'
 
+/** 快速 32 位 FNV-1a 内容签名，用于精准判断文本/补丁正文是否变化，避免仅截前缀漏判或内容未变时误重算高亮。 */
+export function textSignature(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `${text.length}:${(hash >>> 0).toString(16)}`
+}
+
+export interface UseReadOptions<T> {
+  /**
+   * 身份键：当 source 变化但身份键未变时（如同文件刷新、调整 diff 选项），
+   * 在新请求返回前保留上一份结果且不进入 loading 态，避免卸载预览/差异控件导致闪烁；
+   * 切换文件或工作区时身份键变化，仍会立即清空旧内容防止串显。
+   */
+  keepPreviousKey?: () => unknown
+  /** 可选内容等价比较：刷新结果与当前展示一致时复用旧引用，避免下游重渲染与高亮闪烁。 */
+  equals?: (prev: T, next: T) => boolean
+}
+
 /** 所有可变配置在读取时取值，切换工作区、页码或刷新后不显示先前文件的内容。 */
-export function useRead<K, T>(source: () => K | null, load: (input: K, active: () => boolean) => Promise<T>) {
+export function useRead<K, T>(
+  source: () => K | null,
+  load: (input: K, active: () => boolean) => Promise<T>,
+  options?: UseReadOptions<T>
+) {
   const active = computed(source)
-  const result = signal<{ input: K; value?: T; error?: string } | null>(null)
+  const keepKey = options?.keepPreviousKey ? computed(options.keepPreviousKey) : null
+  const result = signal<{ input: K; identity?: unknown; value?: T; error?: string } | null>(null)
   effect(() => {
     const input = active()
     if (input === null) return
+    const identity = keepKey ? keepKey() : undefined
     let disposed = false
     void Promise.resolve()
       .then(() => load(input, () => !disposed))
       .then(
         (value) => {
-          if (!disposed) result.set({ input, value })
+          if (disposed) return
+          const prev = result()
+          if (
+            prev &&
+            prev.error === undefined &&
+            prev.value !== undefined &&
+            (!keepKey || prev.identity === identity) &&
+            options?.equals?.(prev.value, value)
+          ) {
+            result.set({ input, identity, value: prev.value })
+            return
+          }
+          result.set({ input, identity, value })
         },
         (error) => {
-          if (!disposed) result.set({ input, error: failure(error) })
+          if (!disposed) result.set({ input, identity, error: failure(error) })
         }
       )
     return () => {
       disposed = true
     }
   })
-  const state = () => (result()?.input === active() ? result() : null)
+  const state = () => {
+    const current = active()
+    if (current === null) return null
+    const latest = result()
+    if (!latest) return null
+    if (latest.input === current) return latest
+    if (keepKey && latest.identity === keepKey() && latest.value !== undefined && latest.error === undefined) {
+      return latest
+    }
+    return null
+  }
   return { value: () => state()?.value, loading: () => active() !== null && !state(), error: () => state()?.error }
 }
 
@@ -567,7 +616,8 @@ function Pane(p: {
     async (_, active) => {
       const o = p.ui.desk.options()
       const metadataOnly = p.standalone ? false : !o.binaryDiff
-      if (active()) p.report(undefined)
+      // 仅在首次加载（尚无已展示内容）时清空摘要，同文件刷新保留现有大小摘要避免闪烁。
+      if (active() && !displayed()) p.report(undefined)
       const value = await p.ui.gateway.preview(
         p.ui.desk.root(),
         p.side.path,
@@ -590,7 +640,24 @@ function Pane(p: {
   // 刷新或翻页期间继续保留上一份已完成内容，避免文件状态变化让预览区域整块闪烁。
   effect(() => {
     const value = request.value()
-    if (value) displayed.set(value)
+    if (!value) return
+    const prev = displayed()
+    if (
+      prev &&
+      prev.state === value.state &&
+      prev.size === value.size &&
+      prev.mime === value.mime &&
+      prev.pages === value.pages &&
+      prev.image === value.image &&
+      prev.audio === value.audio &&
+      prev.model === value.model &&
+      prev.csv === value.csv &&
+      prev.truncated === value.truncated &&
+      prev.details === value.details
+    ) {
+      return
+    }
+    displayed.set(value)
   })
   const data = () => displayed()
   const fileName = () => p.side.path.split('/').at(-1) ?? p.side.path
@@ -827,16 +894,16 @@ export function TextPatch(p: {
   onStats?: (stats: { additions: number; deletions: number }) => void
 }) {
   const diffRef = signal<DiffViewRef | null>(null)
-  const fullFiles = signal<{ key: string; value?: FullFileDiffSource; error?: string } | null>(null)
-  const highlight = signal<{ key: string; output: NativeHighlightOutput | null } | null>(null)
+  const fullFiles = signal<{ key: string; fileKey: string; value?: FullFileDiffSource; error?: string } | null>(null)
+  const highlight = signal<{ key: string; schemeKey: string; output: NativeHighlightOutput | null } | null>(null)
   const patchFileKey = signal<string | null>(null)
 
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
   const opts = computed(() => p.ui.desk.options())
   const wantExpand = computed(() => !!opts().expandFullFile && !!p.loadFullFiles)
-  const loadKey = computed(() =>
-    JSON.stringify([cleanPath(), p.contextKey ?? '', p.patch.length, wantExpand(), p.ui.desk.epoch()])
-  )
+  const fileKey = computed(() => JSON.stringify([cleanPath(), p.contextKey ?? '']))
+  const patchSig = computed(() => textSignature(p.patch))
+  const loadKey = computed(() => JSON.stringify([fileKey(), patchSig(), wantExpand(), p.ui.desk.epoch()]))
 
   const formatExpandError = (err: unknown): string => {
     const code = failure(err)
@@ -849,18 +916,31 @@ export function TextPatch(p: {
   let fullTicket = 0
   effect(() => {
     const key = loadKey()
+    const currentFileKey = fileKey()
     if (!wantExpand() || !p.loadFullFiles) return
     let disposed = false
     const current = ++fullTicket
     void p.loadFullFiles().then(
       (value) => {
-        if (!disposed && current === fullTicket) fullFiles.set({ key, value })
+        if (disposed || current !== fullTicket) return
+        const prev = fullFiles()
+        if (
+          prev &&
+          prev.fileKey === currentFileKey &&
+          prev.value &&
+          prev.value.oldText === value.oldText &&
+          prev.value.newText === value.newText
+        ) {
+          fullFiles.set({ key, fileKey: currentFileKey, value: prev.value })
+          return
+        }
+        fullFiles.set({ key, fileKey: currentFileKey, value })
       },
       (err) => {
         if (disposed || current !== fullTicket) return
         // 被更新的文件选择或后台文本读取淘汰时属于正常控制流，不应误报“无法展开全文”。
         if (err instanceof SupersededTaskError || failure(err) === 'heavy_read_superseded') return
-        fullFiles.set({ key, error: formatExpandError(err) })
+        fullFiles.set({ key, fileKey: currentFileKey, error: formatExpandError(err) })
       }
     )
     return () => {
@@ -871,7 +951,11 @@ export function TextPatch(p: {
   const activeFull = computed(() => {
     if (!wantExpand()) return null
     const loaded = fullFiles()
-    return loaded && loaded.key === loadKey() ? loaded : null
+    if (!loaded) return null
+    if (loaded.key === loadKey()) return loaded
+    // 同文件刷新期间保留上一份已加载的全文对照，避免在读取期间短暂闪退回局部 patch 视图。
+    if (loaded.fileKey === fileKey() && loaded.value && !loaded.error) return loaded
+    return null
   })
 
   const ignoreAnyWhitespace = computed(
@@ -880,21 +964,28 @@ export function TextPatch(p: {
       (opts().ignoreWhitespaceInline ?? opts().ignoreWhitespace)
   )
 
+  const schemeKey = computed(() =>
+    JSON.stringify([
+      cleanPath(),
+      p.ui.colorSchemes.activeSchemeId(),
+      p.ui.colorSchemes.resolvedAppearance(),
+      p.ui.colorSchemes.revision()
+    ])
+  )
+
   const hlKey = computed(() => {
     const full = activeFull()?.value
     return JSON.stringify([
-      cleanPath(),
+      schemeKey(),
       p.contextKey ?? '',
-      p.ui.colorSchemes.activeSchemeId(),
-      p.ui.colorSchemes.resolvedAppearance(),
-      p.ui.colorSchemes.revision(),
-      full ? `full:${full.oldText.length}:${full.newText.length}` : `patch:${p.patch.length}:${p.patch.slice(0, 64)}`
+      full ? `full:${textSignature(full.oldText)}:${textSignature(full.newText)}` : `patch:${patchSig()}`
     ])
   })
 
   let hlTicket = 0
   effect(() => {
     const key = hlKey()
+    const currentSchemeKey = schemeKey()
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
@@ -910,7 +1001,7 @@ export function TextPatch(p: {
         full ? { oldText: full.oldText, newText: full.newText } : { patch: patchText }
       )
       .then((output) => {
-        if (current === hlTicket) highlight.set({ key, output })
+        if (current === hlTicket) highlight.set({ key, schemeKey: currentSchemeKey, output })
       })
   })
 
@@ -929,11 +1020,23 @@ export function TextPatch(p: {
     const state = highlight()
     return state && state.key === hlKey() ? state.output : null
   })
+  // 同文件与同配色下正文刚更新、新高亮尚在计算期间，继续保持上一份配色面板，避免背景色与行号栏闪回默认主题。
+  const activePalette = computed(() => {
+    const exact = activeHighlight()
+    if (exact) return exact.palette
+    const state = highlight()
+    if (state && state.schemeKey === schemeKey() && state.output) return state.output.palette
+    return null
+  })
   const decorations = computed(() =>
     spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : patchFileKey())
   )
-  const styles = computed(() => buildDiffViewStyles(activeHighlight()?.palette ?? null))
-  const hasNativeHighlight = computed(() => activeHighlight() !== null)
+  const styles = computed(() => buildDiffViewStyles(activePalette()))
+  const hasNativeHighlight = computed(() => {
+    if (activeHighlight() !== null) return true
+    const state = highlight()
+    return Boolean(state && state.schemeKey === schemeKey() && state.output !== null)
+  })
 
   return (
     <View class="flex-1">

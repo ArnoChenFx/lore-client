@@ -243,3 +243,16 @@ test('matches Tauri file context menus for revision files and local changes', as
   expect(app.count('id:object-menu')).toBe(1)
   expect(app.count('id:object-ignore-repo')).toBe(0)
 })
+
+test('keeps local diff mounted without flashing loading state on refresh', async () => {
+  const app = await open('./fixtures/Parity.tsx', { width: 1280, height: 720, platform: 'windows' })
+  await app.waitFor('id:history')
+  await app.press('id:view-changes')
+  await app.waitFor('id:text-diff')
+  expect(app.count('id:text-diff')).toBe(1)
+  await app.press('id:changes-refresh')
+  // 同文件刷新期间保留已展示的差异视图，不得卸载为加载占位。
+  expect(app.count('id:text-diff')).toBe(1)
+  await app.waitFor('id:unstaged-Config/World/StreamingBudget.ini')
+  expect(app.count('id:text-diff')).toBe(1)
+})

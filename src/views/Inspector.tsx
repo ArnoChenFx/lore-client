@@ -158,10 +158,19 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
         rows.push({ id: 'file:' + file.path, name: file.path, path: file.path, folder: false, file, depth: 0 })
     return { folders, rows, paths: rows.filter((row) => !row.folder).map((row) => row.path) }
   })
+  let lastScrolledId = ''
   effect(() => {
     const id = selected().primary
+    if (!id) {
+      lastScrolledId = ''
+      return
+    }
+    if (id === lastScrolledId) return
     const index = projection().rows.findIndex((row) => !row.folder && row.path === id)
-    if (index >= 0) void scrollListItemIntoView(list(), rowRefs.get('file:' + id), index, 0.5)
+    if (index >= 0) {
+      lastScrolledId = id
+      void scrollListItemIntoView(list(), rowRefs.get('file:' + id), index, 0.5)
+    }
   })
   function toggle(path: string) {
     const next = new Set(collapsed())

@@ -48,6 +48,43 @@ function sectionRows(files: ChangeFile[], tree: boolean, folded: Set<string>, st
   }))
 }
 
+/** 分区级比较行投影是否完全一致：未变时复用旧数组引用，避免另一分区变化或刷新导致 List 重算滚动条。 */
+function sameChangeTreeRows(prev: ChangeTreeRow[], next: ChangeTreeRow[]): boolean {
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]
+    const b = next[i]
+    if (
+      a.id !== b.id ||
+      a.kind !== b.kind ||
+      a.name !== b.name ||
+      a.path !== b.path ||
+      a.depth !== b.depth ||
+      a.descendantIds.length !== b.descendantIds.length
+    ) {
+      return false
+    }
+    const af = a.file
+    const bf = b.file
+    if (Boolean(af) !== Boolean(bf)) return false
+    if (
+      af &&
+      bf &&
+      (af.id !== bf.id ||
+        af.status !== bf.status ||
+        af.staged !== bf.staged ||
+        af.previousPath !== bf.previousPath ||
+        af.conflict !== bf.conflict ||
+        af.conflictUnresolved !== bf.conflictUnresolved ||
+        af.contentClassification?.kind !== bf.contentClassification?.kind)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 type Selection = { staged: boolean; ids: string[]; anchor: string | null; primary: string }
 
 export function ChangesView(p: { ui: UI }) {
@@ -193,14 +230,34 @@ export function ChangesView(p: { ui: UI }) {
     const index = Number(staged)
     const sectionClosed = signal(false)
     const isTree = () => (staged ? stagedTree() : unstagedTree())
-    const rows = computed(() => visible()[index])
+    let stableRows: ChangeTreeRow[] = []
+    const rows = computed(() => {
+      const next = visible()[index]
+      if (sameChangeTreeRows(stableRows, next)) return stableRows
+      stableRows = next
+      return next
+    })
     const list = signal<ListRef | null>(null)
     const rowRefs = new Map<string, ViewRef>()
-    effect(() => {
+    // 仅在选中的目标文件 ID 真正切换时才滚入视口；刷新或另一分区变动时不回拉用户已滚动的位置。
+    const targetId = computed(() => {
       const target = primary()
-      if (!target || target.staged !== staged || sectionClosed()) return
-      const i = rows().findIndex((row) => row.file?.id === target.id)
-      if (i >= 0) void scrollListItemIntoView(list(), rowRefs.get(rows()[i].id), i, 0.6)
+      return target && target.staged === staged ? target.id : ''
+    })
+    let lastScrolledId = ''
+    effect(() => {
+      const id = targetId()
+      if (!id || sectionClosed()) {
+        if (!id) lastScrolledId = ''
+        return
+      }
+      if (id === lastScrolledId) return
+      const currentRows = rows()
+      const i = currentRows.findIndex((row) => row.file?.id === id)
+      if (i >= 0) {
+        lastScrolledId = id
+        void scrollListItemIntoView(list(), rowRefs.get(currentRows[i].id), i, 0.6)
+      }
     })
     const prefix = staged ? 'staged' : 'unstaged'
     const directoryPaths = () => {
@@ -303,7 +360,7 @@ export function ChangesView(p: { ui: UI }) {
             </Text>
           </View>
         </View>
-        <If when={sides()[index].length && isTree()}>
+        <If when={Boolean(sides()[index].length && isTree())}>
           <View
             testID={prefix + '-group'}
             class="gap-1 px-2 flex-row items-center"
@@ -330,7 +387,7 @@ export function ChangesView(p: { ui: UI }) {
           }}
           testID={staged ? 'staged' : 'unstaged'}
           each={isTree() && sectionClosed() ? [] : rows()}
-          estimatedItemSize={30}
+          estimatedItemSize={36}
           keyExtractor={(r) => r.id}
           style={{ flex: 1 }}
           focusable
@@ -872,7 +929,11 @@ function LocalDiff(p: {
 
   const conflictText = useRead(
     () => (inlineConflict() ? JSON.stringify([desk.root(), path(), desk.epoch(), 'conflict']) : null),
-    () => gateway.content(desk.root(), path())
+    () => gateway.content(desk.root(), path()),
+    {
+      keepPreviousKey: () => (inlineConflict() ? JSON.stringify([desk.root(), path(), 'conflict']) : null),
+      equals: (prev, next) => prev === next
+    }
   )
 
   const query = useRead(
@@ -888,10 +949,21 @@ function LocalDiff(p: {
             ignoreEol(),
             ignoreInline()
           ]),
-    () => gateway.patch(desk.root(), p.file, opts().contextLines, ignoreEol(), ignoreInline())
+    () => gateway.patch(desk.root(), p.file, opts().contextLines, ignoreEol(), ignoreInline()),
+    {
+      keepPreviousKey: () =>
+        inlineConflict() || binary() ? null : JSON.stringify([desk.root(), path(), p.file.staged]),
+      equals: (prev, next) =>
+        prev === next ||
+        (prev !== null &&
+          next !== null &&
+          prev.patch === next.patch &&
+          prev.contentClassification?.kind === next.contentClassification?.kind &&
+          prev.contentClassification?.source === next.contentClassification?.source)
+    }
   )
 
-  const statsKey = computed(() => JSON.stringify([desk.root(), path(), p.file.staged, desk.epoch()]))
+  const statsKey = computed(() => JSON.stringify([desk.root(), path(), p.file.staged]))
   const diffStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
   const counts = computed(() => {
     const live = diffStats()

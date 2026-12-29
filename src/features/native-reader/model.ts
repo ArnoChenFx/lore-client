@@ -136,14 +136,24 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     if (!directory || !state.ready) return
     const id = ++version
     const previous = state.workspace
+    const sameRepository = previous?.root === directory
+    const previousRevision = sameRepository ? state.revision : null
     update({ busy: 'opening', error: null })
     try {
       const workspace = await api.open(directory, limit)
       if (!current(id)) return
-      const preferred = previous?.root === workspace.root ? state.revision?.revision : workspace.head
-      update({ ...cleared, workspace })
+      const isSameRoot = previous?.root === workspace.root
+      const preferred = isSameRoot ? previousRevision?.revision : workspace.head
+      const nextRevision = workspace.entries.find((e) => e.revision === preferred) ?? workspace.entries[0]
       if (state.prefs.lastRoot !== workspace.root) configure({ lastRoot: workspace.root })
-      await selectRevision(workspace.entries.find((e) => e.revision === preferred) ?? workspace.entries[0])
+      // 同一仓库刷新且仍在查看同一个不可变修订时，保留已加载的变更/文件树/Diff，避免历史差异面板闪空重载。
+      if (isSameRoot && nextRevision && previousRevision?.revision === nextRevision.revision && !state.error) {
+        update({ workspace, revision: nextRevision, busy: null, error: null })
+        await loadInspector()
+        return
+      }
+      update({ ...cleared, workspace })
+      await selectRevision(nextRevision)
     } catch (error) {
       if (current(id)) update({ busy: null, error: errorCode(error) })
     }

@@ -37,6 +37,23 @@ function fileIconForPath(path: string): Glyph {
 }
 
 type Row = WorkspaceFileNode & { depth: number }
+
+function sameDirectoryMap(
+  prev: Map<string, WorkspaceDirectoryEntry[]>,
+  next: Map<string, WorkspaceDirectoryEntry[]>
+): boolean {
+  if (prev.size !== next.size) return false
+  for (const [key, entries] of next) {
+    const old = prev.get(key)
+    if (!old || old.length !== entries.length) return false
+    for (let i = 0; i < entries.length; i += 1) {
+      const a = old[i]
+      const b = entries[i]
+      if (a.path !== b.path || a.name !== b.name || a.kind !== b.kind || a.size !== b.size) return false
+    }
+  }
+  return true
+}
 /** 原生文件树只在展开时读取一层。磁盘已删除的路径来自当前 Status，同名的真实目录优先。
  * 展开、筛选、选择分别保存；折叠目录不会关闭右侧预览，刷新时旧请求不能写进新快照。
  */
@@ -170,7 +187,7 @@ export function BrowserView(p: { ui: UI }) {
       if (version === generation) {
         // 展开请求可能发生在刷新期间，保留这次刷新开始后用户打开的新目录。
         for (const [path, entries] of directories()) if (!old.has(path) && !kept.has(path)) kept.set(path, entries)
-        directories.set(kept)
+        if (!sameDirectoryMap(directories(), kept)) directories.set(kept)
       }
     })
   })
@@ -277,7 +294,12 @@ export function BrowserView(p: { ui: UI }) {
   const text = useRead(
     () =>
       selected() && !selected()!.deletedOnly && !asset() ? JSON.stringify([desk.root(), path(), desk.epoch()]) : null,
-    () => gateway.content(desk.root(), path())
+    () => gateway.content(desk.root(), path()),
+    {
+      keepPreviousKey: () =>
+        selected() && !selected()!.deletedOnly && !asset() ? JSON.stringify([desk.root(), path()]) : null,
+      equals: (prev, next) => prev === next
+    }
   )
   return (
     <Split

@@ -11,33 +11,29 @@ import { buildEditorStyles, spansToEditorDecorations } from '../app/colorSchemes
 import type { NativeHighlightOutput } from '../services/lore/nativeGateway'
 import { normalizePatchPath } from '../shared/portable'
 import type { UI } from '../ui/ui'
+import { textSignature } from './Preview'
 
 export function CodeView(p: { ui: UI; content: string; filePath: string; testID?: string }) {
-  const highlight = signal<{ key: string; output: NativeHighlightOutput | null } | null>(null)
+  const highlight = signal<{ key: string; baseKey: string; output: NativeHighlightOutput | null } | null>(null)
   const cleanPath = computed(() => normalizePatchPath(p.filePath))
-  const schemeKey = computed(() => {
+  const baseKey = computed(() => {
     const store = p.ui.colorSchemes
-    return JSON.stringify([
-      cleanPath(),
-      store.activeSchemeId(),
-      store.resolvedAppearance(),
-      store.revision(),
-      p.content.length,
-      p.content.slice(0, 64)
-    ])
+    return JSON.stringify([cleanPath(), store.activeSchemeId(), store.resolvedAppearance(), store.revision()])
   })
+  const schemeKey = computed(() => JSON.stringify([baseKey(), textSignature(p.content)]))
 
   let ticket = 0
   effect(() => {
     // 依赖 schemeKey 和 p.content，确保换文件、换配色方案或重载自定义 JSON 后立即清掉旧文件高亮。
     const key = schemeKey()
+    const currentBaseKey = baseKey()
     const content = p.content
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
     const currentTicket = ++ticket
     void p.ui.gateway.highlightCode(path, schemeId, appearance, content).then((result) => {
-      if (currentTicket === ticket) highlight.set({ key, output: result })
+      if (currentTicket === ticket) highlight.set({ key, baseKey: currentBaseKey, output: result })
     })
   })
 
@@ -45,9 +41,21 @@ export function CodeView(p: { ui: UI; content: string; filePath: string; testID?
     const state = highlight()
     return state && state.key === schemeKey() ? state.output : null
   })
+  // 同文件同配色正文刚刷新时保留配色面板，避免编辑器背景色瞬间闪回默认主题。
+  const activePalette = computed(() => {
+    const exact = currentHighlight()
+    if (exact) return exact.palette
+    const state = highlight()
+    if (state && state.baseKey === baseKey() && state.output) return state.output.palette
+    return null
+  })
   const decorations = computed<EditorDecoration[]>(() => spansToEditorDecorations(currentHighlight()))
-  const styles = computed(() => buildEditorStyles(currentHighlight()?.palette ?? null))
-  const hasNativeHighlight = computed(() => currentHighlight() !== null)
+  const styles = computed(() => buildEditorStyles(activePalette()))
+  const hasNativeHighlight = computed(() => {
+    if (currentHighlight() !== null) return true
+    const state = highlight()
+    return Boolean(state && state.baseKey === baseKey() && state.output !== null)
+  })
 
   return (
     <View class="flex-1" testID={p.testID ?? 'code-view'}>

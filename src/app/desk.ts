@@ -405,7 +405,16 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       snapshot.branch,
       snapshot.stagedRevision,
       snapshot.conflict?.kind ?? null,
-      snapshot.changes.map((file) => [file.id, file.status, file.staged, file.conflict, file.previousPath ?? ''])
+      snapshot.conflict?.linkConflicts?.length ?? 0,
+      snapshot.changes.map((file) => [
+        file.id,
+        file.status,
+        file.staged,
+        file.conflict,
+        file.conflictUnresolved ?? false,
+        file.contentClassification?.kind ?? '',
+        file.previousPath ?? ''
+      ])
     ])
   }
   let quietScanInFlight = false
@@ -443,7 +452,10 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     try {
       const next = await gateway.status(path)
       if (id !== sequence || path !== root() || disposed) return
-      status.set(next)
+      // 状态指纹未变化时复用已有快照，避免未变更列表重建与滚动条跳动。
+      if (statusFingerprint(status()) !== statusFingerprint(next)) {
+        status.set(next)
+      }
       conflictByRoot.set(path, Boolean(next.conflict))
       syncCommitDrafts()
       if (next.conflict && tab() !== 'changes') activate('changes')
