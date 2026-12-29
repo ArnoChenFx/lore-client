@@ -12,7 +12,7 @@ Install:
 
 - Bun 1.5.0 (used for unit tests, formatting, linting, and release scripts; check with `bun --version`).
 - The stable Rust toolchain with Cargo and `rustfmt`.
-- [Native Shell (NSH) 0.11.1](https://github.com/longbridge/nsh/releases) (`nsh --version`).
+- [Native Shell (NSH)](https://github.com/longbridge/nsh/releases) (`nsh --version`).
   - macOS / Linux: `curl -fsSL https://nsh.dev/install.sh | sh`
   - Windows (PowerShell): `irm https://nsh.dev/install.ps1 | iex`
 - Git LFS 3.x.

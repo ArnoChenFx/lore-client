@@ -1,7 +1,7 @@
 /**
  * 只读代码文件查看器，对齐 Tauri 的 `TextCodeView`。
  *
- * 使用 NSH 0.11.0 原生虚拟化 `Editor` 组件提供行号、代码折叠、缩进线和跨行文本复制，
+ * 使用 NSH 原生虚拟化 `Editor` 组件提供行号、代码折叠、缩进线和跨行文本复制，
  * 并通过 Rust 侧 TextMate 引擎实时应用当前暗/浅配色方案（16 套内置 + 自定义 JSON）。
  */
 import { View, computed, effect, signal } from 'nsh'

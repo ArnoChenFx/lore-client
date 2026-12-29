@@ -15,9 +15,6 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  NSH_VERSION: v0.11.1
-
 jobs:
   desktop-check:
     name: Validate ${{ matrix.name }}

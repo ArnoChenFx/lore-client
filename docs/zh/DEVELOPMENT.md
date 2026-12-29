@@ -12,7 +12,7 @@
 
 - Bun 1.5.0（用于单元测试、格式化、静态检查与发布脚本；通过 `bun --version` 检查）。
 - 稳定版 Rust 工具链（含 Cargo 与 `rustfmt`）。
-- [Native Shell (NSH) 0.11.1](https://github.com/longbridge/nsh/releases)（通过 `nsh --version` 检查）。
+- [Native Shell (NSH)](https://github.com/longbridge/nsh/releases)（通过 `nsh --version` 检查）。
   - macOS / Linux：`curl -fsSL https://nsh.dev/install.sh | sh`
   - Windows（PowerShell）：`irm https://nsh.dev/install.ps1 | iex`
 - Git LFS 3.x。
