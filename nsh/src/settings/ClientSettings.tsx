@@ -485,7 +485,7 @@ function Identity(p: { ui: UI }) {
 }
 
 function Maintenance(p: { ui: UI }) {
-  const { desk, t, word, gateway, field } = p.ui
+  const { desk, t, word, gateway } = p.ui
   const logs = useRead(
     () => true,
     () =>
@@ -498,8 +498,6 @@ function Maintenance(p: { ui: UI }) {
       }>('application_log_info')
   )
   const failed = signal(false)
-  const server = signal(desk.options().server)
-  const valid = () => /^lore:\/\/[^@/?#\s]+$/.test(server().trim())
   async function open(action: 'application_log_open_directory' | 'application_open_project_releases') {
     try {
       failed.set(false)
@@ -580,36 +578,6 @@ function Maintenance(p: { ui: UI }) {
       <If when={failed()}>
         <Caption text={word('openError')} />
       </If>
-      <Legend label={word('workspace')} />
-      <View class="gap-2 flex-row items-center">
-        <View class="flex-1">
-          <Caption text={field('serverUrl')} strong />
-        </View>
-        <View style={{ width: 290 }}>
-          <FieldInput
-            id="setting-server"
-            label={field('serverUrl')}
-            value={server()}
-            mono
-            set={(v) => {
-              server.set(v)
-              if (valid()) desk.save({ server: v.trim() })
-            }}
-          />
-        </View>
-      </View>
-      <If when={!valid()}>
-        <Caption text={word('invalidRequest')} />
-      </If>
-      <Check
-        id="setting-watch"
-        active={desk.options().watch}
-        label={field('watch')}
-        set={(watch) => {
-          desk.save({ watch })
-          void desk.watch()
-        }}
-      />
     </View>
   )
 }

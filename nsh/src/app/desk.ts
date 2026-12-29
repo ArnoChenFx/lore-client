@@ -108,7 +108,7 @@ export const defaults: Options = {
   localChangesCollapsedDirectories: [],
   diffTool: '',
   mergeTool: '',
-  watch: false,
+  watch: true,
   repositoryTabCustomizations: []
 }
 
@@ -331,21 +331,26 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   async function watch() {
     if (watching) return
     watching = true
+    const desired = () => (!disposed && state().workspace?.remoteState === 'online' ? root() : '')
     try {
-      while (subscription !== (!disposed && options().watch ? root() : '')) {
+      while (subscription !== desired()) {
         if (subscription) {
           const old = subscription
           subscription = ''
-          await gateway.call('lore_notification_unsubscribe', { repositoryPath: old })
+          try {
+            await gateway.call('lore_notification_unsubscribe', { repositoryPath: old })
+          } catch {
+            // 上游已断开或仓库关闭时取消订阅可能失败，不阻塞切换新订阅。
+          }
           continue
         }
-        const next = root()
-        if (!next || !options().watch || disposed) break
+        const next = desired()
+        if (!next) break
         await gateway.call('lore_notification_subscribe', { repositoryPath: next })
         subscription = next
       }
-    } catch (e) {
-      if (!disposed) error.set(failure(e))
+    } catch {
+      // 远端通知属于附加实时能力，订阅失败时静默降级，避免打断离线或本地工作流（与 Tauri 对齐）。
     } finally {
       watching = false
     }
@@ -359,7 +364,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         })
       if (name === 'authDismiss') authUrl.set(null)
       if (name === 'reauth') error.set('auth_required')
-      if (name === 'notification' && payload.repositoryPath === root() && options().watch) {
+      if (name === 'notification' && payload.repositoryPath === root()) {
         if (refreshTimer) clearTimeout(refreshTimer)
         refreshTimer = setTimeout(() => {
           if (!busy() && subscription === root()) void refresh()
@@ -413,6 +418,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (root() !== current || disposed) return
     epoch.update((n) => n + 1)
     void authors()
+    void watch()
     return scan()
   }
   async function open(path: string) {

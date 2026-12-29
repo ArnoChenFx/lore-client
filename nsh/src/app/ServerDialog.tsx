@@ -105,6 +105,9 @@ export function ServerDialog(p: { ui: UI; form: Form }) {
   function refresh() {
     const target = serverDraft().trim()
     committedServer.set(target)
+    if (/^lore:\/\/[^@/?#\s]+$/.test(target) && target !== desk.options().server) {
+      desk.save({ server: target })
+    }
     if (target) requestNonce.update((n) => n + 1)
   }
 
