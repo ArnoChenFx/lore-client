@@ -13,7 +13,6 @@
     "build:windows": "bun scripts/package-windows.mjs",
     "build:macos": "nsh package --target macos -o artifacts/native-macos",
     "build:linux": "nsh package --target linux -o artifacts/native-linux",
-    "build:native": "bun scripts/package-windows.mjs",
     "release:prepare": "bun scripts/prepare-release.mjs",
     "version:set": "bun scripts/set-version.mjs",
     "lint": "oxlint --config oxlint.config.ts App.tsx src tests scripts",
