@@ -15,6 +15,9 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  NSH_VERSION: v0.11.1
+
 jobs:
   desktop-check:
     name: Validate ${{ matrix.name }}
@@ -34,11 +37,11 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install Linux build dependencies
+      - name: Install Linux native host dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libgtk-4-dev libfontconfig1-dev pkg-config
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
@@ -50,53 +53,60 @@ jobs:
         with:
           components: rustfmt
 
+      - name: Install NSH (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install NSH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify NSH installation
+        run: nsh --version
+
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: |
+            ./crates/lore-core -> target
+            ./ext/loreclient-native -> target
 
-      - name: Install frontend dependencies
+      - name: Install JS tooling dependencies
         run: bun install --frozen-lockfile
 
-      - name: Run frontend and script tests
+      - name: Run Bun unit tests
         run: bun run test
 
-      - name: Check frontend lint and formatting
+      - name: Check lint and formatting
         if: runner.os == 'Linux'
         run: |
           bun run lint
           bun run format:check
 
-      - name: Build frontend
-        run: bun run build
-
-      - name: Run core browser workflows
-        if: runner.os == 'Linux'
-        timeout-minutes: 5
-        env:
-          LORE_CDP_ARTIFACT_DIR: ${{ github.workspace }}/artifacts/browser-core
-        run: |
-          mkdir -p "$LORE_CDP_ARTIFACT_DIR"
-          set -o pipefail
-          bun run test:ui:core 2>&1 | tee "$LORE_CDP_ARTIFACT_DIR/run.log"
-
-      - name: Upload browser workflow evidence
-        if: always() && runner.os == 'Linux'
-        uses: actions/upload-artifact@v4
-        with:
-          name: browser-core-${{ github.run_attempt }}
-          path: artifacts/browser-core
-          if-no-files-found: ignore
-          retention-days: 7
-
       - name: Check Rust formatting
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+        run: |
+          cargo fmt --manifest-path crates/lore-core/Cargo.toml -- --check
+          cargo fmt --manifest-path ext/loreclient-native/Cargo.toml -- --check
 
-      - name: Check desktop backend
-        run: cargo check --manifest-path src-tauri/Cargo.toml --locked
+      - name: Check lore-core crate
+        run: cargo check --manifest-path crates/lore-core/Cargo.toml --locked
 
-      # 后端测试（约 195 个，含 lore_adapter 与资产预览解析）此前只在本地执行，CI 从未运行。
-      # 目前只在 Linux 启用：这里已在 Linux 上全部通过；Windows 与 macOS 上的 #[cfg] 分支尚未验证。
-      - name: Run desktop backend tests
+      - name: Run lore-core unit tests
         if: runner.os == 'Linux'
-        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+        run: cargo test --manifest-path crates/lore-core/Cargo.toml --locked --lib
+
+      - name: Run native extension Rust tests
+        run: cargo test --manifest-path ext/loreclient-native/Cargo.toml --locked
+
+      - name: Run NSH type and Rust extension checks
+        run: bun run check
+
+      - name: Run NSH headless UI tests
+        run: bun run test:native

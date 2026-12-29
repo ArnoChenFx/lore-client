@@ -1,6 +1,6 @@
 # Lore 适配器模块
 
-`src-tauri/src/lore_adapter.rs` 是 Tauri 壳与固定 Lore Rust API 之间的稳定适配门面。门面只保留共享状态、事件桥、IPC DTO 与结构化错误；具体命令和支撑逻辑位于 `src-tauri/src/lore_adapter/`。
+`crates/lore-core/src/lore_adapter.rs` 是原生桌面宿主与固定 Lore Rust API 之间的稳定适配门面。门面只保留共享状态、事件桥、稳定 DTO 与结构化错误；具体命令和支撑逻辑位于 `crates/lore-core/src/lore_adapter/`。
 
 ## 命令模块
 
@@ -15,7 +15,7 @@
 | `workspace.rs` | Stage、工作区 Diff、Revision 文件读取、预览、文件历史、文件合并属性覆盖、外部工具、补丁和忽略规则 |
 | `operations.rs` | Commit、Sync、Push、Checkout、Cherry-pick、Revert、Merge、冲突、归档与工作区定位 |
 
-这些模块使用 `pub(crate)`，使 `lib.rs` 能直接注册 `#[tauri::command]` 生成的函数和隐藏宏。命令函数名没有变化，因此前端 IPC 契约保持不变。
+这些模块使用 `pub(crate)`，供 `lore_adapter::native` 与 `lore_adapter::reader` 统一分派而不向 crate 外暴露上游 Lore 类型。命令函数名与 JSON 契约保持不变。
 
 ## 支撑模块
 
@@ -34,13 +34,13 @@
 
 ## 依赖规则
 
-1. React 仍只通过 `src/services/lore/` 调用 IPC，不依赖 Rust 模块布局。
-2. `src-tauri/src/lib.rs` 只注册命令，不放置 Lore 业务逻辑。
+1. 原生 UI 仍只通过 `src/services/lore/` 调用底层网关，不依赖 Rust 模块布局。
+2. `crates/lore-core/src/lib.rs` 只对外导出 `native`、`reader` 与 `color_schemes` 门面，不放置 Lore 业务逻辑。
 3. 跨领域共享 DTO 和结构化错误保留在根门面；仅单领域使用的结构体留在对应模块。
-4. 新增命令时先选择现有领域模块，并同步在 `lib.rs` 注册；只有出现清晰且独立的新职责时才新增模块。
+4. 新增命令时先选择现有领域模块，并同步在 `native_calls.rs`、`src/services/lore/nativeCalls.ts` 与 `nativeFields.ts` 登记；只有出现清晰且独立的新职责时才新增模块。
 5. 支撑函数优先保持私有；确需跨领域复用时使用 `pub(super)`，不得为了测试方便改成 `pub(crate)` 或 `pub`。
 6. `tests.rs` 作为根门面的子模块覆盖私有边界，测试名称继续使用英文。
 
 ## 回归基线
 
-模块调整后应至少运行 `cargo test --manifest-path src-tauri/Cargo.toml`、`cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`、`cargo check --manifest-path src-tauri/Cargo.toml`、`bun test` 与 `bun run build`。新增 Tauri 命令时还应核对命令实现集合与 `generate_handler!` 注册集合，防止命令实现存在但未注册。
+模块调整后应至少运行 `cargo test --manifest-path crates/lore-core/Cargo.toml --lib`、`cargo fmt --manifest-path crates/lore-core/Cargo.toml -- --check`、`cargo check --manifest-path crates/lore-core/Cargo.toml`、`bun run test`、`bun run check` 与 `bun run test:native`。新增命令时还应确保 `src/services/nativeGateway.test.ts` 的命令白名单与签名校验通过。

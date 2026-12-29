@@ -4,17 +4,17 @@ import { resolve } from 'node:path'
 const projectRoot = resolve(import.meta.dirname, '..')
 const versionFilePaths = {
   packageJson: resolve(projectRoot, 'package.json'),
-  tauriConfig: resolve(projectRoot, 'src-tauri', 'tauri.conf.json'),
-  cargoToml: resolve(projectRoot, 'src-tauri', 'Cargo.toml'),
-  cargoLock: resolve(projectRoot, 'src-tauri', 'Cargo.lock'),
-  nshConfig: resolve(projectRoot, 'nsh', 'nsh.json'),
-  nativeExtCargoToml: resolve(projectRoot, 'nsh', 'ext', 'loreclient-native', 'Cargo.toml')
+  nshConfig: resolve(projectRoot, 'nsh.json'),
+  coreCargoToml: resolve(projectRoot, 'crates', 'lore-core', 'Cargo.toml'),
+  coreCargoLock: resolve(projectRoot, 'crates', 'lore-core', 'Cargo.lock'),
+  nativeExtCargoToml: resolve(projectRoot, 'ext', 'loreclient-native', 'Cargo.toml'),
+  nativeExtCargoLock: resolve(projectRoot, 'ext', 'loreclient-native', 'Cargo.lock')
 }
 
 /**
  * 规范化用户输入的版本号。
  *
- * 命令行可以传入发布标签风格的 `v0.1.4`，但四个项目文件都只保存裸语义版本。
+ * 命令行可以传入发布标签风格的 `v0.1.4`，但各项目清单文件只保存裸语义版本。
  * 这里刻意只接受三段式稳定版本，避免把预发布标签意外带入正式发布流程。
  */
 export function normalizeVersion(rawVersion) {
@@ -53,28 +53,27 @@ export function updateJsonVersion(source, version, fileLabel) {
  *
  * 依赖声明中可能出现大量 `version` 字段，因此不能对整个 TOML 做宽泛替换。
  */
-export function updateCargoTomlVersion(source, version) {
+export function updateCargoTomlVersion(source, version, fileLabel = 'Cargo.toml') {
   const packagePattern = /(^\[package\]\s*$[\s\S]*?^version\s*=\s*")[^"]+("\s*$)/m
   if (!packagePattern.test(source)) {
-    throw new Error('src-tauri/Cargo.toml does not contain [package].version.')
+    throw new Error(`${fileLabel} does not contain [package].version.`)
   }
   return source.replace(packagePattern, `$1${version}$2`)
 }
 
 /**
- * 精确更新 Cargo.lock 中 `name = "lore-client"` 的包块。
+ * 精确更新 Cargo.lock 中指定包名的版本块。
  *
  * Cargo.lock 包含所有依赖的版本，先按 `[[package]]` 切块再按包名筛选，可避免把
- * Tauri、Lore 或其他第三方依赖的版本一起改掉。
+ * Lore 或其他第三方依赖的版本一起改掉。
  */
-export function updateCargoLockVersion(source, version) {
+export function updateCargoLockVersion(source, version, packageName = 'lore-core', fileLabel = 'Cargo.lock') {
   const packagePattern = /^\[\[package\]\]\s*$[\s\S]*?(?=^\[\[package\]\]\s*$|(?![\s\S]))/gm
   const matches = [...source.matchAll(packagePattern)]
-  const projectPackages = matches.filter((match) => /^name\s*=\s*"lore-client"\s*$/m.test(match[0]))
+  const nameRe = new RegExp(`^name\\s*=\\s*"${packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\s*$`, 'm')
+  const projectPackages = matches.filter((match) => nameRe.test(match[0]))
   if (projectPackages.length !== 1) {
-    throw new Error(
-      `src-tauri/Cargo.lock must contain exactly one lore-client package; found ${projectPackages.length}.`
-    )
+    throw new Error(`${fileLabel} must contain exactly one ${packageName} package; found ${projectPackages.length}.`)
   }
 
   const projectPackage = projectPackages[0]
@@ -83,7 +82,7 @@ export function updateCargoLockVersion(source, version) {
     updatedPackage === projectPackage[0] &&
     !new RegExp(`^version\\s*=\\s*"${version}"\\s*$`, 'm').test(updatedPackage)
   ) {
-    throw new Error('The lore-client package in src-tauri/Cargo.lock does not contain a version.')
+    throw new Error(`The ${packageName} package in ${fileLabel} does not contain a version.`)
   }
 
   return `${source.slice(0, projectPackage.index)}${updatedPackage}${source.slice(projectPackage.index + projectPackage[0].length)}`
@@ -92,26 +91,33 @@ export function updateCargoLockVersion(source, version) {
 /** 读取全部输入并完成校验后再写入，避免格式错误时只更新部分文件。 */
 export async function setProjectVersion(rawVersion, paths = versionFilePaths) {
   const version = normalizeVersion(rawVersion)
-  const [packageJson, tauriConfig, cargoToml, cargoLock, nshConfig, nativeExtCargoToml] = await Promise.all([
-    readFile(paths.packageJson, 'utf8'),
-    readFile(paths.tauriConfig, 'utf8'),
-    readFile(paths.cargoToml, 'utf8'),
-    readFile(paths.cargoLock, 'utf8'),
-    paths.nshConfig ? readFile(paths.nshConfig, 'utf8') : Promise.resolve(null),
-    paths.nativeExtCargoToml ? readFile(paths.nativeExtCargoToml, 'utf8') : Promise.resolve(null)
-  ])
+  const [packageJson, nshConfig, coreCargoToml, coreCargoLock, nativeExtCargoToml, nativeExtCargoLock] =
+    await Promise.all([
+      readFile(paths.packageJson, 'utf8'),
+      readFile(paths.nshConfig, 'utf8'),
+      readFile(paths.coreCargoToml, 'utf8'),
+      readFile(paths.coreCargoLock, 'utf8'),
+      readFile(paths.nativeExtCargoToml, 'utf8'),
+      readFile(paths.nativeExtCargoLock, 'utf8')
+    ])
+
+  const updatedCoreExtLock = updateCargoLockVersion(
+    updateCargoLockVersion(nativeExtCargoLock, version, 'lore-core', 'ext/loreclient-native/Cargo.lock'),
+    version,
+    'loreclient-native',
+    'ext/loreclient-native/Cargo.lock'
+  )
+
   const updatedFiles = {
     packageJson: updateJsonVersion(packageJson, version, 'package.json'),
-    tauriConfig: updateJsonVersion(tauriConfig, version, 'src-tauri/tauri.conf.json'),
-    cargoToml: updateCargoTomlVersion(cargoToml, version),
-    cargoLock: updateCargoLockVersion(cargoLock, version),
-    ...(nshConfig !== null ? { nshConfig: updateJsonVersion(nshConfig, version, 'nsh/nsh.json') } : {}),
-    ...(nativeExtCargoToml !== null ? { nativeExtCargoToml: updateCargoTomlVersion(nativeExtCargoToml, version) } : {})
+    nshConfig: updateJsonVersion(nshConfig, version, 'nsh.json'),
+    coreCargoToml: updateCargoTomlVersion(coreCargoToml, version, 'crates/lore-core/Cargo.toml'),
+    coreCargoLock: updateCargoLockVersion(coreCargoLock, version, 'lore-core', 'crates/lore-core/Cargo.lock'),
+    nativeExtCargoToml: updateCargoTomlVersion(nativeExtCargoToml, version, 'ext/loreclient-native/Cargo.toml'),
+    nativeExtCargoLock: updatedCoreExtLock
   }
 
-  await Promise.all(
-    Object.entries(updatedFiles).map(([name, content]) => writeFile(paths[name], content, 'utf8'))
-  )
+  await Promise.all(Object.entries(updatedFiles).map(([name, content]) => writeFile(paths[name], content, 'utf8')))
   return version
 }
 

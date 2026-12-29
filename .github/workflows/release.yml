@@ -7,13 +7,12 @@ on:
 
 concurrency:
   group: release-${{ github.ref_name }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   verify:
     name: Validate Version and Tests
-    # 发布前在 Windows 校验版本和测试，跨平台检查由 CI 矩阵覆盖。
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -23,18 +22,17 @@ jobs:
         with:
           bun-version-file: package.json
 
-      - name: Install frontend dependencies
+      - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Validate tag and project version
-        shell: bash
+      - name: Validate tag and project versions
         run: bun run release:prepare --check "${{ github.ref_name }}"
 
-      - name: Run frontend tests
-        run: bun run test
-
-      - name: Build frontend
-        run: bun run build
+      - name: Run unit tests, lint, and formatting checks
+        run: |
+          bun run test
+          bun run lint
+          bun run format:check
 
   build:
     name: Build ${{ matrix.name }}
@@ -47,26 +45,26 @@ jobs:
         include:
           - name: Windows x64
             platform: windows-latest
-            rustTargets: ''
-            tauriArgs: '--bundles nsis'
+            target: windows
+            outDir: artifacts/native-windows
           - name: Linux x64
             platform: ubuntu-latest
-            rustTargets: ''
-            tauriArgs: '--bundles appimage,deb'
-          - name: macOS Universal
+            target: linux
+            outDir: artifacts/native-linux
+          - name: macOS
             platform: macos-latest
-            rustTargets: 'aarch64-apple-darwin,x86_64-apple-darwin'
-            tauriArgs: '--target universal-apple-darwin --bundles app,dmg'
+            target: macos
+            outDir: artifacts/native-macos
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Install Linux build dependencies
-        if: matrix.platform == 'ubuntu-latest'
+      - name: Install Linux native host dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils
+          sudo apt-get install -y libgtk-4-dev libfontconfig1-dev pkg-config
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
@@ -75,39 +73,73 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rustTargets }}
+
+      - name: Install NSH (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install NSH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./crates/lore-core -> target
+            ./ext/loreclient-native -> target
 
-      - name: Install frontend dependencies
+      - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Generate production release configuration
-        env:
-          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
-        run: bun run release:prepare "${{ github.ref_name }}"
+      - name: Verify release version
+        run: bun run release:prepare --check "${{ github.ref_name }}"
 
-      - name: Build and upload release artifacts
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Package Windows native artifacts
+        if: matrix.target == 'windows'
+        run: nsh package --target windows -o "${{ matrix.outDir }}"
+
+      - name: Package Linux native artifacts
+        if: matrix.target == 'linux'
+        run: nsh package --target linux -o "${{ matrix.outDir }}"
+
+      - name: Package macOS native artifacts
+        if: matrix.target == 'macos'
+        run: nsh package --target macos --sign - -o "${{ matrix.outDir }}"
+
+      - name: Collect release archive assets (Windows)
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Get-ChildItem "${{ matrix.outDir }}" -File | Where-Object { $_.Extension -in @('.zip', '.exe') } | ForEach-Object {
+            $base = [IO.Path]::GetFileNameWithoutExtension($_.Name)
+            Copy-Item $_.FullName "release-assets/$base-windows-x64$($_.Extension)"
+          }
+
+      - name: Collect release archive assets (Linux / macOS)
+        if: matrix.target != 'windows'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find "${{ matrix.outDir }}" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp {} release-assets/ \;
+          if [ "${{ matrix.target }}" = "macos" ] && [ -d "${{ matrix.outDir }}/Lore Client.app" ]; then
+            ditto -c -k --sequesterRsrc --keepParent "${{ matrix.outDir }}/Lore Client.app" "release-assets/Lore-Client-macos.zip"
+          fi
+
+      - name: Upload platform artifacts
+        uses: actions/upload-artifact@v4
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'Lore Client ${{ github.ref_name }}'
-          releaseBody: |
-            Release notes are generated after all platform artifacts have been uploaded.
-          releaseDraft: true
-          prerelease: false
-          retryAttempts: 2
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
-          args: '${{ matrix.tauriArgs }} --config src-tauri/tauri.release.conf.json'
+          name: release-${{ matrix.target }}
+          path: release-assets/*
+          if-no-files-found: error
 
   publish:
     name: Publish GitHub Release
@@ -122,10 +154,12 @@ jobs:
           # 生成准确的版本区间提交记录需要完整历史与全部标签，浅克隆无法解析上一个版本。
           fetch-depth: 0
 
-      - name: Install Node.js
-        uses: actions/setup-node@v4
+      - name: Download built platform artifacts
+        uses: actions/download-artifact@v4
         with:
-          node-version: 'lts/*'
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
 
       - name: Generate release notes from commits
         env:
@@ -133,20 +167,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           CURRENT_TAG: ${{ github.ref_name }}
         run: |
-          # 当前 Release 在此阶段仍是草稿，因此排除草稿后得到的第一项就是上一个已发布版本。
           previous_tag="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
 
           {
             echo "## Changes"
             echo
             if [ -n "$previous_tag" ]; then
-              # 区间左开右闭：不重复上一版本的提交，同时包含当前标签指向的全部新提交。
               echo "Changes since [$previous_tag](https://github.com/${GITHUB_REPOSITORY}/releases/tag/$previous_tag):"
               echo
               git log "$previous_tag..$CURRENT_TAG" \
                 --pretty=format:"- %s ([%h](https://github.com/${GITHUB_REPOSITORY}/commit/%H))"
             else
-              # 首次发布没有可比较版本，退化为列出当前标签可达的完整提交历史。
               echo "Changes included in this first release:"
               echo
               git log "$CURRENT_TAG" \
@@ -154,19 +185,14 @@ jobs:
             fi
             echo
             echo
-            echo "Download the installer for your platform from the assets below. Existing installations can also check for and install updates from the client settings."
+            echo "Download the native package for your platform from the assets below."
           } > release-notes.md
 
-      - name: Verify updater manifest and publish release
+      - name: Create and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release download "${{ github.ref_name }}" --pattern latest.json --dir updater-manifest
-          test -s updater-manifest/latest.json
-          # tauri-action 在构建阶段会把临时 releaseBody 同时写入 latest.json；发布前必须
-          # 将最终正文同步回更新清单，否则客户端版本号正确但会显示草稿占位说明。
-          node scripts/sync-updater-manifest-notes.mjs updater-manifest/latest.json release-notes.md "${{ github.ref_name }}"
-          gh release upload "${{ github.ref_name }}" updater-manifest/latest.json --clobber
-          # 只有更新清单替换成功后才公开 Release，避免用户观察到正文与客户端说明不一致。
-          gh release edit "${{ github.ref_name }}" --notes-file release-notes.md --draft=false
+          gh release create "${{ github.ref_name }}" release-assets/* \
+            --title "Lore Client ${{ github.ref_name }}" \
+            --notes-file release-notes.md

@@ -1,14 +1,9 @@
 {
-  "files": [],
-  "references": [
-    {
-      "path": "./tsconfig.app.json"
-    },
-    {
-      "path": "./tsconfig.test.json"
-    },
-    {
-      "path": "./tsconfig.node.json"
-    }
-  ]
+  "extends": "./.nsh/tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "types": ["bun", "node"]
+  },
+  "include": ["App.tsx", "src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx", "scripts/**/*.test.ts"],
+  "exclude": ["node_modules", "tools", "crates", "ext", "artifacts"]
 }

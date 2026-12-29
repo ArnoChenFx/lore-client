@@ -94,33 +94,9 @@ describe('native command contracts', () => {
     expect(sent.length).toBeGreaterThan(0)
     expect(observed).toBe(sent)
   })
-  it('accounts for every Tauri handler and keeps the native Rust allowlist and UI policy aligned', () => {
+  it('keeps the native Rust allowlist and UI command policy aligned', () => {
     const read = (path: string) => readFileSync(join(import.meta.dir, '../..', path), 'utf8')
-    const source = read('src-tauri/src/lib.rs').split('tauri::generate_handler![')[1].split(']')[0]
-    const commands = source
-      .split(',')
-      .map((s) => s.trim().split('::').at(-1) ?? '')
-      .filter(Boolean)
-    // 这些入口需要专用的设备目录、流式预览、配色方案或偏好存储，不经过仓库操作表。
-    const special = [
-      'application_log_info',
-      'application_log_open_directory',
-      'application_open_project_repository',
-      'application_open_project_releases',
-      'color_schemes_list',
-      'color_schemes_import',
-      'color_schemes_delete',
-      'color_schemes_open_directory',
-      'lore_client_preferences_load',
-      'lore_client_preferences_save',
-      'lore_revision_author_cache_get',
-      'lore_revision_author_cache_store',
-      'lore_file_preview_stream'
-    ]
-    expect([...Object.keys(nativePolicy), ...special].sort((a, b) => a.localeCompare(b))).toEqual(
-      commands.sort((a, b) => a.localeCompare(b))
-    )
-    const catalog = read('src-tauri/src/lore_adapter/native_calls.rs')
+    const catalog = read('crates/lore-core/src/lore_adapter/native_calls.rs')
     for (const key of Object.keys(nativePolicy) as Command[]) {
       const match = catalog.split('\n').find((line) => line.includes('::' + key + ' ['))
       expect(match, key).toBeDefined()

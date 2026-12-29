@@ -1,0 +1,1011 @@
+import { AudioPlayer, Canvas, Image, Scroll, Text, View, cleanup, computed, effect, signal, token } from 'nsh'
+import { DataTable, DiffView, Slider, type DataTableColumn, type DiffViewRef } from 'nsh/base'
+
+import { buildDiffViewStyles, spansToDiffDecorations } from '../app/colorSchemes'
+import { failure } from '../app/desk'
+import type { AssetData, NativeHighlightOutput } from '../services/lore/nativeGateway'
+import { SupersededTaskError, formatBytes, normalizePatchPath, parseCsvPreview } from '../shared/portable'
+import type { StructuredAssetPreview as StructuredAssetPreviewData } from '../types'
+import { Icon } from '../ui/Surface'
+import { Action, Note, type Label, type UI } from '../ui/ui'
+
+/** 所有可变配置在读取时取值，切换工作区、页码或刷新后不显示先前文件的内容。 */
+export function useRead<K, T>(source: () => K | null, load: (input: K, active: () => boolean) => Promise<T>) {
+  const active = computed(source)
+  const result = signal<{ input: K; value?: T; error?: string } | null>(null)
+  effect(() => {
+    const input = active()
+    if (input === null) return
+    let disposed = false
+    void Promise.resolve()
+      .then(() => load(input, () => !disposed))
+      .then(
+        (value) => {
+          if (!disposed) result.set({ input, value })
+        },
+        (error) => {
+          if (!disposed) result.set({ input, error: failure(error) })
+        }
+      )
+    return () => {
+      disposed = true
+    }
+  })
+  const state = () => (result()?.input === active() ? result() : null)
+  return { value: () => state()?.value, loading: () => active() !== null && !state(), error: () => state()?.error }
+}
+
+const METADATA_LABELS = {
+  version: 'assetMetadataVersion',
+  formatVersion: 'assetMetadataFormatVersion',
+  engineVersion: 'assetMetadataEngineVersion',
+  fileSize: 'assetMetadataFileSize',
+  metadataSize: 'assetMetadataMetadataSize',
+  dataOffset: 'assetMetadataDataOffset',
+  indexOffset: 'assetMetadataIndexOffset',
+  indexSize: 'assetMetadataIndexSize',
+  legacyVersion: 'assetMetadataLegacyVersion',
+  legacyUe3Version: 'assetMetadataLegacyUe3Version',
+  endianness: 'assetMetadataEndianness',
+  pointerSize: 'assetMetadataPointerSize',
+  floatingPoint: 'assetMetadataFloatingPoint',
+  blockCount: 'assetMetadataBlockCount',
+  objectCount: 'assetMetadataObjectCount',
+  meshCount: 'assetMetadataMeshCount',
+  materialCount: 'assetMetadataMaterialCount',
+  imageCount: 'assetMetadataImageCount',
+  sceneCount: 'assetMetadataSceneCount',
+  actionCount: 'assetMetadataActionCount',
+  armatureCount: 'assetMetadataArmatureCount',
+  width: 'assetMetadataWidth',
+  height: 'assetMetadataHeight',
+  depth: 'assetMetadataDepth',
+  layers: 'assetMetadataLayers',
+  faces: 'assetMetadataFaces',
+  mipLevels: 'assetMetadataMipLevels',
+  format: 'assetMetadataPixelFormat',
+  typeSize: 'assetMetadataTypeSize',
+  compression: 'assetMetadataCompression'
+} satisfies Record<string, Label>
+
+const WARNING_LABELS = {
+  unrealPakVersionedIndex: 'assetWarningUnrealPakVersionedIndex',
+  unrealPakInvalidIndex: 'assetWarningUnrealPakInvalidIndex',
+  unityLegacyBundleDirectoryUnavailable: 'assetWarningUnityLegacyBundleDirectoryUnavailable',
+  unityLzmaDirectoryUnavailable: 'assetWarningUnityLzmaDirectoryUnavailable',
+  unityDeclaredSizeMismatch: 'assetWarningUnityDeclaredSizeMismatch',
+  unityVersionMetadataMissing: 'assetWarningUnityVersionMetadataMissing',
+  godotEncryptedDirectory: 'assetWarningGodotEncryptedDirectory',
+  unrealCompanionRequiresPackage: 'assetWarningUnrealCompanionRequiresPackage',
+  unrealVersionedSummaryOnly: 'assetWarningUnrealVersionedSummaryOnly',
+  unityObjectTableVersionDependent: 'assetWarningUnityObjectTableVersionDependent',
+  godotResourceHeaderOnly: 'assetWarningGodotResourceHeaderOnly',
+  blenderEmbeddedThumbnailUnavailable: 'assetWarningBlenderEmbeddedThumbnailUnavailable',
+  blenderMetadataDecompressionLimited: 'assetWarningBlenderMetadataDecompressionLimited',
+  unrealEmbeddedThumbnailUnavailable: 'assetWarningUnrealEmbeddedThumbnailUnavailable'
+} satisfies Record<string, Label>
+
+function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
+  const wire = signal(false)
+  const id = p.model
+  const side = signal(0)
+  const frame = signal('')
+  const unavailable = signal(false)
+  // 原生 Canvas 在收到新的 data URL 后会异步加载图片。先预取再替换当前帧，
+  // 保留上一帧直到新帧可绘制，避免相机拖动时出现空白闪烁。
+  let frameTicket = 0
+  let mounted = true
+  const model = p.ui.gateway.openModel(id, (image) => {
+    const ticket = ++frameTicket
+    if (image === null) {
+      unavailable.set(true)
+      return
+    }
+    void Image.prefetch(image)
+      .then(() => {
+        if (!mounted || ticket !== frameTicket) return
+        frame.set(image)
+        unavailable.set(false)
+      })
+      .catch(() => {
+        if (mounted && ticket === frameTicket) unavailable.set(true)
+      })
+  })
+  cleanup(() => {
+    mounted = false
+    ++frameTicket
+    model.close()
+  })
+  const yaw = signal(0.6)
+  const pitch = signal(0.38)
+  const zoom = signal(1)
+  effect(() => {
+    const size = side()
+    if (size <= 0) return
+    model.request(yaw(), pitch(), zoom(), size, wire())
+  })
+  const last = signal<{ x: number; y: number } | null>(null)
+  return (
+    <View class="flex-1">
+      <Canvas
+        style={{ flex: 1 }}
+        testID="model-canvas"
+        onLayout={(e) => side.set(Math.round(Math.min(1280, e.bounds.size.width, e.bounds.size.height)))}
+        onMouseMove={(e) => {
+          if (!e.pressedButton) {
+            last.set(null)
+            return
+          }
+          const previous = last()
+          if (previous) {
+            yaw.set(yaw() + (e.position.x - previous.x) / 100)
+            pitch.set(Math.max(-1.45, Math.min(1.45, pitch() + (e.position.y - previous.y) / 100)))
+          }
+          last.set(e.position)
+        }}
+        onMouseUp={() => {
+          last.set(null)
+        }}
+        draw={(ctx, size) => {
+          const data = frame()
+          if (!data) return
+          const edge = Math.min(size.width, size.height)
+          ctx.drawImage(data, (size.width - edge) / 2, (size.height - edge) / 2, edge, edge)
+        }}
+      />
+      <If when={unavailable()}>
+        <Note text={p.ui.word('unavailable')} />
+      </If>
+      <If when={p.truncated}>
+        <Text class="text-muted-foreground text-xs px-2">{p.ui.word('meshLimit')}</Text>
+      </If>
+      <View class="gap-1 px-2 py-1 flex-row items-center">
+        <Action id="model-view" label={p.ui.word(wire() ? 'solid' : 'wireframe')} onPress={() => wire.set(!wire())} />
+        <Action id="rotate" label="↻" hint={p.ui.word('rotate')} onPress={() => yaw.update((n) => n + 0.4)} />
+        <Action
+          id="zoom-out"
+          label="−"
+          hint={p.ui.word('zoomOut')}
+          onPress={() => zoom.update((n) => Math.max(0.15, n / 1.25))}
+        />
+        <Action
+          id="zoom-in"
+          label="+"
+          hint={p.ui.word('zoomIn')}
+          onPress={() => zoom.update((n) => Math.min(8, n * 1.25))}
+        />
+        <Action
+          id="model-reset"
+          label={p.ui.t('restoreDefaults')}
+          onPress={() => {
+            yaw.set(0.6)
+            pitch.set(0.38)
+            zoom.set(1)
+          }}
+        />
+      </View>
+    </View>
+  )
+}
+
+/** 音频只响应用户明确的播放动作，支持进度拖动、音量调节与静音切换；卸载时立刻释放原生对象。 */
+function AudioPreview(p: { ui: UI; src: string; mime?: string; fileName?: string }) {
+  const current = signal(0)
+  const duration = signal(0)
+  const volume = signal(1)
+  const muted = signal(false)
+  const playing = signal(false)
+  const error = signal(false)
+  const instance = signal<AudioPlayer | null>(null)
+
+  function ensurePlayer() {
+    let player = instance()
+    if (!player) {
+      player = new AudioPlayer(p.src)
+      player.volume = muted() ? 0 : volume()
+      instance.set(player)
+      player.on('progress', (e) => {
+        current.set(e.currentTime)
+        duration.set(e.duration)
+      })
+      player.on('load', (e) => duration.set(e.duration))
+      player.on('end', () => playing.set(false))
+      player.on('error', () => {
+        playing.set(false)
+        error.set(true)
+      })
+    }
+    return player
+  }
+
+  function play() {
+    let player: AudioPlayer
+    try {
+      player = ensurePlayer()
+    } catch {
+      error.set(true)
+      return
+    }
+    if (playing()) {
+      player.pause()
+      playing.set(false)
+    } else {
+      error.set(false)
+      void player
+        .play()
+        .then(() => playing.set(true))
+        .catch(() => error.set(true))
+    }
+  }
+
+  function seekTo(next: number) {
+    current.set(next)
+    instance()?.seek(next)
+  }
+
+  function changeVolume(next: number) {
+    const clamped = Math.max(0, Math.min(1, next))
+    volume.set(clamped)
+    muted.set(clamped === 0)
+    const player = instance()
+    if (player) player.volume = clamped
+  }
+
+  function toggleMute() {
+    const nextMuted = !muted()
+    muted.set(nextMuted)
+    const player = instance()
+    if (player) player.volume = nextMuted ? 0 : volume()
+  }
+
+  cleanup(() => instance()?.dispose())
+  const time = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
+  return (
+    <View class="gap-3 px-4 py-4 flex-1 items-center justify-center">
+      <If when={p.fileName || p.mime}>
+        <View class="items-center" style={{ gap: 2 }}>
+          <If when={p.fileName}>
+            <Text class="text-foreground text-xs font-semibold">{p.fileName}</Text>
+          </If>
+          <If when={p.mime}>
+            <Text class="text-muted-foreground text-[11px]">{p.mime}</Text>
+          </If>
+        </View>
+      </If>
+      <View style={{ width: 260, gap: 6 }}>
+        <Slider
+          min={0}
+          max={Math.max(1, duration())}
+          step={0.1}
+          value={Math.min(current(), Math.max(1, duration()))}
+          disabled={duration() <= 0}
+          onChange={(e) => seekTo(typeof e.value === 'number' ? e.value : e.value[0])}
+        />
+        <View class="flex-row justify-between">
+          <Text class="text-muted-foreground text-[11px]">{time(current())}</Text>
+          <Text class="text-muted-foreground text-[11px]">{time(duration())}</Text>
+        </View>
+      </View>
+      <View class="gap-2 flex-row items-center">
+        <Action id="audio-start" label="↤" hint={p.ui.word('restartAudio')} onPress={() => seekTo(0)} />
+        <Action id="audio-play" primary label={p.ui.word(playing() ? 'pause' : 'play')} onPress={play} />
+        <Action id="audio-mute" compact label={muted() ? '🔇' : '🔊'} onPress={toggleMute} />
+        <View style={{ width: 74 }}>
+          <Slider
+            min={0}
+            max={1}
+            step={0.05}
+            value={muted() ? 0 : volume()}
+            onChange={(e) => changeVolume(typeof e.value === 'number' ? e.value : e.value[0])}
+          />
+        </View>
+      </View>
+      <If when={error()}>
+        <Note text={p.ui.word('audioUnavailable')} />
+      </If>
+    </View>
+  )
+}
+
+/** 原生双向虚拟化 CSV 预览表格，对齐 Tauri `CsvTablePreview`。 */
+function CsvPreview(p: { ui: UI; csv: string }) {
+  const parsed = computed(() => parseCsvPreview(p.csv, 120, 30))
+  const columns = computed<DataTableColumn[]>(() => {
+    const content = parsed()
+    if (!content.rows.length) return []
+    const header = content.rows[0] ?? []
+    const colCount = Math.max(header.length, ...content.rows.slice(1).map((r) => r.length))
+    return Array.from({ length: colCount }, (_, index) => ({
+      key: `c${index}`,
+      title: header[index] || `Col ${index + 1}`,
+      width: 140,
+      minWidth: 64
+    }))
+  })
+  const bodyRows = computed(() => {
+    const content = parsed()
+    const colCount = columns().length
+    return content.rows.slice(1).map((cells) => {
+      const record: Record<string, string> = {}
+      for (let i = 0; i < colCount; i += 1) record[`c${i}`] = cells[i] ?? ''
+      return record
+    })
+  })
+  return (
+    <View class="flex-1">
+      <If
+        when={parsed().rows.length === 0}
+        else={
+          <View class="flex-1">
+            <If when={parsed().truncatedRows || parsed().truncatedCols}>
+              <Text
+                class="text-muted-foreground px-3 py-1.5 text-[11px]"
+                style={{ borderBottomWidth: 1, borderColor: token('border') }}
+              >
+                {p.ui.fmt('status.csvPreviewTruncated', {
+                  rows: parsed().rows.length,
+                  columns: columns().length
+                })}
+              </Text>
+            </If>
+            <DataTable
+              data={bodyRows()}
+              columns={columns()}
+              rowHeader
+              stripe
+              rowHeight={26}
+              headerHeight={28}
+              fontSize={12}
+              rowSelectable={false}
+              columnSelectable={false}
+              style={{ flex: 1 }}
+            />
+          </View>
+        }
+      >
+        <Note text={p.ui.t('theCsvFileIsEmpty')} />
+      </If>
+    </View>
+  )
+}
+
+/** 原生结构化归档/引擎资产元数据视图，对齐 Tauri `StructuredAssetPreview`。 */
+function StructuredDetails(p: { ui: UI; preview: StructuredAssetPreviewData; fileName: string; compact?: boolean }) {
+  const factLabel = (key: string) =>
+    Object.hasOwn(METADATA_LABELS, key) ? p.ui.t(METADATA_LABELS[key as keyof typeof METADATA_LABELS]) : key
+  const factValue = (key: string, value: string) => {
+    if (key === 'endianness' && value === 'little') return p.ui.t('littleEndian')
+    if (key === 'endianness' && value === 'big') return p.ui.t('bigEndian')
+    return value
+  }
+  const warningText = (code: string) =>
+    p.ui.t(
+      Object.hasOwn(WARNING_LABELS, code)
+        ? WARNING_LABELS[code as keyof typeof WARNING_LABELS]
+        : 'assetWarningLimitedPreview'
+    )
+  const archiveColumns: DataTableColumn[] = [
+    { key: 'path', title: p.ui.t('assetEntryPath'), width: 240, minWidth: 120 },
+    { key: 'size', title: p.ui.t('assetEntrySize'), width: 90, align: 'end' },
+    { key: 'compressed', title: p.ui.t('assetEntryCompressedSize'), width: 100, align: 'end' }
+  ]
+  const archiveRows = computed(() =>
+    p.preview.type === 'archive'
+      ? p.preview.entries.map((row) => ({
+          path: row.kind === 'directory' ? `${row.path}/` : row.path,
+          size: formatBytes(row.size),
+          compressed: row.compressedSize != null ? formatBytes(row.compressedSize) : '—'
+        }))
+      : []
+  )
+
+  return (
+    <View class={p.compact ? '' : 'flex-1'} style={p.compact ? { maxHeight: 220 } : { flex: 1 }}>
+      <Scroll style={{ flex: 1 }}>
+        <View class="gap-2 p-3">
+          <View class="gap-2 flex-row items-center">
+            <Icon name={p.preview.type === 'archive' ? 'archive' : 'package'} size={15} tone="muted-foreground" />
+            <Text class="text-foreground text-xs font-semibold flex-1" style={{ numberOfLines: 1 }}>
+              {p.preview.format}
+            </Text>
+            <If when={p.preview.type === 'archive'}>
+              <Text class="text-muted-foreground text-[11px]">
+                {p.ui.fmt('status.archiveEntryCount', {
+                  count: p.preview.type === 'archive' ? p.preview.totalEntries : 0
+                })}
+              </Text>
+            </If>
+          </View>
+
+          <If when={(p.preview.warningCodes?.length ?? 0) > 0}>
+            <View class="gap-1">
+              <Each of={p.preview.warningCodes ?? []} key="index">
+                {(code) => (
+                  <View
+                    class="px-2 py-1"
+                    style={{
+                      backgroundColor: token('orange'),
+                      borderRadius: 3,
+                      borderWidth: 1,
+                      borderColor: token('border')
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, color: token('alert') }}>{warningText(code())}</Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+
+          <If when={p.preview.facts.length > 0}>
+            <View class="gap-1">
+              <Each of={p.preview.facts} key={(fact) => fact.key}>
+                {(fact) => (
+                  <View
+                    class="gap-2 py-1 flex-row items-center"
+                    style={{ borderBottomWidth: 1, borderColor: token('lineSoft') }}
+                  >
+                    <Text class="text-muted-foreground text-[11px]" style={{ width: 132, numberOfLines: 1 }}>
+                      {factLabel(fact().key)}
+                    </Text>
+                    <Text class="text-foreground text-xs flex-1" style={{ userSelect: 'text', numberOfLines: 2 }}>
+                      {factValue(fact().key, fact().value)}
+                    </Text>
+                  </View>
+                )}
+              </Each>
+            </View>
+          </If>
+
+          <If when={p.preview.type === 'archive' && p.preview.entries.length > 0}>
+            <View
+              style={{ height: p.compact ? 140 : 260, borderWidth: 1, borderColor: token('border'), borderRadius: 3 }}
+            >
+              <DataTable
+                data={archiveRows()}
+                columns={archiveColumns}
+                rowHeight={24}
+                headerHeight={26}
+                fontSize={11}
+                stripe
+                rowSelectable={false}
+                columnSelectable={false}
+                style={{ flex: 1 }}
+              />
+            </View>
+          </If>
+          <If when={p.preview.type === 'archive' && p.preview.truncated}>
+            <Text class="text-muted-foreground text-[11px]">
+              {p.ui.fmt('status.assetArchiveTruncated', {
+                shown: p.preview.type === 'archive' ? p.preview.entries.length : 0,
+                total: p.preview.type === 'archive' ? p.preview.totalEntries : 0
+              })}
+            </Text>
+          </If>
+        </View>
+      </Scroll>
+    </View>
+  )
+}
+
+function isStructuredPreview(details: unknown): details is StructuredAssetPreviewData {
+  return (
+    Boolean(details) &&
+    typeof details === 'object' &&
+    'type' in (details as Record<string, unknown>) &&
+    'format' in (details as Record<string, unknown>) &&
+    Array.isArray((details as { facts?: unknown }).facts)
+  )
+}
+
+function AssetBody(p: { data: AssetData; ui: UI; fileName: string }) {
+  return (
+    <View class="flex-1">
+      <If when={p.data.audio}>
+        {(src) => <AudioPreview ui={p.ui} src={src()} mime={p.data.mime} fileName={p.fileName} />}
+      </If>
+      <If when={p.data.image}>{(src) => <Image src={src()} style={{ flex: 1, objectFit: 'contain' }} />}</If>
+      <If when={p.data.model}>{(model) => <ModelPreview ui={p.ui} model={model()} truncated={p.data.truncated} />}</If>
+      <If when={p.data.csv !== undefined}>
+        <CsvPreview ui={p.ui} csv={p.data.csv ?? ''} />
+      </If>
+      <If when={isStructuredPreview(p.data.details)}>
+        <StructuredDetails
+          ui={p.ui}
+          preview={p.data.details as StructuredAssetPreviewData}
+          fileName={p.fileName}
+          compact={!!p.data.image}
+        />
+      </If>
+      <If when={p.data.details && !isStructuredPreview(p.data.details)}>
+        <Scroll style={{ maxHeight: p.data.image ? 140 : 500 }}>
+          <Text class="text-foreground text-xs p-3" style={{ userSelect: 'text' }}>
+            {JSON.stringify(p.data.details, null, 2).slice(0, 24000)}
+          </Text>
+        </Scroll>
+      </If>
+      <If when={!p.data.audio && !p.data.image && !p.data.model && p.data.csv === undefined && !p.data.details}>
+        <Note
+          text={p.ui.word(
+            p.data.state === 'tooLarge' ? 'large' : p.data.state === 'metadataOnly' ? 'metadataOnly' : 'unsupported'
+          )}
+        />
+      </If>
+    </View>
+  )
+}
+
+export interface Side {
+  path: string
+  revision?: string
+}
+
+interface PaneSummary {
+  size: number
+  state: AssetData['state']
+  hasBody: boolean
+}
+
+function Pane(p: {
+  ui: UI
+  side: Side
+  label?: string
+  standalone?: boolean
+  noRightBorder?: boolean
+  report: (summary: PaneSummary | undefined) => void
+}) {
+  const page = signal(0)
+  const displayed = signal<AssetData | null>(null)
+  const source = computed(() => {
+    const { root, options, epoch } = p.ui.desk
+    const o = options()
+    const metadataOnly = p.standalone ? false : !o.binaryDiff
+    return JSON.stringify([root(), p.side.path, p.side.revision, metadataOnly, o.binaryLimit, epoch()])
+  })
+  const request = useRead(
+    () => source() + '|' + page(),
+    async (_, active) => {
+      const o = p.ui.desk.options()
+      const metadataOnly = p.standalone ? false : !o.binaryDiff
+      if (active()) p.report(undefined)
+      const value = await p.ui.gateway.preview(
+        p.ui.desk.root(),
+        p.side.path,
+        p.side.revision,
+        metadataOnly,
+        o.binaryLimit,
+        page(),
+        active
+      )
+      if (active()) {
+        p.report({
+          size: value.size,
+          state: value.state,
+          hasBody: Boolean(value.audio || value.image || value.model || value.csv !== undefined || value.details)
+        })
+      }
+      return value
+    }
+  )
+  // 刷新或翻页期间继续保留上一份已完成内容，避免文件状态变化让预览区域整块闪烁。
+  effect(() => {
+    const value = request.value()
+    if (value) displayed.set(value)
+  })
+  const data = () => displayed()
+  const fileName = () => p.side.path.split('/').at(-1) ?? p.side.path
+  return (
+    <View class={p.noRightBorder ? 'flex-1' : 'border-border flex-1 border-r'}>
+      <If when={!p.standalone}>
+        <View class="bg-card gap-1 px-2 flex-row items-center" style={{ height: 34 }}>
+          <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1 }}>
+            {p.label ?? data()?.mime ?? p.ui.word('loading')}
+          </Text>
+          <If when={data()}>{(d) => <Text class="text-muted-foreground text-xs">{formatBytes(d().size)}</Text>}</If>
+        </View>
+      </If>
+      <If when={request.loading() && !data()}>
+        <Note text={p.ui.t('loading')} />
+      </If>
+      <If when={request.error() && !data()}>
+        <Note
+          text={
+            request.error() === 'pdf_password_protected'
+              ? p.ui.t('pdfPasswordProtectedInlinePreview_0be1')
+              : p.ui.word('unavailable')
+          }
+        />
+      </If>
+      <If when={data()}>
+        {(value) => (
+          <View class="flex-1">
+            <AssetBody ui={p.ui} data={value()} fileName={fileName()} />
+            <If when={(value().pages ?? 1) > 1}>
+              <View class="gap-1 px-2 py-1 flex-row items-center">
+                <Action
+                  id="previous-page"
+                  label="‹"
+                  hint={p.ui.word('previous')}
+                  disabled={page() === 0}
+                  onPress={() => page.update((n) => Math.max(0, n - 1))}
+                />
+                <Text class="text-foreground text-xs">{page() + 1 + ' / ' + value().pages}</Text>
+                <Action
+                  id="next-page"
+                  label="›"
+                  hint={p.ui.word('next')}
+                  disabled={page() + 1 >= (value().pages ?? 1)}
+                  onPress={() => page.update((n) => n + 1)}
+                />
+              </View>
+            </If>
+          </View>
+        )}
+      </If>
+    </View>
+  )
+}
+
+/** 任一侧超限、不支持或关闭二进制 Diff 时展示与 Tauri 对齐的居中大小变化对比卡片。 */
+function SizeOnlyCard(p: {
+  ui: UI
+  reason: 'tooLarge' | 'unsupported' | 'metadataOnly'
+  beforeSize?: number
+  afterSize?: number
+  standalone?: boolean
+}) {
+  const title = () =>
+    p.reason === 'tooLarge'
+      ? p.ui.t('binaryPreviewSizeOnly')
+      : p.reason === 'metadataOnly'
+        ? p.ui.t('binaryDiffHidden')
+        : p.ui.t('binaryPreviewUnsupportedSizeOnly')
+  const hint = () =>
+    p.reason === 'tooLarge'
+      ? p.ui.t('binaryPreviewSizeOnlyHint')
+      : p.reason === 'metadataOnly'
+        ? p.ui.t('binaryPreviewMetadataOnlyHint')
+        : p.ui.t('binaryPreviewUnsupportedSizeOnlyHint')
+  const delta = () => {
+    if (p.beforeSize === undefined && p.afterSize === undefined) return null
+    return (p.afterSize ?? 0) - (p.beforeSize ?? 0)
+  }
+  return (
+    <View class="p-6 flex-1 items-center justify-center">
+      <View
+        class="gap-2 p-4"
+        style={{
+          width: 380,
+          maxWidth: 440,
+          backgroundColor: token('card'),
+          borderWidth: 1,
+          borderColor: token('border'),
+          borderRadius: 6
+        }}
+      >
+        <View class="gap-2 flex-row items-center">
+          <Icon
+            name={p.reason === 'tooLarge' ? 'triangle-alert' : 'file'}
+            size={16}
+            tone={p.reason === 'tooLarge' ? 'alert' : 'muted-foreground'}
+          />
+          <Text class="text-foreground text-sm font-semibold">{title()}</Text>
+        </View>
+        <Text class="text-muted-foreground text-xs">{hint()}</Text>
+        <View class="gap-3 pt-2 flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('lineSoft') }}>
+          <If when={!p.standalone}>
+            <View class="flex-1">
+              <Text class="text-muted-foreground text-[10px]">{p.ui.word('before')}</Text>
+              <Text class="text-foreground text-xs font-semibold">
+                {p.beforeSize !== undefined ? formatBytes(p.beforeSize) : '—'}
+              </Text>
+            </View>
+            <Text class="text-muted-foreground text-xs">{'→'}</Text>
+          </If>
+          <View class="flex-1">
+            <Text class="text-muted-foreground text-[10px]">
+              {p.standalone ? p.ui.t('assetMetadataFileSize') : p.ui.word('after')}
+            </Text>
+            <Text class="text-foreground text-xs font-semibold">
+              {p.afterSize !== undefined ? formatBytes(p.afterSize) : '—'}
+            </Text>
+          </View>
+          <If when={!p.standalone && delta() !== null}>
+            <View>
+              <Text class="text-muted-foreground text-[10px]">{p.ui.t('fileSizeChange')}</Text>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '600',
+                  color: token(delta()! > 0 ? 'plusInk' : delta()! < 0 ? 'minusInk' : 'muted-foreground')
+                }}
+              >
+                {(delta()! > 0 ? '+' : delta()! < 0 ? '−' : '') + formatBytes(Math.abs(delta()!))}
+              </Text>
+            </View>
+          </If>
+        </View>
+      </View>
+    </View>
+  )
+}
+
+export function AssetComparison(p: { ui: UI; before?: Side; after?: Side; standalone?: boolean }) {
+  const id = computed(() => JSON.stringify([p.ui.desk.root(), p.before, p.after]))
+  return (
+    <Each of={[id()]}>
+      {() => {
+        const before = signal<PaneSummary | undefined>(
+          p.before ? undefined : { size: 0, state: 'available', hasBody: false }
+        )
+        const after = signal<PaneSummary | undefined>(
+          p.after ? undefined : { size: 0, state: 'available', hasBody: false }
+        )
+        const fallbackReason = computed<'tooLarge' | 'unsupported' | 'metadataOnly' | null>(() => {
+          const items = [p.before ? before() : undefined, p.after ? after() : undefined].filter(
+            (x): x is PaneSummary => x !== undefined
+          )
+          if (!items.length) return null
+          // 若任一侧已有可展示内容（如缩略图或结构化详情），保留完整双栏对比；否则使用居中摘要卡。
+          if (items.some((item) => item.hasBody)) return null
+          if (items.some((item) => item.state === 'metadataOnly')) return 'metadataOnly'
+          if (items.some((item) => item.state === 'tooLarge')) return 'tooLarge'
+          if (items.some((item) => item.state === 'unsupported')) return 'unsupported'
+          return null
+        })
+        const delta = computed(() => {
+          const a = before()?.size
+          const b = after()?.size
+          if (a === undefined || b === undefined) return ''
+          return (b > a ? '+' : b < a ? '−' : '') + formatBytes(Math.abs(b - a))
+        })
+        return (
+          <View class="flex-1">
+            <If when={fallbackReason()}>
+              {(reason) => (
+                <SizeOnlyCard
+                  ui={p.ui}
+                  reason={reason()}
+                  beforeSize={p.before ? before()?.size : undefined}
+                  afterSize={p.after ? after()?.size : undefined}
+                  standalone={p.standalone}
+                />
+              )}
+            </If>
+            <View class="flex-1 flex-row" style={fallbackReason() ? { display: 'none' } : undefined}>
+              <If when={p.before}>
+                {(side) => (
+                  <Pane
+                    ui={p.ui}
+                    report={(summary) => before.set(summary)}
+                    label={p.ui.word('before')}
+                    noRightBorder={!p.after}
+                    side={side()}
+                  />
+                )}
+              </If>
+              <If when={p.after}>
+                {(side) => (
+                  <Pane
+                    ui={p.ui}
+                    report={(summary) => after.set(summary)}
+                    label={p.standalone ? undefined : p.ui.word('after')}
+                    standalone={p.standalone}
+                    noRightBorder
+                    side={side()}
+                  />
+                )}
+              </If>
+            </View>
+            <If when={!p.standalone && !fallbackReason() && delta()}>
+              <Text class="text-muted-foreground text-xs px-2 py-1">{'Δ ' + delta()}</Text>
+            </If>
+          </View>
+        )
+      }}
+    </Each>
+  )
+}
+
+export interface FullFileDiffSource {
+  oldText: string
+  newText: string
+}
+
+/**
+ * 虚拟化文本差异渲染器，对齐 Tauri `TextDiffView`：
+ * - 接入 Rust TextMate 语法高亮与 16 套内置/自定义配色方案；
+ * - 支持展开全文（按需加载真实前后正文，失败时保留部分 patch 视图并提示）；
+ * - 启用 `inline="wordAlt"`、`softWrap`、交互式 `renderSeparator` 与 `onStatsChange`。
+ */
+export function TextPatch(p: {
+  ui: UI
+  patch: string
+  path?: string
+  contextKey?: string
+  loadFullFiles?: () => Promise<FullFileDiffSource>
+  onStats?: (stats: { additions: number; deletions: number }) => void
+}) {
+  const diffRef = signal<DiffViewRef | null>(null)
+  const fullFiles = signal<{ key: string; value?: FullFileDiffSource; error?: string } | null>(null)
+  const highlight = signal<{ key: string; output: NativeHighlightOutput | null } | null>(null)
+  const patchFileKey = signal<string | null>(null)
+
+  const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
+  const opts = computed(() => p.ui.desk.options())
+  const wantExpand = computed(() => !!opts().expandFullFile && !!p.loadFullFiles)
+  const loadKey = computed(() =>
+    JSON.stringify([cleanPath(), p.contextKey ?? '', p.patch.length, wantExpand(), p.ui.desk.epoch()])
+  )
+
+  const formatExpandError = (err: unknown): string => {
+    const code = failure(err)
+    if (code === 'revision_text_file_missing') return p.ui.t('revisionTextFileMissing')
+    if (code === 'revision_text_too_large') return p.ui.t('revisionTextTooLarge')
+    if (code === 'revision_text_decode_failed') return p.ui.t('revisionTextDecodeFailed')
+    return p.ui.word('unavailable')
+  }
+
+  let fullTicket = 0
+  effect(() => {
+    const key = loadKey()
+    if (!wantExpand() || !p.loadFullFiles) return
+    let disposed = false
+    const current = ++fullTicket
+    void p.loadFullFiles().then(
+      (value) => {
+        if (!disposed && current === fullTicket) fullFiles.set({ key, value })
+      },
+      (err) => {
+        if (disposed || current !== fullTicket) return
+        // 被更新的文件选择或后台文本读取淘汰时属于正常控制流，不应误报“无法展开全文”。
+        if (err instanceof SupersededTaskError || failure(err) === 'heavy_read_superseded') return
+        fullFiles.set({ key, error: formatExpandError(err) })
+      }
+    )
+    return () => {
+      disposed = true
+    }
+  })
+
+  const activeFull = computed(() => {
+    if (!wantExpand()) return null
+    const loaded = fullFiles()
+    return loaded && loaded.key === loadKey() ? loaded : null
+  })
+
+  const ignoreAnyWhitespace = computed(
+    () =>
+      (opts().ignoreWhitespaceEol ?? opts().ignoreWhitespace) ||
+      (opts().ignoreWhitespaceInline ?? opts().ignoreWhitespace)
+  )
+
+  const hlKey = computed(() => {
+    const full = activeFull()?.value
+    return JSON.stringify([
+      cleanPath(),
+      p.contextKey ?? '',
+      p.ui.colorSchemes.activeSchemeId(),
+      p.ui.colorSchemes.resolvedAppearance(),
+      p.ui.colorSchemes.revision(),
+      full ? `full:${full.oldText.length}:${full.newText.length}` : `patch:${p.patch.length}:${p.patch.slice(0, 64)}`
+    ])
+  })
+
+  let hlTicket = 0
+  effect(() => {
+    const key = hlKey()
+    const path = cleanPath()
+    const schemeId = p.ui.colorSchemes.activeSchemeId()
+    const appearance = p.ui.colorSchemes.resolvedAppearance()
+    const full = activeFull()?.value
+    const patchText = p.patch
+    if (!patchText && !full) return
+    const current = ++hlTicket
+    void p.ui.gateway
+      .highlightDiff(
+        path,
+        schemeId,
+        appearance,
+        full ? { oldText: full.oldText, newText: full.newText } : { patch: patchText }
+      )
+      .then((output) => {
+        if (current === hlTicket) highlight.set({ key, output })
+      })
+  })
+
+  // 在 patch 模式下查询 DiffView 实际识别的 file.path，供 DiffDecoration 精确绑定。
+  effect(() => {
+    const ref = diffRef()
+    const patchText = p.patch
+    if (!ref || !patchText || activeFull()?.value) return
+    void ref.files().then((list) => {
+      patchFileKey.set(list[0]?.path ?? null)
+    })
+  })
+
+  const activeHighlight = computed(() => {
+    if (!p.patch && !activeFull()?.value) return null
+    const state = highlight()
+    return state && state.key === hlKey() ? state.output : null
+  })
+  const decorations = computed(() =>
+    spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : patchFileKey())
+  )
+  const styles = computed(() => buildDiffViewStyles(activeHighlight()?.palette ?? null))
+  const hasNativeHighlight = computed(() => activeHighlight() !== null)
+
+  return (
+    <View class="flex-1">
+      <If when={activeFull()?.error}>
+        {(reason) => (
+          <View
+            class="gap-2 px-3 py-1.5 flex-row items-center"
+            style={{
+              backgroundColor: token('orange'),
+              borderBottomWidth: 1,
+              borderColor: token('border')
+            }}
+          >
+            <Text style={{ fontSize: 11, fontWeight: '600', color: token('alert') }}>
+              {p.ui.t('expandFullFileFailed')}
+            </Text>
+            <Text style={{ flex: 1, fontSize: 11, color: token('soft'), numberOfLines: 1 }}>{reason()}</Text>
+          </View>
+        )}
+      </If>
+      <If when={p.patch || activeFull()?.value} else={<Note text={p.ui.word('noDiff')} />}>
+        <DiffView
+          ref={(ref) => diffRef.set(ref)}
+          testID="text-diff"
+          oldValue={activeFull()?.value?.oldText}
+          newValue={activeFull()?.value?.newText}
+          patch={activeFull()?.value ? undefined : p.patch}
+          expandAll={!!activeFull()?.value}
+          contextLines={opts().contextLines}
+          ignoreWhitespace={ignoreAnyWhitespace()}
+          indicators="bars"
+          inline="wordAlt"
+          softWrap
+          highlighting={!hasNativeHighlight()}
+          decorations={decorations()}
+          language={cleanPath()}
+          fontFamily="monospace"
+          contentInset={{ top: 7 }}
+          styles={styles()}
+          renderSeparator={(sep) => (
+            <View
+              role="button"
+              focusable
+              onPress={() => diffRef()?.expand(sep.gap, 'all')}
+              class="gap-2 px-3 flex-row items-center"
+              style={{
+                height: 24,
+                backgroundColor: token('subtle'),
+                borderTopWidth: 1,
+                borderBottomWidth: 1,
+                borderColor: token('lineSoft')
+              }}
+              hoverStyle={{ backgroundColor: token('hover') }}
+            >
+              <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
+                {sep.lines > 0 ? p.ui.fmt('status.diffUnmodifiedLines', { count: sep.lines }) : sep.header || '⋯'}
+              </Text>
+              <If when={sep.lines > 0}>
+                <Text style={{ fontSize: 10, color: token('brand') }}>{p.ui.t('diffExpandAll')}</Text>
+              </If>
+            </View>
+          )}
+          onStatsChange={(e) => {
+            p.onStats?.({ additions: e.stats.added, deletions: e.stats.deleted })
+          }}
+          layout={p.ui.state().prefs.split ? 'split' : 'unified'}
+          lineNumbers
+          fontSize={12}
+          lineHeight={20}
+          style={{ flex: 1 }}
+        />
+      </If>
+    </View>
+  )
+}

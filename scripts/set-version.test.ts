@@ -20,22 +20,22 @@ describe('project version synchronization', () => {
   })
 
   test('updates only the Cargo package version', () => {
-    const source = `[package]\nname = "lore-client"\nversion = "0.1.0"\n\n[dependencies]\ndemo = { version = "9.9.9" }\n`
+    const source = `[package]\nname = "lore-core"\nversion = "0.1.0"\n\n[dependencies]\ndemo = { version = "9.9.9" }\n`
     const result = updateCargoTomlVersion(source, '0.2.0')
     expect(result).toContain('version = "0.2.0"')
     expect(result).toContain('demo = { version = "9.9.9" }')
   })
 
-  test('updates only the lore-client package in Cargo.lock', () => {
-    const source = `[[package]]\nname = "dependency"\nversion = "8.0.0"\n\n[[package]]\nname = "lore-client"\nversion = "0.1.0"\ndependencies = []\n`
-    const result = updateCargoLockVersion(source, '0.2.0')
+  test('updates only the target package in Cargo.lock', () => {
+    const source = `[[package]]\nname = "dependency"\nversion = "8.0.0"\n\n[[package]]\nname = "lore-core"\nversion = "0.1.0"\ndependencies = []\n`
+    const result = updateCargoLockVersion(source, '0.2.0', 'lore-core')
     expect(result).toContain('name = "dependency"\nversion = "8.0.0"')
-    expect(result).toContain('name = "lore-client"\nversion = "0.2.0"')
+    expect(result).toContain('name = "lore-core"\nversion = "0.2.0"')
   })
 
   test('fails when Cargo.lock has no unique project package', () => {
-    expect(() => updateCargoLockVersion('[[package]]\nname = "dependency"\nversion = "1.0.0"\n', '0.2.0')).toThrow(
-      'found 0'
-    )
+    expect(() =>
+      updateCargoLockVersion('[[package]]\nname = "dependency"\nversion = "1.0.0"\n', '0.2.0', 'lore-core')
+    ).toThrow('found 0')
   })
 })

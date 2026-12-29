@@ -1,0 +1,676 @@
+import { List, Scroll, Text, View, computed, signal, token, effect, cleanup, type ListRef, type ViewRef } from 'nsh'
+import { TextView } from 'nsh/base'
+
+import type { MenuAnchor } from '../app/desk'
+import { Split, Reveal } from '../app/Workspace'
+import {
+  collectDirectoriesWithChanges,
+  createDirectoryProjection,
+  indexTrackedPaths,
+  indexWorkspaceChanges,
+  isMarkdownFilePath,
+  matchingWorkspacePaths,
+  resolveWorkspaceTrackingState,
+  type WorkspaceFileNode,
+  type WorkspaceTrackedIndex
+} from '../features/workspace-files/workspaceFilesModel'
+import { binaryPreviewKind, formatBytes } from '../shared/portable'
+import type { ChangeFile, NativeReaderFile, WorkspaceDirectoryEntry } from '../types'
+import { Icon, Tool, Filter, Badge, type Glyph, type Tone } from '../ui/Surface'
+import { Action, Hint, Note, type UI } from '../ui/ui'
+import { CodeView } from './CodeView'
+import { AssetComparison, useRead } from './Preview'
+
+/** 按文件后缀区分 5 类图标，与 Tauri WorkspaceFilesPanel 保持一致。 */
+function fileIconForPath(path: string): Glyph {
+  const lower = path.toLowerCase()
+  if (/\.(png|jpe?g|gif|webp|bmp|ico|svg|tga|tiff?|dds|exr|ktx2)$/.test(lower)) return 'image'
+  if (/\.(json|jsonc|ya?ml|toml|xml|ini|cfg|conf|env|loreignore|view)$/.test(lower)) return 'settings'
+  if (
+    /\.(ts|tsx|js|jsx|mjs|cjs|rs|c|cc|cpp|h|hpp|cs|py|go|java|kt|swift|lua|sh|ps1|css|scss|html|hlsl|glsl|usf|ush)$/.test(
+      lower
+    )
+  )
+    return 'file-code'
+  if (/\.(zip|pak|7z|tar|gz)$/.test(lower)) return 'archive'
+  return 'file'
+}
+
+type Row = WorkspaceFileNode & { depth: number }
+/** 原生文件树只在展开时读取一层。磁盘已删除的路径来自当前 Status，同名的真实目录优先。
+ * 展开、筛选、选择分别保存；折叠目录不会关闭右侧预览，刷新时旧请求不能写进新快照。
+ */
+export function BrowserView(p: { ui: UI }) {
+  const { ui } = p
+  const { desk, t, word, gateway, command } = ui
+  const filter = signal(''),
+    selectedPath = signal(''),
+    focused = signal('')
+  const expanded = signal(new Set<string>())
+  const directories = signal(new Map<string, WorkspaceDirectoryEntry[]>())
+  const errors = signal(new Set<string>())
+  const loading = signal(new Set<string>())
+  const list = signal<ListRef | null>(null)
+  const changes = computed(() => desk.status()?.changes ?? [])
+  const index = computed(() => indexWorkspaceChanges(changes()))
+  const marked = computed(() => collectDirectoriesWithChanges(changes()))
+  const project = computed(() => createDirectoryProjection(index()))
+  const headRevision = computed(() => desk.status()?.head ?? ui.state().workspace?.head ?? '')
+  // 按 (root, head) 读取当前 HEAD 的不可变文件树，用于区分“与 Lore 一致”和“纯本地/已忽略”文件。
+  const trackedQuery = useRead(
+    () => {
+      const root = desk.root()
+      return root ? JSON.stringify([root, headRevision()]) : null
+    },
+    async (): Promise<WorkspaceTrackedIndex> => {
+      const head = headRevision()
+      if (!head) return indexTrackedPaths([])
+      const res = await gateway.call('lore_revision_files', { repositoryPath: desk.root(), revision: head })
+      const files = Array.isArray(res.value) ? (res.value as NativeReaderFile[]) : []
+      return indexTrackedPaths(files.map((item) => item.path))
+    }
+  )
+  const trackedIndex = computed(() => trackedQuery.value() ?? null)
+  const changeStatusLabel = (change: ChangeFile) =>
+    t(
+      change.status === 'added'
+        ? 'nativeAdded'
+        : change.status === 'deleted'
+          ? 'nativeDeleted'
+          : change.status === 'renamed'
+            ? 'nativeMoved'
+            : 'nativeModified'
+    )
+  const changeTone = (change?: ChangeFile): Tone => {
+    if (!change) return 'foreground'
+    if (change.status === 'added') return 'plusInk'
+    if (change.status === 'deleted') return 'destructive'
+    if (change.status === 'renamed') return 'brand'
+    return 'alert'
+  }
+  const changeSurface = (change: ChangeFile): Tone => {
+    if (change.status === 'added') return 'green'
+    if (change.status === 'deleted') return 'red'
+    if (change.status === 'renamed') return 'brandSurface'
+    return 'orange'
+  }
+  const rowTracking = (node: WorkspaceFileNode) => resolveWorkspaceTrackingState(node, trackedIndex(), marked())
+  const rowTooltip = (node: WorkspaceFileNode) => {
+    const state = rowTracking(node)
+    if (node.change) return `${node.entry.path}\n${changeStatusLabel(node.change)}`
+    if (state === 'changed') return `${node.entry.path}\n${t('workspaceStateChangedHint')}`
+    if (state === 'local') return `${node.entry.path}\n${t('workspaceStateLocalHint')}`
+    if (state === 'tracked') return `${node.entry.path}\n${t('workspaceStateTrackedHint')}`
+    return node.entry.path
+  }
+  const selected = computed(() => {
+    const path = selectedPath()
+    if (!path) return null
+    const pos = path.lastIndexOf('/')
+    const parent = pos < 0 ? '' : path.slice(0, pos)
+    return project()(parent, directories().get(parent)).find((item) => item.entry.path === path) ?? null
+  })
+  let generation = 0
+  cleanup(() => {
+    ++generation
+  })
+  async function read(path: string, version = generation, publish = true): Promise<WorkspaceDirectoryEntry[] | null> {
+    if (version !== generation || loading().has(path)) return null
+    loading.set(new Set(loading()).add(path))
+    try {
+      const entries = await gateway.directory(desk.root(), path)
+      if (generation !== version) return null
+      // 刷新时由调用方暂存所有层级，最后一次性替换快照。这样展开目录不会
+      // 在根目录、第一层和第二层返回之间连续重排可见列表。
+      if (publish) directories.set(new Map(directories()).set(path, entries))
+      const next = new Set(errors())
+      next.delete(path)
+      errors.set(next)
+      return entries
+    } catch {
+      if (generation === version) errors.set(new Set(errors()).add(path))
+      return null
+    } finally {
+      if (generation === version) {
+        const next = new Set(loading())
+        next.delete(path)
+        loading.set(next)
+      }
+    }
+  }
+  effect(() => {
+    desk.epoch()
+    const version = ++generation
+    void Promise.resolve().then(async () => {
+      if (version !== generation) return
+      // 按深度依次加载，已不存在的目录和全部收起的子树不产生磁盘请求。
+      const open = [...expanded()].sort((a, b) => a.length - b.length)
+      const old = directories()
+      loading.set(new Set())
+      errors.set(new Set())
+      const rootEntries = await read('', version, false)
+      if (version !== generation || !rootEntries || errors().has('')) return
+      const kept = new Map<string, WorkspaceDirectoryEntry[]>([['', rootEntries]])
+      for (const path of open) {
+        if (version !== generation) return
+        const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+        if (!kept.get(parent)?.some((child) => child.kind === 'directory' && child.path === path)) continue
+        const entries = await read(path, version, false)
+        if (version !== generation) return
+        if (entries && !errors().has(path)) kept.set(path, entries)
+      }
+      // 刷新时仍被选中的文件即使位于折叠目录，也要重新获取其父目录的数据。
+      const current = selectedPath()
+      const parent = current.includes('/') ? current.slice(0, current.lastIndexOf('/')) : ''
+      if (current && old.has(parent) && !kept.has(parent)) {
+        const entries = await read(parent, version, false)
+        if (version !== generation) return
+        if (entries && !errors().has(parent)) kept.set(parent, entries)
+      }
+      if (version === generation) {
+        // 展开请求可能发生在刷新期间，保留这次刷新开始后用户打开的新目录。
+        for (const [path, entries] of directories()) if (!old.has(path) && !kept.has(path)) kept.set(path, entries)
+        directories.set(kept)
+      }
+    })
+  })
+  const rows = computed(() => {
+    const out: Row[] = []
+    const seen = new Set<string>()
+    const loaded = directories()
+    const matched = matchingWorkspacePaths(filter(), Object.fromEntries(loaded), index())
+    const open = expanded()
+    function append(parent: string, depth: number) {
+      if (seen.has(parent)) return
+      seen.add(parent)
+      for (const node of project()(parent, loaded.get(parent))) {
+        const path = node.entry.path
+        if (matched && !matched.has(path)) continue
+        out.push({ ...node, depth })
+        if (node.entry.kind === 'directory' && (open.has(path) || matched)) append(path, depth + 1)
+      }
+    }
+    append('', 0)
+    return out
+  })
+  function expand(row: Row, force?: boolean) {
+    const path = row.entry.path
+    const next = new Set(expanded())
+    const show = force ?? !next.has(path)
+    if (show) {
+      next.add(path)
+      if (!row.deletedOnly && (!directories().has(path) || errors().has(path))) void read(path)
+    } else next.delete(path)
+    expanded.set(next)
+  }
+  function showChange(file: WorkspaceFileNode) {
+    if (file.change) {
+      desk.fileFocus.set(file.change.id)
+      desk.activate('changes')
+    }
+  }
+  function openFile(file: WorkspaceFileNode) {
+    if (file.deletedOnly) {
+      showChange(file)
+      return
+    }
+    void desk.execute('lore_open_workspace_file', { repositoryPath: desk.root(), relativePath: file.entry.path })
+  }
+  function select(row: Row, double = false) {
+    focused.set(row.entry.path)
+    if (row.entry.kind === 'directory') {
+      expand(row)
+      return
+    }
+    selectedPath.set(row.entry.path)
+    if (double) openFile(row)
+  }
+  function menu(file: WorkspaceFileNode, point?: MenuAnchor, align?: 'start' | 'end') {
+    if (file.entry.kind === 'directory') {
+      desk.context(
+        { path: file.entry.path, directory: true, deletedOnly: file.deletedOnly, source: 'workspace-files' },
+        point,
+        align
+      )
+      return
+    }
+    selectedPath.set(file.entry.path)
+    desk.context(
+      {
+        path: file.entry.path,
+        deletedOnly: file.deletedOnly,
+        source: 'workspace-files',
+        files: file.change ? [file.change] : undefined
+      },
+      point,
+      align
+    )
+  }
+  const fileMenuAnchor = signal<ViewRef | null>(null)
+  const markdownRendered = signal(true)
+  function keypress(key: string) {
+    const items = rows()
+    const i = items.findIndex((item) => item.entry.path === focused())
+    const next =
+      key === 'Home'
+        ? 0
+        : key === 'End'
+          ? items.length - 1
+          : key === 'ArrowDown'
+            ? i + 1
+            : key === 'ArrowUp'
+              ? i - 1
+              : -1
+    if (items[next]) {
+      focused.set(items[next].entry.path)
+      if (items[next].entry.kind === 'file') selectedPath.set(items[next].entry.path)
+      list()?.scrollToIndex({ index: next, viewPosition: 0.48, animated: false })
+    } else if (items[i]) {
+      if (key === 'Enter') select(items[i], true)
+      if (items[i].entry.kind === 'directory' && (key === 'ArrowLeft' || key === 'ArrowRight'))
+        expand(items[i], key === 'ArrowRight')
+    }
+  }
+  const path = () => selected()?.entry.path ?? ''
+  // 工作区文件浏览器独立预览不受 Diff 的 binaryDiff 开关影响。
+  const asset = () => !!binaryPreviewKind(path())
+  const text = useRead(
+    () =>
+      selected() && !selected()!.deletedOnly && !asset() ? JSON.stringify([desk.root(), path(), desk.epoch()]) : null,
+    () => gateway.content(desk.root(), path())
+  )
+  return (
+    <Split
+      ui={ui}
+      left={() => (
+        <View class="flex-1">
+          <View
+            class="gap-2 flex-row items-center"
+            style={{
+              paddingHorizontal: 10,
+              height: 40,
+              backgroundColor: token('subtle'),
+              borderBottomWidth: 1,
+              borderColor: token('border')
+            }}
+          >
+            <Filter
+              id="browse-filter"
+              ui={ui}
+              label={t('filterLoadedWorkspaceFiles')}
+              value={filter()}
+              change={(v) => filter.set(v)}
+            />
+            <Tool
+              id="refresh-directory"
+              icon="refresh-cw"
+              label={t('refresh')}
+              disabled={!!desk.busy() || loading().size > 0}
+              outline
+              onPress={() => void desk.refresh()}
+            />
+            <Tool
+              id="collapse-directory"
+              icon="chevrons-up"
+              label={t('collapseAllFolders')}
+              disabled={expanded().size === 0}
+              outline
+              onPress={() => expanded.set(new Set())}
+            />
+          </View>
+          <If when={errors().size > 0}>
+            <Note text={word('unavailable')} />
+          </If>
+          <If when={!rows().length}>
+            <Note text={loading().size ? word('loading') : t(filter() ? 'noLoadedFilesMatch' : 'emptyDirectory')} />
+          </If>
+          <List
+            testID="directory-rows"
+            ref={(ref) => list.set(ref)}
+            style={{ flex: 1, paddingTop: 4 }}
+            each={rows()}
+            estimatedItemSize={26}
+            keyExtractor={(item) => item.entry.path}
+            captureKeys={['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']}
+            focusable
+            onKeyDown={(e) => keypress(e.key)}
+          >
+            {(row) => {
+              const state = () => rowTracking(row())
+              const isLocal = () => state() === 'local'
+              const nameTone = (): Tone => {
+                if (row().deletedOnly) return 'destructive'
+                if (row().change) return changeTone(row().change)
+                if (isLocal()) return 'faint'
+                return 'foreground'
+              }
+              return (
+                <View
+                  testID={'entry-' + row().entry.path}
+                  role="button"
+                  focusable
+                  accessibilityLabel={row().entry.name}
+                  tooltip={<Hint text={rowTooltip(row())} />}
+                  accessibilityState={
+                    row().entry.kind === 'directory'
+                      ? { expanded: expanded().has(row().entry.path) }
+                      : { selected: path() === row().entry.path }
+                  }
+                  class="gap-2 flex-row items-center"
+                  style={{
+                    height: 26,
+                    paddingLeft: 10 + row().depth * 16,
+                    paddingRight: 11,
+                    opacity: isLocal() && path() !== row().entry.path ? 0.78 : 1,
+                    backgroundColor: token(
+                      path() === row().entry.path ? 'chosen' : focused() === row().entry.path ? 'hover' : 'background'
+                    )
+                  }}
+                  onPress={(e) => select(row(), e.clickCount === 2)}
+                  onContextMenu={(e) => menu(row(), e.pagePosition)}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                >
+                  <If
+                    when={row().entry.kind === 'directory'}
+                    else={
+                      <View style={{ paddingLeft: 18 }}>
+                        <Icon
+                          name={fileIconForPath(row().entry.path)}
+                          tone={isLocal() ? 'faint' : 'muted-foreground'}
+                          size={13}
+                        />
+                      </View>
+                    }
+                  >
+                    <Icon
+                      name={expanded().has(row().entry.path) ? 'chevron-down' : 'chevron-right'}
+                      tone={isLocal() ? 'faint' : 'muted-foreground'}
+                      size={11}
+                    />
+                    <Icon
+                      name={expanded().has(row().entry.path) ? 'folder-open' : 'folder'}
+                      tone={isLocal() ? 'faint' : 'muted-foreground'}
+                    />
+                  </If>
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 13,
+                      fontWeight: path() === row().entry.path ? '600' : '400',
+                      numberOfLines: 1,
+                      color: token(nameTone())
+                    }}
+                  >
+                    {row().entry.name}
+                  </Text>
+                  <If when={loading().has(row().entry.path)}>
+                    <Text class="text-xs text-muted-foreground">{word('loading')}</Text>
+                  </If>
+                  <If when={marked().has(row().entry.path)}>
+                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: token('alert') }} />
+                  </If>
+                  <If when={row().change}>{(change) => <Badge action={change().status} />}</If>
+                  <If when={isLocal()}>
+                    <Text
+                      style={{
+                        fontSize: 9,
+                        paddingHorizontal: 4,
+                        paddingVertical: 1,
+                        borderRadius: 3,
+                        backgroundColor: token('badge'),
+                        color: token('muted-foreground')
+                      }}
+                    >
+                      {t('workspaceStateLocal')}
+                    </Text>
+                  </If>
+                  <If when={row().entry.kind === 'file' && !row().deletedOnly}>
+                    <Text style={{ fontSize: 10, color: token(isLocal() ? 'faint' : 'muted-foreground') }}>
+                      {formatBytes(row().entry.size)}
+                    </Text>
+                  </If>
+                </View>
+              )
+            }}
+          </List>
+        </View>
+      )}
+      right={() => (
+        <View class="flex-1" style={{ backgroundColor: token('panel') }}>
+          <If
+            when={selected()}
+            else={
+              <View class="flex-1">
+                <View class="px-2 flex-row items-center justify-end" style={{ height: 34 }}>
+                  <Reveal ui={ui} />
+                </View>
+                <View class="gap-2 p-6 flex-1 items-center justify-center">
+                  <Icon name="folder-tree" size={28} tone="faint" />
+                  <Text class="text-foreground text-sm font-semibold">{t('selectFileToPreview')}</Text>
+                  <Text class="text-muted-foreground text-xs">{t('selectFileFromTreeHint')}</Text>
+                </View>
+              </View>
+            }
+          >
+            {(file) => (
+              <View class="flex-1">
+                <View
+                  class="gap-1 px-3 flex-row items-center"
+                  style={{ height: 48, borderBottomWidth: 1, borderColor: token('border') }}
+                >
+                  <View class="flex-1">
+                    <View class="gap-1.5 flex-row items-center">
+                      <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
+                        {file().entry.name}
+                      </Text>
+                      <If when={file().change}>
+                        {(change) => (
+                          <Text
+                            testID="preview-tracking-badge"
+                            style={{
+                              fontSize: 10,
+                              fontWeight: '600',
+                              paddingHorizontal: 5,
+                              paddingVertical: 1,
+                              borderRadius: 3,
+                              backgroundColor: token(changeSurface(change())),
+                              color: token(changeTone(change()))
+                            }}
+                          >
+                            {changeStatusLabel(change())}
+                          </Text>
+                        )}
+                      </If>
+                      <If when={!file().change && rowTracking(file()) !== 'unknown'}>
+                        <Text
+                          testID="preview-tracking-badge"
+                          style={{
+                            fontSize: 10,
+                            paddingHorizontal: 5,
+                            paddingVertical: 1,
+                            borderRadius: 3,
+                            backgroundColor: token(rowTracking(file()) === 'tracked' ? 'secondary' : 'badge'),
+                            color: token(rowTracking(file()) === 'tracked' ? 'soft' : 'muted-foreground')
+                          }}
+                        >
+                          {t(rowTracking(file()) === 'tracked' ? 'workspaceStateTracked' : 'workspaceStateLocal')}
+                        </Text>
+                      </If>
+                    </View>
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        color: token('muted-foreground'),
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis-start'
+                      }}
+                    >
+                      {file().deletedOnly ? path() : `${path()} · ${formatBytes(file().entry.size)}`}
+                    </Text>
+                  </View>
+                  <View class="gap-1 flex-row items-center">
+                    <If when={isMarkdownFilePath(path()) && !file().deletedOnly && !asset()}>
+                      <Action
+                        id="toggle-markdown-mode"
+                        glyph={markdownRendered() ? 'code' : 'eye'}
+                        label={t(markdownRendered() ? 'markdownSourceMode' : 'markdownPreviewMode')}
+                        hint={t(markdownRendered() ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
+                        active={markdownRendered()}
+                        onPress={() => markdownRendered.set(!markdownRendered())}
+                      />
+                    </If>
+                    <If when={file().change}>
+                      <Action
+                        id="show-change"
+                        glyph="file-diff"
+                        label={t('viewInChanges')}
+                        onPress={() => showChange(file())}
+                      />
+                    </If>
+                    <Action
+                      id="open-file"
+                      glyph="external-link"
+                      label={t('open')}
+                      hint={t('openWithDefaultApp')}
+                      disabled={file().deletedOnly}
+                      onPress={() => openFile(file())}
+                    />
+                    <Tool
+                      id="show-folder"
+                      label={command('lore_reveal_workspace_file')}
+                      icon="folder-open"
+                      disabled={file().deletedOnly}
+                      onPress={() =>
+                        void desk.execute('lore_reveal_workspace_file', {
+                          repositoryPath: desk.root(),
+                          relativePath: path()
+                        })
+                      }
+                    />
+                    <Tool
+                      id="file-history"
+                      label={t('fileHistory')}
+                      icon="history"
+                      onPress={() => desk.popup.set({ kind: 'log', path: path() })}
+                    />
+                    <Tool
+                      id="file-menu"
+                      label={word('actions')}
+                      icon="ellipsis"
+                      bind={(r) => fileMenuAnchor.set(r)}
+                      onPress={() => menu(file(), fileMenuAnchor() ?? undefined, 'end')}
+                    />
+                  </View>
+                  <Reveal ui={ui} />
+                </View>
+                <If
+                  when={file().deletedOnly}
+                  else={
+                    <If
+                      when={asset()}
+                      else={
+                        <If
+                          when={text.error() === 'workspace_text_too_large'}
+                          else={
+                            <If
+                              when={text.error() === 'workspace_text_decode_failed'}
+                              else={
+                                <If
+                                  when={text.error()}
+                                  else={
+                                    <View class="flex-1">
+                                      <If
+                                        when={text.loading()}
+                                        else={
+                                          <If
+                                            when={isMarkdownFilePath(path()) && markdownRendered()}
+                                            else={<CodeView ui={ui} content={text.value() ?? ''} filePath={path()} />}
+                                          >
+                                            <Scroll
+                                              style={{ flex: 1, backgroundColor: token('panel') }}
+                                              contentStyle={{ paddingHorizontal: 24, paddingVertical: 18 }}
+                                            >
+                                              <TextView
+                                                testID="markdown-preview"
+                                                markdown={text.value() ?? ''}
+                                                selectable
+                                                links="report"
+                                                renderImage={(img) => (
+                                                  <Text style={{ fontSize: 12, color: token('muted-foreground') }}>
+                                                    {img.alt ? `[${img.alt}]` : ''}
+                                                  </Text>
+                                                )}
+                                                styles={{
+                                                  root: { fontSize: 13, lineHeight: 22, color: token('foreground') },
+                                                  paragraph: { fontSize: 13, lineHeight: 22, color: token('soft') },
+                                                  heading: { color: token('foreground'), fontWeight: '600' },
+                                                  code: {
+                                                    fontFamily: 'monospace',
+                                                    fontSize: 12,
+                                                    backgroundColor: token('subtle')
+                                                  },
+                                                  codeBlock: {
+                                                    backgroundColor: token('subtle'),
+                                                    borderColor: token('border')
+                                                  },
+                                                  codeBlockCode: { fontFamily: 'monospace', fontSize: 12 },
+                                                  link: { color: token('brand') },
+                                                  blockquote: { borderColor: token('lineStrong') }
+                                                }}
+                                              />
+                                            </Scroll>
+                                          </If>
+                                        }
+                                      >
+                                        <Note text={word('loading')} />
+                                      </If>
+                                    </View>
+                                  }
+                                >
+                                  <View class="gap-2 p-6 flex-1 items-center justify-center">
+                                    <Icon name="triangle-alert" size={24} tone="alert" />
+                                    <Text class="text-foreground text-sm font-semibold">
+                                      {t('unableToLoadFilePreview')}
+                                    </Text>
+                                    <Text class="text-muted-foreground text-xs">{word('unavailable')}</Text>
+                                  </View>
+                                </If>
+                              }
+                            >
+                              <View class="gap-2 p-6 flex-1 items-center justify-center">
+                                <Icon name="file" size={24} tone="muted-foreground" />
+                                <Text class="text-foreground text-sm font-semibold">
+                                  {t('workspacePreviewUnsupported')}
+                                </Text>
+                                <Text class="text-muted-foreground text-xs">{formatBytes(file().entry.size)}</Text>
+                              </View>
+                            </If>
+                          }
+                        >
+                          <View class="gap-2 p-6 flex-1 items-center justify-center">
+                            <Icon name="triangle-alert" size={24} tone="alert" />
+                            <Text class="text-foreground text-sm font-semibold">{t('workspacePreviewTextLimit')}</Text>
+                            <Text class="text-muted-foreground text-xs">{formatBytes(file().entry.size)}</Text>
+                          </View>
+                        </If>
+                      }
+                    >
+                      <AssetComparison ui={ui} after={{ path: path() }} standalone />
+                    </If>
+                  }
+                >
+                  <View class="gap-2 p-6 flex-1 items-center justify-center">
+                    <Icon name="triangle-alert" size={24} tone="alert" />
+                    <Text class="text-foreground text-sm font-semibold">{file().entry.name}</Text>
+                    <Text class="text-muted-foreground text-xs">{word('removed')}</Text>
+                  </View>
+                </If>
+              </View>
+            )}
+          </If>
+        </View>
+      )}
+    />
+  )
+}

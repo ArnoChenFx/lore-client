@@ -1,14 +1,14 @@
 node_modules/
 dist/
 target/
-src-tauri/target/
-src-tauri/gen/
+crates/lore-core/target/
+ext/loreclient-native/target/
+/.nsh/
+/out/
+/artifacts/
 graphify-out/
 graphify-upstream/
 .browser-profile/
-/artifacts/
-/nsh/.nsh/
-/nsh/out/
 /docs/performance/
 docs/plan/
 docs/note/
@@ -21,4 +21,3 @@ docs/key/
 Thumbs.db
 AGENTS.md
 .graphifyignore
-src-tauri/tauri.release.conf.json
