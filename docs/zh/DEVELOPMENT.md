@@ -96,4 +96,4 @@ bun run build:linux          # 在 artifacts/native-linux/ 生成 Linux 发行�
    bun run release:prepare --check v0.2.25
    bun run lint && bun run format:check && bun run test && bun run test:rust && bun run check && bun run test:native
    ```
-3. 推送 `vX.Y.Z` 标签后，`.github/workflows/release.yml` 会自动校验版本并构建 Windows、Linux、macOS 三端原生包，随后生成变更日志并发布 GitHub Release。
+3. 在 GitHub 仓库 Secrets 中配置与 `nsh.json` 里 `updater.publicKey` 匹配的 `NSH_UPDATER_SECRET_KEY`（由 `nsh keygen` 生成）。推送 `vX.Y.Z` 标签后，`.github/workflows/release.yml` 会自动校验版本与签名密钥匹配性、构建 Windows、Linux、macOS 三端原生包、调用 `nsh update-manifest` 生成并签名 `latest.json` 与 `latest.json.sig`，最后生成变更日志并发布 GitHub Release。

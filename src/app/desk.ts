@@ -67,7 +67,7 @@ export type Popup =
   | { kind: 'references'; target: Target; point?: MenuAnchor; align?: 'start' | 'end' }
   | { kind: 'result'; command: Command; result: NativeResult; server?: string }
   | {
-      kind: 'activity' | 'search' | 'commands' | 'about'
+      kind: 'activity' | 'search' | 'commands' | 'about' | 'update'
     }
   | { kind: 'log'; path: string }
   | { kind: 'tagDetails'; tag: LoreTag }
@@ -93,6 +93,7 @@ export const defaults: Options = {
   server: 'lore://127.0.0.1:41337',
   binaryLimit: 20,
   binaryDiff: true,
+  autoCheckUpdates: true,
   contextLines: 3,
   ignoreWhitespace: false,
   ignoreWhitespaceEol: false,

@@ -96,4 +96,4 @@ Do not commit generated dependencies, `.nsh/` build cache, Rust `target/` direct
    bun run release:prepare --check v0.2.25
    bun run lint && bun run format:check && bun run test && bun run test:rust && bun run check && bun run test:native
    ```
-3. Push a signed/annotated `vX.Y.Z` tag. `.github/workflows/release.yml` validates versions, builds Windows, Linux, and macOS packages via `nsh package`, and publishes the GitHub Release with generated commit notes.
+3. Configure the repository secret `NSH_UPDATER_SECRET_KEY` matching `updater.publicKey` in `nsh.json` (generated via `nsh keygen`). Push a signed/annotated `vX.Y.Z` tag. `.github/workflows/release.yml` validates versions and key parity, builds Windows, Linux, and macOS packages via `nsh package`, generates and signs `latest.json` + `latest.json.sig` via `nsh update-manifest`, and publishes the GitHub Release with generated commit notes.

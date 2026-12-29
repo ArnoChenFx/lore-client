@@ -9,6 +9,7 @@ import {
 } from '../app/colorSchemes'
 import type { SettingsPage } from '../app/desk'
 import { resetLayout } from '../app/Workspace'
+import { computeUpdatePercent } from '../features/native-reader/updater'
 import { formatCommitIdentity, parseCommitIdentity, formatBytes } from '../shared/portable'
 import { Author } from '../ui/Author'
 import { Check, FieldInput } from '../ui/controls'
@@ -485,7 +486,7 @@ function Identity(p: { ui: UI }) {
 }
 
 function Maintenance(p: { ui: UI }) {
-  const { desk, t, word, gateway } = p.ui
+  const { desk, t, fmt, word, gateway, updater } = p.ui
   const logs = useRead(
     () => true,
     () =>
@@ -505,6 +506,42 @@ function Maintenance(p: { ui: UI }) {
     } catch {
       failed.set(true)
     }
+  }
+  const u = () => updater.state()
+  const updatePercent = () => computeUpdatePercent(u().progress)
+  const updateSummary = () => {
+    const state = u()
+    if (state.phase === 'checking') return t('checkingForUpdates')
+    if (state.phase === 'unsupported') return t('updatesOnlyDesktopRelease')
+    if (state.phase === 'up-to-date') return t('latestVersionInstalled')
+    if (state.phase === 'available' && state.update) {
+      return fmt('status.updateVersionAvailable', {
+        current: appInfo().version || '0.0.0',
+        available: state.update.version
+      })
+    }
+    if (state.phase === 'downloading') {
+      const pct = updatePercent()
+      return pct !== null ? fmt('status.downloadingUpdatePercent', { percent: pct }) : t('downloadingUpdate')
+    }
+    if (state.phase === 'installing') return t('installingUpdate')
+    if (state.phase === 'staged-on-quit') return t('updateScheduledOnQuit')
+    if (state.phase === 'error') {
+      return state.signatureInvalid
+        ? t('updateSignatureVerificationFailed')
+        : state.errorPhase === 'install'
+          ? t('updateInstallFailedDescription')
+          : t('updateCheckFailedDescription')
+    }
+    return ''
+  }
+  const triggerUpdateAction = () => {
+    const phase = u().phase
+    if (phase === 'available' || phase === 'downloading' || phase === 'installing' || phase === 'staged-on-quit') {
+      desk.popup.set({ kind: 'update' })
+      return
+    }
+    void updater.check({ quiet: false, openDialogOnAvailable: true })
   }
   return (
     <View style={{ gap: 16 }}>
@@ -561,13 +598,35 @@ function Maintenance(p: { ui: UI }) {
         </View>
       </View>
       <Legend label={t('applicationUpdates')} />
-      <View class="pt-1 flex-row items-center">
-        <View class="flex-1">
+      <View class="gap-1.5">
+        <Check
+          id="setting-auto-check-updates"
+          label={t('automaticallyCheckForUpdates')}
+          active={desk.options().autoCheckUpdates !== false}
+          set={(checked) => desk.save({ autoCheckUpdates: checked })}
+        />
+        <Caption text={t('automaticUpdateCheckDescription')} muted />
+      </View>
+      <View class="pt-1 flex-row items-center" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <View class="flex-1" style={{ minWidth: 180 }}>
           <Caption text={t('currentVersion')} strong />
           <Caption text={appInfo().name + ' ' + appInfo().version} muted />
         </View>
+        <Action
+          id="check-updates-preferences"
+          glyph="refresh-cw"
+          primary={u().phase === 'available'}
+          disabled={u().phase === 'checking' || u().phase === 'installing'}
+          label={
+            u().phase === 'checking'
+              ? t('checkingForUpdates')
+              : u().phase === 'available'
+                ? t('applicationUpdateAvailable')
+                : t('checkForUpdates')
+          }
+          onPress={triggerUpdateAction}
+        />
         <Action id="about-preferences" label={t('aboutLoreClient')} onPress={() => desk.popup.set({ kind: 'about' })} />
-        <View style={{ width: 8 }} />
         <Action
           id="open-releases"
           glyph="external-link"
@@ -575,6 +634,19 @@ function Maintenance(p: { ui: UI }) {
           onPress={() => void open('application_open_project_releases')}
         />
       </View>
+      <If when={updateSummary()}>
+        <Text
+          testID="update-status-summary"
+          style={{
+            fontSize: 12,
+            color: token(
+              u().phase === 'error' ? 'destructive' : u().phase === 'available' ? 'primary' : 'muted-foreground'
+            )
+          }}
+        >
+          {updateSummary()}
+        </Text>
+      </If>
       <If when={failed()}>
         <Caption text={word('openError')} />
       </If>

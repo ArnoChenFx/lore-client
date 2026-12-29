@@ -4,6 +4,10 @@
   "version": "0.2.24",
   "build": 1,
   "icon": "assets/lore.png",
+  "updater": {
+    "github": "ArnoChenFx/lore-client",
+    "publicKey": "Fi8ajSBmSXf2thAebWvfYXfCy4AHaPSl0eGuG8A7T+E="
+  },
   "dependencies": {
     "loreclient-native": {
       "path": "ext/loreclient-native"

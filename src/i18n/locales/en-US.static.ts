@@ -1852,6 +1852,11 @@ const enUSStatic = {
   updateReadyDescription: 'Installation closes and restarts Lore Client. Save any unfinished work first.',
   updateSectionLabel: 'UPDATE',
   updatesOnlyDesktopRelease: 'In-app updates are only available in release desktop builds.',
+  installUpdateOnQuit: 'Install on Quit',
+  updateScheduledOnQuit: 'The update is ready and will be installed automatically when you quit Lore Client.',
+  updateManualDownloadHint:
+    'This installation cannot be replaced in place. Download the new package from the releases page.',
+  updateSignatureVerificationFailed: 'Update manifest signature verification failed; the update was rejected.',
   selectiveSyncView: 'Selective Sync View',
   repositoryViewLocalInstanceHint:
     'Controls workspace materialization only for this local Instance; Revision content is unchanged.',

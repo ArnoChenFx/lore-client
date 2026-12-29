@@ -7,11 +7,11 @@ on:
 
 concurrency:
   group: release-${{ github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   verify:
-    name: Validate Version and Tests
+    name: Validate Version, Signing Key, and Tests
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -25,8 +25,10 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Validate tag and project versions
-        run: bun run release:prepare --check "${{ github.ref_name }}"
+      - name: Validate tag, project versions, and updater signing key
+        env:
+          NSH_UPDATER_SECRET_KEY: ${{ secrets.NSH_UPDATER_SECRET_KEY }}
+        run: bun run release:prepare "${{ github.ref_name }}"
 
       - name: Run unit tests, lint, and formatting checks
         run: |
@@ -51,7 +53,7 @@ jobs:
             platform: ubuntu-latest
             target: linux
             outDir: artifacts/native-linux
-          - name: macOS
+          - name: macOS arm64
             platform: macos-latest
             target: macos
             outDir: artifacts/native-macos
@@ -118,20 +120,55 @@ jobs:
         if: matrix.target == 'windows'
         shell: pwsh
         run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          Get-ChildItem "${{ matrix.outDir }}" -File | Where-Object { $_.Extension -in @('.zip', '.exe') } | ForEach-Object {
-            $base = [IO.Path]::GetFileNameWithoutExtension($_.Name)
-            Copy-Item $_.FullName "release-assets/$base-windows-x64$($_.Extension)"
+          $zip = Get-ChildItem "${{ matrix.outDir }}" -File -Filter "*.zip" | Select-Object -First 1
+          if (-not $zip) { throw "Missing Windows update archive (.zip) in ${{ matrix.outDir }}" }
+          # 按 `nsh update-manifest` 要求的 `<name>-<version>-<os>-<arch>.<ext>` 规范命名更新归档。
+          Copy-Item $zip.FullName "release-assets/Lore-Client-$version-windows-x86_64.zip"
+          $setup = Get-ChildItem "${{ matrix.outDir }}" -File -Filter "*-setup.exe" | Select-Object -First 1
+          if ($setup) {
+            Copy-Item $setup.FullName "release-assets/Lore-Client-$version-windows-x86_64-setup.exe"
           }
 
-      - name: Collect release archive assets (Linux / macOS)
-        if: matrix.target != 'windows'
+      - name: Collect release archive assets (Linux)
+        if: matrix.target == 'linux'
         shell: bash
         run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          arch="$(uname -m)"
+          [ "$arch" = "arm64" ] && arch="aarch64"
           mkdir -p release-assets
-          find "${{ matrix.outDir }}" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.AppImage' -o -name '*.dmg' \) -exec cp {} release-assets/ \;
-          if [ "${{ matrix.target }}" = "macos" ] && [ -d "${{ matrix.outDir }}/Lore Client.app" ]; then
-            ditto -c -k --sequesterRsrc --keepParent "${{ matrix.outDir }}/Lore Client.app" "release-assets/Lore-Client-macos.zip"
+          archive="$(find "${{ matrix.outDir }}" -maxdepth 1 -type f -name '*.tar.gz' | head -n 1)"
+          if [ -z "$archive" ]; then
+            echo "Missing Linux update archive (.tar.gz) in ${{ matrix.outDir }}" >&2
+            exit 1
+          fi
+          cp "$archive" "release-assets/Lore-Client-${version}-linux-${arch}.tar.gz"
+          find "${{ matrix.outDir }}" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp {} release-assets/ \;
+
+      - name: Collect release archive assets (macOS)
+        if: matrix.target == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          arch="$(uname -m)"
+          [ "$arch" = "arm64" ] && arch="aarch64"
+          mkdir -p release-assets
+          archive="$(find "${{ matrix.outDir }}" -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) | head -n 1)"
+          if [ -n "$archive" ]; then
+            case "$archive" in
+              *.tar.gz) ext="tar.gz" ;;
+              *.zip) ext="zip" ;;
+            esac
+            cp "$archive" "release-assets/Lore-Client-${version}-macos-${arch}.${ext}"
+          elif [ -d "${{ matrix.outDir }}/Lore Client.app" ]; then
+            tar -czf "release-assets/Lore-Client-${version}-macos-${arch}.tar.gz" -C "${{ matrix.outDir }}" "Lore Client.app"
+          else
+            echo "Missing macOS app or update archive in ${{ matrix.outDir }}" >&2
+            exit 1
           fi
 
       - name: Upload platform artifacts
@@ -142,7 +179,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish GitHub Release
+    name: Sign Manifest and Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -153,6 +190,13 @@ jobs:
         with:
           # 生成准确的版本区间提交记录需要完整历史与全部标签，浅克隆无法解析上一个版本。
           fetch-depth: 0
+
+      - name: Install NSH
+        shell: bash
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Download built platform artifacts
         uses: actions/download-artifact@v4
@@ -185,8 +229,44 @@ jobs:
             fi
             echo
             echo
-            echo "Download the native package for your platform from the assets below."
+            echo "Download the native package for your platform from the assets below. Existing native installations can check for and install signed updates directly from Client Settings or the Help menu."
           } > release-notes.md
+
+      - name: Generate and sign NSH update manifest
+        env:
+          NSH_UPDATER_SECRET_KEY: ${{ secrets.NSH_UPDATER_SECRET_KEY }}
+          CURRENT_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${CURRENT_TAG#v}"
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          chmod 600 "$key_file"
+          printf '%s' "$NSH_UPDATER_SECRET_KEY" > "$key_file"
+
+          shopt -s nullglob
+          archives=(
+            release-assets/Lore-Client-"${version}"-windows-*.zip
+            release-assets/Lore-Client-"${version}"-linux-*.tar.gz
+            release-assets/Lore-Client-"${version}"-macos-*.tar.gz
+            release-assets/Lore-Client-"${version}"-macos-*.zip
+          )
+          if [ "${#archives[@]}" -eq 0 ]; then
+            echo "No platform update archives found for nsh update-manifest." >&2
+            exit 1
+          fi
+
+          nsh update-manifest \
+            --entry . \
+            --key "$key_file" \
+            --notes release-notes.md \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${CURRENT_TAG}" \
+            -o release-assets \
+            "${archives[@]}"
+
+          test -s release-assets/latest.json
+          test -s release-assets/latest.json.sig
 
       - name: Create and publish GitHub Release
         env:

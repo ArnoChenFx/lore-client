@@ -1409,6 +1409,8 @@ export interface NativeDesktopOptions {
   lightColorScheme?: string
   binaryDiff: boolean
   binaryLimit: number
+  /** 正式桌面版启动后是否自动检查 GitHub Releases 更新，默认 true。 */
+  autoCheckUpdates?: boolean
   watch: boolean
   diffTool: string
   mergeTool: string

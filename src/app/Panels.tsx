@@ -15,12 +15,13 @@ import {
   type ListRef
 } from 'nsh'
 import { Dialog, Input } from 'nsh/base'
-import { promptForUpdate } from 'nsh/updater'
 
 import icon from '../../assets/lore.png'
+import { computeUpdatePercent } from '../features/native-reader/updater'
 import type { Command } from '../services/lore/nativeGateway'
 import { ClientSettings } from '../settings/ClientSettings'
 import { RepositorySettings } from '../settings/RepositorySettings'
+import { formatBytes } from '../shared/portable'
 import { Tool, Icon, type Glyph } from '../ui/Surface'
 import { Action, Note, type UI } from '../ui/ui'
 import { DependencyView } from '../views/DependencyView'
@@ -414,6 +415,7 @@ function Body(p: { ui: UI; panel: Popup }) {
   if (panel.kind === 'tools') return <RepositorySettings ui={p.ui} initial={panel.initial} />
   if (panel.kind === 'graph') return <DependencyView ui={p.ui} args={panel.args} />
   if (panel.kind === 'about') return <About ui={p.ui} />
+  if (panel.kind === 'update') return <UpdatePanel ui={p.ui} />
   if (panel.kind === 'form') {
     if (panel.form.command === 'lore_repository_list') return <ServerDialog ui={p.ui} form={panel.form} />
     return <FormPanel ui={p.ui} form={panel.form} />
@@ -598,6 +600,7 @@ export function Panels(p: { ui: UI }) {
     panel.kind === 'settings' ||
     panel.kind === 'tools' ||
     panel.kind === 'about' ||
+    panel.kind === 'update' ||
     panel.kind === 'activity' ||
     serverPanel(panel)
   // 原生对话框栈只允许最上方接收输入。保留下层的组件实例，取消确认才不会丢失草稿、选区和滚动位置。
@@ -628,6 +631,8 @@ export function Panels(p: { ui: UI }) {
         return word('operations')
       case 'about':
         return appInfo().name || word('about')
+      case 'update':
+        return p.ui.updater.state().update ? p.ui.t('applicationUpdateAvailable') : p.ui.t('applicationUpdates')
       default:
         return word(panel.kind)
     }
@@ -681,9 +686,11 @@ export function Panels(p: { ui: UI }) {
                                   ? 370
                                   : panel().kind === 'about'
                                     ? 490
-                                    : panel().kind === 'tagDetails'
-                                      ? 480
-                                      : 630,
+                                    : panel().kind === 'update'
+                                      ? 520
+                                      : panel().kind === 'tagDetails'
+                                        ? 480
+                                        : 630,
                       height: searchPanel(panel())
                         ? 494
                         : serverPanel(panel())
@@ -698,7 +705,9 @@ export function Panels(p: { ui: UI }) {
                                   ? 360
                                   : panel().kind === 'about'
                                     ? 480
-                                    : 534,
+                                    : panel().kind === 'update'
+                                      ? 430
+                                      : 534,
                       maxHeight:
                         panel().kind === 'settings'
                           ? '95%'
@@ -741,7 +750,9 @@ export function Panels(p: { ui: UI }) {
                                       ? 'database'
                                       : panel().kind === 'activity'
                                         ? 'activity'
-                                        : 'panels-top-left'
+                                        : panel().kind === 'update'
+                                          ? 'refresh-cw'
+                                          : 'panels-top-left'
                               }
                               size={18}
                             />
@@ -758,7 +769,9 @@ export function Panels(p: { ui: UI }) {
                                     ? p.ui.word('toolMark')
                                     : panel().kind === 'activity'
                                       ? p.ui.t('session').toUpperCase()
-                                      : p.ui.word('about').toUpperCase()}
+                                      : panel().kind === 'update'
+                                        ? p.ui.t('updateSectionLabel').toUpperCase()
+                                        : p.ui.word('about').toUpperCase()}
                             </Text>
                           </If>
                           <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
@@ -947,12 +960,226 @@ function About(p: { ui: UI }) {
           id="updates"
           glyph="refresh-cw"
           label={word('update')}
-          onPress={() => void promptForUpdate().catch(() => failed.set(true))}
+          onPress={() => {
+            p.ui.desk.popup.set({ kind: 'update' })
+            void p.ui.updater.check({ quiet: false })
+          }}
         />
       </View>
       <If when={failed()}>
         <Note text={word('noFeed')} />
       </If>
     </Scroll>
+  )
+}
+
+function UpdatePanel(p: { ui: UI }) {
+  const { t, fmt, word, desk, gateway, updater } = p.ui
+  const currentVersion = () => appInfo().version || '0.0.0'
+  const u = () => updater.state()
+  const percent = () => computeUpdatePercent(u().progress)
+  const openReleases = () => void gateway.device('application_open_project_releases').catch(() => {})
+  return (
+    <View testID="update-panel" class="flex-1 gap-3">
+      <View
+        class="p-3 gap-1"
+        style={{
+          borderWidth: 1,
+          borderRadius: 4,
+          borderColor: token('border'),
+          backgroundColor: token('subtle')
+        }}
+      >
+        <Text class="text-foreground font-semibold text-xs">
+          {u().update
+            ? fmt('status.updateVersionAvailable', {
+                current: currentVersion(),
+                available: u().update!.version
+              })
+            : `${appInfo().name || 'Lore Client'} ${currentVersion()}`}
+        </Text>
+        <Text class="text-muted-foreground text-xs">
+          {u().phase === 'checking'
+            ? t('checkingForUpdates')
+            : u().phase === 'unsupported'
+              ? t('updatesOnlyDesktopRelease')
+              : u().phase === 'up-to-date'
+                ? t('latestVersionInstalled')
+                : u().phase === 'downloading'
+                  ? percent() !== null
+                    ? fmt('status.downloadingUpdatePercent', { percent: percent() })
+                    : t('downloadingUpdate')
+                  : u().phase === 'installing'
+                    ? t('installingUpdate')
+                    : u().phase === 'staged-on-quit'
+                      ? t('updateScheduledOnQuit')
+                      : u().phase === 'available'
+                        ? u().update?.canInstall
+                          ? t('updateReadyDescription')
+                          : t('updateManualDownloadHint')
+                        : u().phase === 'error'
+                          ? u().signatureInvalid
+                            ? t('updateSignatureVerificationFailed')
+                            : u().errorPhase === 'install'
+                              ? t('updateInstallFailedDescription')
+                              : t('updateCheckFailedDescription')
+                          : t('automaticUpdateCheckDescription')}
+        </Text>
+      </View>
+
+      <If when={u().phase === 'downloading'}>
+        <View class="gap-1.5">
+          <View
+            accessibilityLabel={t('updateDownloadProgress')}
+            style={{
+              height: 6,
+              borderRadius: 3,
+              overflow: 'hidden',
+              backgroundColor: token('secondary'),
+              borderWidth: 1,
+              borderColor: token('border')
+            }}
+          >
+            <View
+              style={{
+                height: '100%',
+                width: `${percent() ?? 15}%`,
+                backgroundColor: token('primary')
+              }}
+            />
+          </View>
+          <If when={u().progress}>
+            {(progress) => (
+              <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('muted-foreground') }}>
+                {progress().total
+                  ? `${formatBytes(progress().received)} / ${formatBytes(progress().total!)}`
+                  : formatBytes(progress().received)}
+              </Text>
+            )}
+          </If>
+        </View>
+      </If>
+
+      <If when={u().phase === 'error' && u().errorDetail}>
+        <View
+          class="p-2"
+          style={{
+            borderWidth: 1,
+            borderRadius: 4,
+            borderColor: token('destructive'),
+            backgroundColor: token('subtle')
+          }}
+        >
+          <Text
+            style={{
+              fontSize: 11,
+              fontFamily: 'monospace',
+              color: token('destructive'),
+              userSelect: 'text'
+            }}
+          >
+            {u().errorDetail ?? ''}
+          </Text>
+        </View>
+      </If>
+
+      <If when={u().update?.notes}>
+        {(notes) => (
+          <View class="flex-1 gap-1.5" style={{ minHeight: 110 }}>
+            <Text class="text-muted-foreground font-semibold" style={{ fontSize: 11 }}>
+              {t('releaseNotes')}
+            </Text>
+            <Scroll
+              style={{
+                flex: 1,
+                borderWidth: 1,
+                borderRadius: 4,
+                borderColor: token('border'),
+                backgroundColor: token('background')
+              }}
+              contentStyle={{ padding: 10 }}
+            >
+              <Text class="text-foreground text-xs" style={{ userSelect: 'text' }}>
+                {notes()}
+              </Text>
+            </Scroll>
+          </View>
+        )}
+      </If>
+
+      <View class="flex-1" />
+
+      <View class="gap-2 flex-row items-center justify-end" style={{ flexWrap: 'wrap' }}>
+        <If when={u().phase === 'downloading'}>
+          <Action id="update-cancel-download" label={t('cancel')} onPress={() => updater.cancelDownload()} />
+        </If>
+        <If when={u().phase === 'available'}>
+          <Action id="update-remind-later" label={t('remindMeLater')} onPress={desk.closePanel} />
+          <If when={u().update?.canInstall}>
+            <Action
+              id="update-install-on-quit"
+              label={t('installUpdateOnQuit')}
+              onPress={() => void updater.downloadAndInstall('quit')}
+            />
+            <Action
+              id="update-install-restart"
+              primary
+              label={t('downloadInstallAndRestart')}
+              onPress={() => void updater.downloadAndInstall('restart')}
+            />
+          </If>
+          <If when={!u().update?.canInstall}>
+            <Action
+              id="update-open-releases"
+              primary
+              glyph="external-link"
+              label={word('releases')}
+              onPress={openReleases}
+            />
+          </If>
+        </If>
+        <If when={u().phase === 'error'}>
+          <Action
+            id="update-open-releases-error"
+            glyph="external-link"
+            label={word('releases')}
+            onPress={openReleases}
+          />
+          <If when={u().errorPhase === 'install' && u().update?.canInstall}>
+            <Action
+              id="update-retry-install"
+              primary
+              label={t('retryDownloadInstallAndRestart')}
+              onPress={() => void updater.downloadAndInstall('restart')}
+            />
+          </If>
+          <If when={!(u().errorPhase === 'install' && u().update?.canInstall)}>
+            <Action
+              id="update-retry-check"
+              primary
+              glyph="refresh-cw"
+              label={t('retry')}
+              onPress={() => void updater.check({ quiet: false })}
+            />
+          </If>
+        </If>
+        <If when={u().phase === 'idle' || u().phase === 'up-to-date'}>
+          <Action
+            id="update-recheck"
+            glyph="refresh-cw"
+            label={t('checkForUpdates')}
+            onPress={() => void updater.check({ quiet: false })}
+          />
+          <Action id="update-close" label={t('close')} onPress={desk.closePanel} />
+        </If>
+        <If when={u().phase === 'unsupported'}>
+          <Action id="update-open-releases-dev" glyph="external-link" label={word('releases')} onPress={openReleases} />
+          <Action id="update-close-dev" label={t('close')} onPress={desk.closePanel} />
+        </If>
+        <If when={u().phase === 'staged-on-quit'}>
+          <Action id="update-close-staged" primary label={t('close')} onPress={desk.closePanel} />
+        </If>
+      </View>
+    </View>
   )
 }

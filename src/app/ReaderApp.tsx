@@ -5,6 +5,7 @@ import { FileDialog } from 'nsh/desktop'
 
 import type icon from '../../assets/lore.png'
 import { createReader, initialReaderState } from '../features/native-reader'
+import { createUpdaterController, initialUpdaterState, type UpdaterAdapter } from '../features/native-reader/updater'
 import en from '../i18n/locales/en-US'
 import zh from '../i18n/locales/zh-CN'
 import type { Gateway, Command } from '../services/lore/nativeGateway'
@@ -21,6 +22,7 @@ import { Chrome, StatusBar } from './Chrome'
 import { createColorSchemeStore } from './colorSchemes'
 import { createDesk, type Field, type Word } from './desk'
 import { Panels } from './Panels'
+import { createNativeUpdaterAdapter } from './updaterAdapter'
 import { Split } from './Workspace'
 
 /** 每个宿主拥有自己的 i18next 实例，只引入资源和纯逻辑，不导入 React Provider。 */
@@ -44,7 +46,7 @@ const busyKeys = {
   diff: 'nativePendingDiff'
 } as const
 
-export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: Gateway }) {
+export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: Gateway; updater?: UpdaterAdapter }) {
   const state = signal(initialReaderState)
   const controller = createReader(props.api, (next) => state.set(next))
   const tr = translations()
@@ -55,6 +57,25 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   const gateway = props.gateway
   const desk = createDesk(state, controller, gateway)
   const colorSchemes = createColorSchemeStore(gateway, desk.options, () => state().prefs.theme)
+  const updaterAdapter = props.updater ?? createNativeUpdaterAdapter()
+  const updaterState = signal(initialUpdaterState(false))
+  const updaterController = createUpdaterController(updaterAdapter, (next) => updaterState.set(next))
+  updaterState.set(updaterController.getState())
+  const updater: UI['updater'] = {
+    state: () => updaterState(),
+    check: async (checkOptions) => {
+      const found = await updaterController.check({
+        quiet: checkOptions?.quiet,
+        locale: language()
+      })
+      if (mounted && found && checkOptions?.openDialogOnAvailable && !desk.popup()) {
+        desk.popup.set({ kind: 'update' })
+      }
+      return found
+    },
+    downloadAndInstall: (mode) => updaterController.downloadAndInstall(mode),
+    cancelDownload: () => updaterController.cancelDownload()
+  }
   const word = (key: Word) => tr.t('nativeUi.' + key, { lng: language() })
   const field = (key: Field) => tr.t('nativeFields.' + key, { lng: language() })
   const command = (key: Command) => tr.t('nativeCommands.' + key, { lng: language() })
@@ -67,6 +88,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     desk,
     gateway,
     colorSchemes,
+    updater,
     word,
     field,
     command,
@@ -101,6 +123,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   let mounted = true
   cleanup(() => {
     mounted = false
+    updaterController.dispose()
     desk.dispose()
     controller.dispose()
   })
@@ -109,6 +132,9 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     setColorScheme(state().prefs.theme)
     desk.detectTools()
     void colorSchemes.reload()
+    if (options().autoCheckUpdates !== false) {
+      void updater.check({ quiet: true, openDialogOnAvailable: true })
+    }
     const last = state().prefs.lastRoot
     if (last && options().openRoots.includes(last)) void open(last)
   })

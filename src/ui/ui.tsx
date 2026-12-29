@@ -4,6 +4,7 @@ import { Button, Tooltip } from 'nsh/base'
 import type { ColorSchemeStore } from '../app/colorSchemes'
 import type { Desk, Word, Field } from '../app/desk'
 import type { ReaderController, ReaderState } from '../features/native-reader'
+import type { AppUpdateInfo, UpdaterState } from '../features/native-reader/updater'
 import type { AppLocale } from '../i18n/locales/zh-CN'
 import type { Command, Gateway } from '../services/lore/nativeGateway'
 import { Icon, type Glyph } from './Glyph'
@@ -13,6 +14,12 @@ export interface UI {
   desk: Desk
   gateway: Gateway
   colorSchemes: ColorSchemeStore
+  updater: {
+    state: () => UpdaterState
+    check: (options?: { quiet?: boolean; openDialogOnAvailable?: boolean }) => Promise<AppUpdateInfo | null>
+    downloadAndInstall: (mode: 'restart' | 'quit') => Promise<boolean>
+    cancelDownload: () => void
+  }
   word: (key: Word) => string
   field: (key: Field) => string
   command: (key: Command) => string
