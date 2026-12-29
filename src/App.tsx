@@ -35,6 +35,7 @@ import { useAvailableExternalTools } from './features/external-tools'
 import {
   LocalChanges,
   WorkingTreeDiffContainer,
+  useCommitMessageDrafts,
   useLocalChangeActions,
   useLocalChangeSelection,
   useLocalChangesAutoRefresh
@@ -351,6 +352,15 @@ function App() {
     null
   const { selectedChangeIds, primaryChangeId, selectedChange, selectedChangeFolder, selectChangeFiles } =
     useLocalChangeSelection(activeSnapshot?.changes, activeRepositoryId)
+  const commitDraftSources = useMemo(
+    () =>
+      snapshots.map((snapshot) => ({
+        repositoryKey: repositorySessionKey(snapshot),
+        conflictActive: Boolean(snapshot.conflictSession)
+      })),
+    [snapshots]
+  )
+  const { commitMessageDraft, setCommitMessageDraft } = useCommitMessageDrafts(commitDraftSources, activeRepositoryId)
   const revealLocalChange = useCallback(
     (id: string) => {
       const fileId = changeFileObjectId(id)
@@ -1179,6 +1189,8 @@ function App() {
                     onStageFiles={(files, staged) => void stageChangeFiles(files, staged)}
                     onStageAll={(staged) => void stageAll(staged)}
                     pushAvailable={applicationMode === 'tauri' && Boolean(activeRepository.remoteUrl)}
+                    commitMessageDraft={commitMessageDraft}
+                    onCommitMessageDraftChange={setCommitMessageDraft}
                     onCreateRevision={(message, push) => void createRevision(message, push)}
                     onOpenFile={(file) => void openChangeFile(file)}
                     externalDiffTools={availableExternalDiffTools}

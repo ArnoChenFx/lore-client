@@ -253,4 +253,92 @@ describe('local changes tree toolbar', () => {
     expect(html).toContain('Resolve conflicts from cherry-picking revision incoming onto main</textarea>')
     expect(html).toContain('<button type="button">Commit</button>')
   })
+
+  it('renders a controlled commit message draft and respects an explicit empty override during conflicts', () => {
+    const noop = () => undefined
+    const stagedFiles: ChangeFile[] = [{ ...files[0], staged: true }]
+    const draftHtml = renderToStaticMarkup(
+      <LocalChanges
+        repositoryPath="E:/Repositories/demo"
+        repositoryIdentity="Arno <arno@example.com>"
+        branches={branches}
+        currentBranch="main"
+        files={stagedFiles}
+        conflictSession={null}
+        selectedIds={[]}
+        busy={false}
+        refreshing={false}
+        refreshAvailable={true}
+        commitMessageDraft={{ message: 'keep this draft across tabs', overridden: true }}
+        onCommitMessageDraftChange={noop}
+        onRefresh={noop}
+        onSelectionChange={noop}
+        onStageFiles={noop}
+        onStageAll={noop}
+        onCreateRevision={noop}
+        onOpenFile={noop}
+        onExternalDiff={noop}
+        onRevealFile={noop}
+        onFileHistory={noop}
+        onDiscardFiles={noop}
+        onIgnoreFiles={noop}
+        onSavePatch={noop}
+        onConflictAction={noop}
+        onAbortConflict={noop}
+        onNotify={noop}
+      />
+    )
+    expect(draftHtml).toContain('keep this draft across tabs</textarea>')
+    expect(draftHtml).toContain('<button type="button">Commit</button>')
+
+    const resolvedFiles: ChangeFile[] = [
+      {
+        ...files[0],
+        id: 'Content/Conflict.txt',
+        path: 'Content',
+        name: 'Conflict.txt',
+        contentClassification: { kind: 'text', source: 'utf8' },
+        staged: true,
+        conflict: true,
+        conflictUnresolved: false
+      }
+    ]
+    const clearedConflictHtml = renderToStaticMarkup(
+      <LocalChanges
+        repositoryPath="E:/Repositories/demo"
+        repositoryIdentity="Arno <arno@example.com>"
+        branches={branches}
+        currentBranch="main"
+        files={resolvedFiles}
+        conflictSession={{
+          kind: 'merge',
+          currentRevision: 'current-revision',
+          stagedRevision: 'staged-revision',
+          incomingRevision: 'incoming-revision'
+        }}
+        selectedIds={['file:Content/Conflict.txt']}
+        busy={false}
+        refreshing={false}
+        refreshAvailable={true}
+        commitMessageDraft={{ message: '', overridden: true }}
+        onCommitMessageDraftChange={noop}
+        onRefresh={noop}
+        onSelectionChange={noop}
+        onStageFiles={noop}
+        onStageAll={noop}
+        onCreateRevision={noop}
+        onOpenFile={noop}
+        onExternalDiff={noop}
+        onRevealFile={noop}
+        onFileHistory={noop}
+        onDiscardFiles={noop}
+        onIgnoreFiles={noop}
+        onSavePatch={noop}
+        onConflictAction={noop}
+        onAbortConflict={noop}
+        onNotify={noop}
+      />
+    )
+    expect(clearedConflictHtml).not.toContain('Resolve conflicts from merging feature into main')
+  })
 })
