@@ -1,4 +1,4 @@
-import { View, Text, List, Scroll, computed, signal, token } from 'nsh'
+import { View, Text, List, Scroll, computed, signal, token, type ViewRef } from 'nsh'
 
 import { nativeTimestamp } from '../../../src/features/native-reader/layout'
 import { compareEnglishNames } from '../../../src/shared/portable'
@@ -11,6 +11,7 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
   const { desk, controller, t, state, word } = p.ui
   const search = signal(''),
     selected = signal('')
+  const branchMenuAnchors = new Map<string, ViewRef>()
   const ws = () => state().workspace
   const visible = (name: string) => name.toLowerCase().includes(search().trim().toLowerCase())
   const visibleTag = (tag: LoreTag) => {
@@ -144,7 +145,11 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
                   label={word('actions')}
                   size={12}
                   height={16}
-                  onPress={() => desk.context({ branch: b() })}
+                  bind={(r) => {
+                    if (r) branchMenuAnchors.set(b().id, r)
+                    else branchMenuAnchors.delete(b().id)
+                  }}
+                  onPress={() => desk.context({ branch: b() }, branchMenuAnchors.get(b().id), 'end')}
                 />
               </View>
             </View>

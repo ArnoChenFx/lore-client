@@ -202,6 +202,7 @@ export interface MenuItem {
 /** 菜单按原生锚点定位，避开视口边界。按键只移动焦点，Enter 或点击才执行。 */
 export function Menu(p: {
   anchor: ViewRef | { x: number; y: number }
+  align?: 'start' | 'end'
   items: MenuItem[]
   id: string
   close: () => void
@@ -227,7 +228,7 @@ export function Menu(p: {
   return (
     <Overlay
       anchor={p.anchor}
-      align="start"
+      align={p.align ?? 'start'}
       placement="bottom"
       margin={2}
       offset={-1}

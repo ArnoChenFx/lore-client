@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
 
-import { computed, signal } from 'nsh'
+import { computed, signal, type ViewRef } from 'nsh'
 
 import type { ReaderState, ReaderController } from '../../../src/features/native-reader'
 import { toolsToDetect, launchableTools, type ToolMode } from '../../../src/features/native-reader/externalTools'
@@ -29,6 +29,7 @@ import type {
 export type Word = keyof AppLocale['nativeUi']
 export type Field = keyof AppLocale['nativeFields']
 export type Values = Record<string, unknown>
+export type MenuAnchor = ViewRef | { x: number; y: number }
 export type FileMenuSource = 'revision-changes' | 'revision-files' | 'local-changes' | 'workspace-files'
 export type Target = {
   branch?: NativeReaderBranch
@@ -55,7 +56,7 @@ export type Popup =
   | SettingsPanel
   | { kind: 'graph'; args: NativeCalls['lore_file_dependency_list'] }
   | { kind: 'form'; form: Form }
-  | { kind: 'references'; target: Target; point?: { x: number; y: number } }
+  | { kind: 'references'; target: Target; point?: MenuAnchor; align?: 'start' | 'end' }
   | { kind: 'result'; command: Command; result: NativeResult; server?: string }
   | {
       kind: 'activity' | 'search' | 'commands' | 'about'
@@ -452,8 +453,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (busy()) return
     popup.set({ kind: 'form', form: makeForm(command, values, fixed, impact) })
   }
-  function context(target: Target, point?: { x: number; y: number }) {
-    popup.set({ kind: 'references', target, point })
+  function context(target: Target, point?: MenuAnchor, align?: 'start' | 'end') {
+    popup.set({ kind: 'references', target, point, align })
   }
   async function run(action: ActionSpec, confirmed = false, owner = root()) {
     if (busy()) return

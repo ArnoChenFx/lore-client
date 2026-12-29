@@ -8,7 +8,7 @@ import { changeFilePath, changeFileOperationPaths, changeFilePathTransition } fr
 import { Badge, Menu, type Glyph } from '../ui/Surface'
 import { Action, Note, type UI, focusGroup } from '../ui/ui'
 import { useRead } from '../views/Preview'
-import { failure, type Target } from './desk'
+import { failure, type MenuAnchor, type Target } from './desk'
 
 function joinWorkspaceFullPath(root: string, relativePath: string): string {
   const sep = root.includes('\\') ? '\\' : '/'
@@ -34,7 +34,7 @@ type ActionRow = {
   onPress: () => void
 }
 
-export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; y: number } }) {
+export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; align?: 'start' | 'end' }) {
   const { desk, command, word, state, controller, gateway, t, fmt } = p.ui
   const { branch, revision, tag, files, path, directory, deletedOnly } = p.target
   const ws = state().workspace!
@@ -697,6 +697,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: { x: number; 
       <Menu
         id="object-menu"
         anchor={p.point}
+        align={p.align}
         header={header}
         width={p.ui.language() === 'zh-CN' ? 248 : 308}
         close={close}

@@ -787,7 +787,7 @@ export function Panels(p: { ui: UI }) {
               </Dialog>
             }
           >
-            {(item) => <ObjectActions ui={p.ui} target={item().target} point={item().point} />}
+            {(item) => <ObjectActions ui={p.ui} target={item().target} point={item().point} align={item().align} />}
           </If>
         )}
       </Each>

@@ -16,6 +16,7 @@ import {
   type ChangeTreeRow
 } from '../../../src/shared/portable'
 import type { ChangeFile, ConflictSession } from '../../../src/types'
+import type { MenuAnchor } from '../app/desk'
 import { Reveal, Split } from '../app/Workspace'
 import { DiffControls, FieldInput, Check } from '../ui/controls'
 import { Tool, Icon, Filter, Count, Badge } from '../ui/Surface'
@@ -831,7 +832,13 @@ export function ChangesView(p: { ui: UI }) {
                     file={file()}
                     session={session() ?? null}
                     selectedCount={files().length}
-                    menu={() => desk.context({ files: files(), path: changeFilePath(file()), source: 'local-changes' })}
+                    menu={(anchor, align) =>
+                      desk.context(
+                        { files: files(), path: changeFilePath(file()), source: 'local-changes' },
+                        anchor,
+                        align
+                      )
+                    }
                   />
                 )}
               </If>
@@ -856,9 +863,10 @@ function LocalDiff(p: {
   file: ChangeFile
   session: ConflictSession | null
   selectedCount: number
-  menu: () => void
+  menu: (anchor?: MenuAnchor, align?: 'start' | 'end') => void
 }) {
   const { desk, gateway, word, t } = p.ui
+  const changeMenuAnchor = signal<ViewRef | null>(null)
   const path = () => changeFilePath(p.file)
   const opts = () => desk.options()
   const ignoreEol = () => opts().ignoreWhitespaceEol ?? opts().ignoreWhitespace
@@ -919,8 +927,15 @@ function LocalDiff(p: {
         class="gap-2 px-3 flex-row items-center"
         style={{ height: 52, backgroundColor: token('panel'), borderBottomWidth: 1, borderColor: token('border') }}
       >
-        <Tool id="change-actions" label={word('actions')} icon="file" outline onPress={p.menu} />
-        <View class="flex-1" onContextMenu={p.menu}>
+        <Tool
+          id="change-actions"
+          label={word('actions')}
+          icon="file"
+          outline
+          bind={(r) => changeMenuAnchor.set(r)}
+          onPress={() => p.menu(changeMenuAnchor() ?? undefined)}
+        />
+        <View class="flex-1" onContextMenu={(e) => p.menu(e.pagePosition)}>
           <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
             {pathName(path())}
           </Text>

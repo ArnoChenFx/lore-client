@@ -1,4 +1,4 @@
-import { List, Text, View, computed, signal, token, effect, cleanup, type ListRef } from 'nsh'
+import { List, Text, View, computed, signal, token, effect, cleanup, type ListRef, type ViewRef } from 'nsh'
 
 import {
   collectDirectoriesWithChanges,
@@ -12,6 +12,7 @@ import {
 } from '../../../src/features/workspace-files/workspaceFilesModel'
 import { binaryPreviewKind, formatBytes } from '../../../src/shared/portable'
 import type { ChangeFile, NativeReaderFile, WorkspaceDirectoryEntry } from '../../../src/types'
+import type { MenuAnchor } from '../app/desk'
 import { Split, Reveal } from '../app/Workspace'
 import { Icon, Tool, Filter, Badge, type Glyph, type Tone } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
@@ -222,11 +223,12 @@ export function BrowserView(p: { ui: UI }) {
     selectedPath.set(row.entry.path)
     if (double) openFile(row)
   }
-  function menu(file: WorkspaceFileNode, point?: { x: number; y: number }) {
+  function menu(file: WorkspaceFileNode, point?: MenuAnchor, align?: 'start' | 'end') {
     if (file.entry.kind === 'directory') {
       desk.context(
         { path: file.entry.path, directory: true, deletedOnly: file.deletedOnly, source: 'workspace-files' },
-        point
+        point,
+        align
       )
       return
     }
@@ -238,9 +240,11 @@ export function BrowserView(p: { ui: UI }) {
         source: 'workspace-files',
         files: file.change ? [file.change] : undefined
       },
-      point
+      point,
+      align
     )
   }
+  const fileMenuAnchor = signal<ViewRef | null>(null)
   function keypress(key: string) {
     const items = rows()
     const i = items.findIndex((item) => item.entry.path === focused())
@@ -537,7 +541,13 @@ export function BrowserView(p: { ui: UI }) {
                       icon="history"
                       onPress={() => desk.popup.set({ kind: 'log', path: path() })}
                     />
-                    <Tool id="file-menu" label={word('actions')} icon="ellipsis" onPress={() => menu(file())} />
+                    <Tool
+                      id="file-menu"
+                      label={word('actions')}
+                      icon="ellipsis"
+                      bind={(r) => fileMenuAnchor.set(r)}
+                      onPress={() => menu(file(), fileMenuAnchor() ?? undefined, 'end')}
+                    />
                   </View>
                   <Reveal ui={ui} />
                 </View>

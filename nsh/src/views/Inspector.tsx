@@ -15,6 +15,7 @@ import {
 } from '../../../src/shared/portable'
 import { parseCommitIdentity } from '../../../src/shared/portable'
 import type { NativeReaderChange, NativeReaderFile, NativeReaderPreferences } from '../../../src/types'
+import type { MenuAnchor } from '../app/desk'
 import { Reveal } from '../app/Workspace'
 import { Choice } from '../settings/Shared'
 import { Author } from '../ui/Author'
@@ -175,7 +176,8 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
       else controller.clearFile()
     }
   }
-  function menu(path: string, point?: { x: number; y: number }) {
+  const treeActionAnchor = signal<ViewRef | null>(null)
+  function menu(path: string, point?: MenuAnchor, align?: 'start' | 'end') {
     const selection = selectChangeContext(selected().paths, path)
     const paths = selection.selectedIds.filter((id) => byPath().has(id))
     update(paths, path, path)
@@ -186,7 +188,8 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
         revision: state().revision ?? undefined,
         source: p.changes ? 'revision-changes' : 'revision-files'
       },
-      point
+      point,
+      align
     )
   }
   function pick(path: string, toggle: boolean, range: boolean) {
@@ -437,7 +440,12 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
               </Text>
             </If>
             <View class="gap-2 flex-row items-center">
-              <Action id="tree-file-actions" label={p.ui.word('actions')} onPress={() => menu(file().path)} />
+              <Action
+                id="tree-file-actions"
+                label={p.ui.word('actions')}
+                bind={(r) => treeActionAnchor.set(r)}
+                onPress={() => menu(file().path, treeActionAnchor() ?? undefined)}
+              />
               <Text class="text-muted-foreground text-xs">{p.ui.count('nativeFileCount', chosen().size)}</Text>
             </View>
           </View>
@@ -476,6 +484,7 @@ function Patch(props: { ui: UI }) {
     const rev = state().revision
     return rev ? (rev.parentIds[state().compareParentIndex] ?? rev.parentIds[0]) : undefined
   })
+  const diffFileAnchor = signal<ViewRef | null>(null)
   const statsKey = computed(() =>
     JSON.stringify([state().revision?.revision ?? '', compareParent() ?? '', selected()?.path ?? ''])
   )
@@ -526,6 +535,7 @@ function Patch(props: { ui: UI }) {
           <Icon name="file" size={14} tone="muted-foreground" />
         </View>
         <View
+          ref={(r) => diffFileAnchor.set(r)}
           class="flex-1"
           testID="tree-file-actions"
           role="button"
@@ -535,13 +545,18 @@ function Patch(props: { ui: UI }) {
           onPress={() => {
             const file = selected()
             if (file)
-              ui.desk.context({
-                path: file.path,
-                revisionPaths:
-                  ui.desk.revisionSelection()?.primary === file.path ? ui.desk.revisionSelection()?.paths : [file.path],
-                revision: state().revision ?? undefined,
-                source: 'revision-changes'
-              })
+              ui.desk.context(
+                {
+                  path: file.path,
+                  revisionPaths:
+                    ui.desk.revisionSelection()?.primary === file.path
+                      ? ui.desk.revisionSelection()?.paths
+                      : [file.path],
+                  revision: state().revision ?? undefined,
+                  source: 'revision-changes'
+                },
+                diffFileAnchor() ?? undefined
+              )
           }}
         >
           <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
@@ -668,6 +683,7 @@ export function Inspector(props: { ui: UI }) {
     return { name: displayName, email: displayEmail }
   })
   const full = signal(false)
+  const revisionActionsAnchor = signal<ViewRef | null>(null)
   const showOverview = () => void controller.inspector(state().prefs.inspector === 'overview' ? 'changes' : 'overview')
   const revDiffVisible = () => desk.options().revisionChangesDiffVisible !== false
   return (
@@ -735,7 +751,8 @@ export function Inspector(props: { ui: UI }) {
                 id="revision-actions"
                 label={ui.word('actions')}
                 icon="ellipsis"
-                onPress={() => desk.context({ revision: row() })}
+                bind={(r) => revisionActionsAnchor.set(r)}
+                onPress={() => desk.context({ revision: row() }, revisionActionsAnchor() ?? undefined, 'end')}
               />
               <Tool
                 id="copy-revision"

@@ -84,6 +84,11 @@ test('expands workspace folders lazily and keeps the preview when a parent is co
     await app.press('id:entry-' + part)
   }
   await app.waitFor('id:show-change')
+  await app.press('id:file-menu')
+  await app.waitFor('id:object-menu')
+  expect(app.count('id:dialog-body')).toBe(0)
+  await app.keyboard.press('Escape')
+  expect(app.count('id:object-menu')).toBe(0)
   await app.press('id:entry-Config')
   await app.waitFor('id:show-change')
   expect(app.count('id:entry-Config/World')).toBe(0)
