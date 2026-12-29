@@ -989,12 +989,30 @@ function App() {
     repositoryId: string
     entry: WorkspaceDirectoryEntry
   } | null>(null)
+  const [workspaceTrackedFilesState, setWorkspaceTrackedFilesState] = useState<{
+    repositoryId: string
+    files: ReadonlySet<string> | null
+  } | null>(null)
+  const handleWorkspaceTrackedFilesChange = useCallback(
+    (files: ReadonlySet<string> | null) => {
+      setWorkspaceTrackedFilesState({ repositoryId: activeRepositoryId, files })
+    },
+    [activeRepositoryId]
+  )
   const selectedWorkspaceFile =
     selectedWorkspaceFileState?.repositoryId === activeRepositoryId ? selectedWorkspaceFileState.entry : null
   const selectedWorkspaceChange = useMemo(() => {
     if (!selectedWorkspaceFile || !activeSnapshot) return undefined
     return activeSnapshot.changes.find((change) => changeFilePath(change) === selectedWorkspaceFile.path)
   }, [activeSnapshot, selectedWorkspaceFile])
+  const selectedWorkspaceTrackingState = useMemo(() => {
+    if (!selectedWorkspaceFile) return 'unknown' as const
+    if (selectedWorkspaceChange) return 'changed' as const
+    const trackedFiles =
+      workspaceTrackedFilesState?.repositoryId === activeRepositoryId ? workspaceTrackedFilesState.files : null
+    if (!trackedFiles) return 'unknown' as const
+    return trackedFiles.has(selectedWorkspaceFile.path) ? ('tracked' as const) : ('local' as const)
+  }, [activeRepositoryId, selectedWorkspaceChange, selectedWorkspaceFile, workspaceTrackedFilesState])
   const workspaceLock = useWorkspaceFileLock(
     activeRepository.path,
     activeRepository.branch,
@@ -1219,11 +1237,13 @@ function App() {
                     selectedLock={selectedWorkspaceFileLock}
                     selectedLockState={selectedWorkspaceChange ? fileLockState : workspaceLock.state}
                     repositoryPath={activeRepository.path}
+                    headRevision={activeRepository.revision}
                     changes={activeSnapshot.changes}
                     fileLocks={fileLocks}
                     lockAvailable={applicationMode === 'tauri'}
                     demoFiles={applicationMode === 'browser-demo' ? demoInspectorFiles : undefined}
                     selectedFilePath={selectedWorkspaceFile?.path ?? null}
+                    onTrackedFilesChange={handleWorkspaceTrackedFilesChange}
                     onSelectFile={(entry) =>
                       setSelectedWorkspaceFileState(entry ? { repositoryId: activeRepositoryId, entry } : null)
                     }
@@ -1273,6 +1293,7 @@ function App() {
                     repositoryPath={activeRepository.path}
                     file={selectedWorkspaceFile}
                     change={selectedWorkspaceChange}
+                    trackingState={selectedWorkspaceTrackingState}
                     fileLock={selectedWorkspaceFileLock}
                     onOpenFile={(path) => void openChangeFile(toWorkspaceFileReference(path))}
                     onRevealFile={(path) => void revealCurrentFile(toWorkspaceFileReference(path))}

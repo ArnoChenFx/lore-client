@@ -2447,6 +2447,11 @@ const enUSStatic = {
   selectFileToPreview: 'Select a file to preview',
   selectFileFromTreeHint:
     'Select a file on the left to preview its contents and status. Choose File History to see past revisions.',
+  workspaceStateTracked: 'Matches Lore',
+  workspaceStateLocal: 'Local',
+  workspaceStateTrackedHint: 'Matches the current Lore revision',
+  workspaceStateLocalHint: 'Local or ignored — not tracked in the current Lore revision',
+  workspaceStateChangedHint: 'Has local changes in the workspace',
   emptyDirectory: 'Directory is empty',
   unableToReadDirectory: 'Unable to read directory',
   unableToLoadFilePreview: 'Unable to load file preview',

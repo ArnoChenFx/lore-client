@@ -155,6 +155,7 @@ export function mountSample(
               impactFiles: []
             }
           })
+        if (command === 'lore_revision_files') return JSON.stringify({ Ok: files })
         if (command === 'lore_branch_info')
           return result([{ tagName: 'branchInfo', data: { name: args.branch, latest: repo.revision } }])
         if (command === 'lore_branch_latest_list')

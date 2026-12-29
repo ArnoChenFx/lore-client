@@ -3,14 +3,17 @@ import { List, Text, View, computed, signal, token, effect, cleanup, type ListRe
 import {
   collectDirectoriesWithChanges,
   createDirectoryProjection,
+  indexTrackedPaths,
   indexWorkspaceChanges,
   matchingWorkspacePaths,
-  type WorkspaceFileNode
+  resolveWorkspaceTrackingState,
+  type WorkspaceFileNode,
+  type WorkspaceTrackedIndex
 } from '../../../src/features/workspace-files/workspaceFilesModel'
 import { binaryPreviewKind, formatBytes } from '../../../src/shared/portable'
-import type { WorkspaceDirectoryEntry } from '../../../src/types'
+import type { ChangeFile, NativeReaderFile, WorkspaceDirectoryEntry } from '../../../src/types'
 import { Split, Reveal } from '../app/Workspace'
-import { Icon, Tool, Filter, Badge, type Glyph } from '../ui/Surface'
+import { Icon, Tool, Filter, Badge, type Glyph, type Tone } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
 import { CodeView } from './CodeView'
 import { AssetComparison, useRead } from './Preview'
@@ -49,6 +52,54 @@ export function BrowserView(p: { ui: UI }) {
   const index = computed(() => indexWorkspaceChanges(changes()))
   const marked = computed(() => collectDirectoriesWithChanges(changes()))
   const project = computed(() => createDirectoryProjection(index()))
+  const headRevision = computed(() => desk.status()?.head ?? ui.state().workspace?.head ?? '')
+  // 按 (root, head) 读取当前 HEAD 的不可变文件树，用于区分“与 Lore 一致”和“纯本地/已忽略”文件。
+  const trackedQuery = useRead(
+    () => {
+      const root = desk.root()
+      return root ? JSON.stringify([root, headRevision()]) : null
+    },
+    async (): Promise<WorkspaceTrackedIndex> => {
+      const head = headRevision()
+      if (!head) return indexTrackedPaths([])
+      const res = await gateway.call('lore_revision_files', { repositoryPath: desk.root(), revision: head })
+      const files = Array.isArray(res.value) ? (res.value as NativeReaderFile[]) : []
+      return indexTrackedPaths(files.map((item) => item.path))
+    }
+  )
+  const trackedIndex = computed(() => trackedQuery.value() ?? null)
+  const changeStatusLabel = (change: ChangeFile) =>
+    t(
+      change.status === 'added'
+        ? 'nativeAdded'
+        : change.status === 'deleted'
+          ? 'nativeDeleted'
+          : change.status === 'renamed'
+            ? 'nativeMoved'
+            : 'nativeModified'
+    )
+  const changeTone = (change?: ChangeFile): Tone => {
+    if (!change) return 'foreground'
+    if (change.status === 'added') return 'plusInk'
+    if (change.status === 'deleted') return 'destructive'
+    if (change.status === 'renamed') return 'brand'
+    return 'alert'
+  }
+  const changeSurface = (change: ChangeFile): Tone => {
+    if (change.status === 'added') return 'green'
+    if (change.status === 'deleted') return 'red'
+    if (change.status === 'renamed') return 'brandSurface'
+    return 'orange'
+  }
+  const rowTracking = (node: WorkspaceFileNode) => resolveWorkspaceTrackingState(node, trackedIndex(), marked())
+  const rowTooltip = (node: WorkspaceFileNode) => {
+    const state = rowTracking(node)
+    if (node.change) return `${node.entry.path}\n${changeStatusLabel(node.change)}`
+    if (state === 'changed') return `${node.entry.path}\n${t('workspaceStateChangedHint')}`
+    if (state === 'local') return `${node.entry.path}\n${t('workspaceStateLocalHint')}`
+    if (state === 'tracked') return `${node.entry.path}\n${t('workspaceStateTrackedHint')}`
+    return node.entry.path
+  }
   const selected = computed(() => {
     const path = selectedPath()
     if (!path) return null
@@ -277,72 +328,104 @@ export function BrowserView(p: { ui: UI }) {
             focusable
             onKeyDown={(e) => keypress(e.key)}
           >
-            {(row) => (
-              <View
-                testID={'entry-' + row().entry.path}
-                role="button"
-                focusable
-                accessibilityLabel={row().entry.name}
-                tooltip={<Hint text={row().entry.path} />}
-                accessibilityState={
-                  row().entry.kind === 'directory'
-                    ? { expanded: expanded().has(row().entry.path) }
-                    : { selected: path() === row().entry.path }
-                }
-                class="gap-2 flex-row items-center"
-                style={{
-                  height: 26,
-                  paddingLeft: 10 + row().depth * 16,
-                  paddingRight: 11,
-                  backgroundColor: token(
-                    path() === row().entry.path ? 'chosen' : focused() === row().entry.path ? 'hover' : 'background'
-                  )
-                }}
-                onPress={(e) => select(row(), e.clickCount === 2)}
-                onContextMenu={(e) => menu(row(), e.pagePosition)}
-                hoverStyle={{ backgroundColor: token('hover') }}
-                focusVisibleStyle={{ backgroundColor: token('chosen') }}
-              >
-                <If
-                  when={row().entry.kind === 'directory'}
-                  else={
-                    <View style={{ paddingLeft: 18 }}>
-                      <Icon name={fileIconForPath(row().entry.path)} tone="muted-foreground" size={13} />
-                    </View>
+            {(row) => {
+              const state = () => rowTracking(row())
+              const isLocal = () => state() === 'local'
+              const nameTone = (): Tone => {
+                if (row().deletedOnly) return 'destructive'
+                if (row().change) return changeTone(row().change)
+                if (isLocal()) return 'faint'
+                return 'foreground'
+              }
+              return (
+                <View
+                  testID={'entry-' + row().entry.path}
+                  role="button"
+                  focusable
+                  accessibilityLabel={row().entry.name}
+                  tooltip={<Hint text={rowTooltip(row())} />}
+                  accessibilityState={
+                    row().entry.kind === 'directory'
+                      ? { expanded: expanded().has(row().entry.path) }
+                      : { selected: path() === row().entry.path }
                   }
-                >
-                  <Icon
-                    name={expanded().has(row().entry.path) ? 'chevron-down' : 'chevron-right'}
-                    tone="muted-foreground"
-                    size={11}
-                  />
-                  <Icon name={expanded().has(row().entry.path) ? 'folder-open' : 'folder'} tone="muted-foreground" />
-                </If>
-                <Text
+                  class="gap-2 flex-row items-center"
                   style={{
-                    flex: 1,
-                    fontSize: 13,
-                    fontWeight: path() === row().entry.path ? '600' : '400',
-                    numberOfLines: 1,
-                    color: token(row().deletedOnly ? 'destructive' : 'foreground')
+                    height: 26,
+                    paddingLeft: 10 + row().depth * 16,
+                    paddingRight: 11,
+                    opacity: isLocal() && path() !== row().entry.path ? 0.78 : 1,
+                    backgroundColor: token(
+                      path() === row().entry.path ? 'chosen' : focused() === row().entry.path ? 'hover' : 'background'
+                    )
                   }}
+                  onPress={(e) => select(row(), e.clickCount === 2)}
+                  onContextMenu={(e) => menu(row(), e.pagePosition)}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
                 >
-                  {row().entry.name}
-                </Text>
-                <If when={loading().has(row().entry.path)}>
-                  <Text class="text-xs text-muted-foreground">{word('loading')}</Text>
-                </If>
-                <If when={marked().has(row().entry.path)}>
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: token('alert') }} />
-                </If>
-                <If when={row().change}>{(change) => <Badge action={change().status} />}</If>
-                <If when={row().entry.kind === 'file' && !row().deletedOnly}>
-                  <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
-                    {formatBytes(row().entry.size)}
+                  <If
+                    when={row().entry.kind === 'directory'}
+                    else={
+                      <View style={{ paddingLeft: 18 }}>
+                        <Icon
+                          name={fileIconForPath(row().entry.path)}
+                          tone={isLocal() ? 'faint' : 'muted-foreground'}
+                          size={13}
+                        />
+                      </View>
+                    }
+                  >
+                    <Icon
+                      name={expanded().has(row().entry.path) ? 'chevron-down' : 'chevron-right'}
+                      tone={isLocal() ? 'faint' : 'muted-foreground'}
+                      size={11}
+                    />
+                    <Icon
+                      name={expanded().has(row().entry.path) ? 'folder-open' : 'folder'}
+                      tone={isLocal() ? 'faint' : 'muted-foreground'}
+                    />
+                  </If>
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 13,
+                      fontWeight: path() === row().entry.path ? '600' : '400',
+                      numberOfLines: 1,
+                      color: token(nameTone())
+                    }}
+                  >
+                    {row().entry.name}
                   </Text>
-                </If>
-              </View>
-            )}
+                  <If when={loading().has(row().entry.path)}>
+                    <Text class="text-xs text-muted-foreground">{word('loading')}</Text>
+                  </If>
+                  <If when={marked().has(row().entry.path)}>
+                    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: token('alert') }} />
+                  </If>
+                  <If when={row().change}>{(change) => <Badge action={change().status} />}</If>
+                  <If when={isLocal()}>
+                    <Text
+                      style={{
+                        fontSize: 9,
+                        paddingHorizontal: 4,
+                        paddingVertical: 1,
+                        borderRadius: 3,
+                        backgroundColor: token('badge'),
+                        color: token('muted-foreground')
+                      }}
+                    >
+                      {t('workspaceStateLocal')}
+                    </Text>
+                  </If>
+                  <If when={row().entry.kind === 'file' && !row().deletedOnly}>
+                    <Text style={{ fontSize: 10, color: token(isLocal() ? 'faint' : 'muted-foreground') }}>
+                      {formatBytes(row().entry.size)}
+                    </Text>
+                  </If>
+                </View>
+              )
+            }}
           </List>
         </View>
       )}
@@ -370,9 +453,44 @@ export function BrowserView(p: { ui: UI }) {
                   style={{ height: 48, borderBottomWidth: 1, borderColor: token('border') }}
                 >
                   <View class="flex-1">
-                    <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
-                      {file().entry.name}
-                    </Text>
+                    <View class="gap-1.5 flex-row items-center">
+                      <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
+                        {file().entry.name}
+                      </Text>
+                      <If when={file().change}>
+                        {(change) => (
+                          <Text
+                            testID="preview-tracking-badge"
+                            style={{
+                              fontSize: 10,
+                              fontWeight: '600',
+                              paddingHorizontal: 5,
+                              paddingVertical: 1,
+                              borderRadius: 3,
+                              backgroundColor: token(changeSurface(change())),
+                              color: token(changeTone(change()))
+                            }}
+                          >
+                            {changeStatusLabel(change())}
+                          </Text>
+                        )}
+                      </If>
+                      <If when={!file().change && rowTracking(file()) !== 'unknown'}>
+                        <Text
+                          testID="preview-tracking-badge"
+                          style={{
+                            fontSize: 10,
+                            paddingHorizontal: 5,
+                            paddingVertical: 1,
+                            borderRadius: 3,
+                            backgroundColor: token(rowTracking(file()) === 'tracked' ? 'secondary' : 'badge'),
+                            color: token(rowTracking(file()) === 'tracked' ? 'soft' : 'muted-foreground')
+                          }}
+                        >
+                          {t(rowTracking(file()) === 'tracked' ? 'workspaceStateTracked' : 'workspaceStateLocal')}
+                        </Text>
+                      </If>
+                    </View>
                     <Text
                       style={{
                         fontSize: 10,

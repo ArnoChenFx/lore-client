@@ -4,10 +4,12 @@ import type { ChangeFile, RepositoryFileReference, WorkspaceDirectoryEntry } fro
 import {
   buildDemoDirectoryEntries,
   createDirectoryProjection,
+  indexTrackedPaths,
   matchingWorkspacePaths,
   collectDirectoriesWithChanges,
   mergeDirectoryEntriesWithChanges,
-  indexWorkspaceChanges
+  indexWorkspaceChanges,
+  resolveWorkspaceTrackingState
 } from './workspaceFilesModel'
 
 const deferredText = { kind: 'text', source: 'deferred' } as const
@@ -128,5 +130,53 @@ describe('workspaceFilesModel', () => {
     expect(buildDemoDirectoryEntries('Source/Core', files).map((entry) => `${entry.kind}:${entry.path}`)).toEqual([
       'file:Source/Core/App.ts'
     ])
+  })
+
+  it('classifies changed, tracked, local-only, and unknown workspace nodes accurately', () => {
+    const tracked = indexTrackedPaths(['src/main.zig', 'docs/readme.md'])
+    const change: ChangeFile = {
+      id: 'src/main.zig',
+      path: 'src',
+      name: 'main.zig',
+      status: 'modified',
+      staged: false,
+      additions: 2,
+      deletions: 1,
+      contentClassification: deferredText
+    }
+    const dirtyDirs = collectDirectoriesWithChanges([change])
+
+    const modifiedFile = {
+      entry: { path: 'src/main.zig', name: 'main.zig', kind: 'file' as const, size: 10 },
+      change,
+      deletedOnly: false
+    }
+    const trackedFile = {
+      entry: { path: 'docs/readme.md', name: 'readme.md', kind: 'file' as const, size: 20 },
+      deletedOnly: false
+    }
+    const localFile = {
+      entry: { path: '.vscode/extensions.json', name: 'extensions.json', kind: 'file' as const, size: 30 },
+      deletedOnly: false
+    }
+    const dirtyDir = { entry: { path: 'src', name: 'src', kind: 'directory' as const, size: 0 }, deletedOnly: false }
+    const trackedDir = {
+      entry: { path: 'docs', name: 'docs', kind: 'directory' as const, size: 0 },
+      deletedOnly: false
+    }
+    const localDir = {
+      entry: { path: '.godot', name: '.godot', kind: 'directory' as const, size: 0 },
+      deletedOnly: false
+    }
+
+    expect(resolveWorkspaceTrackingState(modifiedFile, tracked, dirtyDirs)).toBe('changed')
+    expect(resolveWorkspaceTrackingState(trackedFile, tracked, dirtyDirs)).toBe('tracked')
+    expect(resolveWorkspaceTrackingState(localFile, tracked, dirtyDirs)).toBe('local')
+    expect(resolveWorkspaceTrackingState(dirtyDir, tracked, dirtyDirs)).toBe('changed')
+    expect(resolveWorkspaceTrackingState(trackedDir, tracked, dirtyDirs)).toBe('tracked')
+    expect(resolveWorkspaceTrackingState(localDir, tracked, dirtyDirs)).toBe('local')
+    // HEAD 文件树未加载完成时保持 unknown，避免误将受跟踪文件标为仅本地。
+    expect(resolveWorkspaceTrackingState(trackedFile, null, dirtyDirs)).toBe('unknown')
+    expect(resolveWorkspaceTrackingState(modifiedFile, null, dirtyDirs)).toBe('changed')
   })
 })

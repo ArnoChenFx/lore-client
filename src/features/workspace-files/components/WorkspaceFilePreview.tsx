@@ -31,12 +31,14 @@ import {
   type BinaryDiffPreviewView
 } from '../../../shared/ui'
 import type { ApplicationMode, ChangeFile, LoreFileLock, WorkspaceDirectoryEntry } from '../../../types'
+import type { WorkspaceTrackingState } from '../workspaceFilesModel'
 
 interface WorkspaceFilePreviewProps {
   applicationMode: ApplicationMode
   repositoryPath: string
   file: WorkspaceDirectoryEntry | null
   change?: ChangeFile
+  trackingState?: WorkspaceTrackingState
   fileLock?: LoreFileLock
   onOpenFile: (relativePath: string) => void
   onRevealFile: (relativePath: string) => void
@@ -57,6 +59,7 @@ export function WorkspaceFilePreview({
   repositoryPath,
   file,
   change,
+  trackingState = 'unknown',
   fileLock,
   onOpenFile,
   onRevealFile,
@@ -168,11 +171,39 @@ export function WorkspaceFilePreview({
     )
   }
 
+  const statusLabel = change
+    ? t(
+        change.status === 'added'
+          ? 'nativeAdded'
+          : change.status === 'deleted'
+            ? 'nativeDeleted'
+            : change.status === 'renamed'
+              ? 'nativeMoved'
+              : 'nativeModified'
+      )
+    : trackingState === 'tracked'
+      ? t('workspaceStateTracked')
+      : trackingState === 'local'
+        ? t('workspaceStateLocal')
+        : null
+  const statusClass = change
+    ? `is-${change.status}`
+    : trackingState === 'tracked'
+      ? 'is-tracked'
+      : trackingState === 'local'
+        ? 'is-local'
+        : ''
+
   return (
     <aside className="workspace-file-preview" aria-label={file.name}>
       <header className="workspace-file-preview__header">
         <div className="workspace-file-preview__identity">
-          <strong title={file.name}>{file.name}</strong>
+          <div className="workspace-file-preview__title-row">
+            <strong title={file.name}>{file.name}</strong>
+            {statusLabel && (
+              <span className={`workspace-file-preview__tracking-pill ${statusClass}`}>{statusLabel}</span>
+            )}
+          </div>
           <small title={file.path}>
             {file.path}
             {change?.status !== 'deleted' && ` · ${formatPreviewBytes(file.size)}`}

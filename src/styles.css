@@ -14482,6 +14482,87 @@ html[data-theme='light'] ::-webkit-scrollbar-thumb {
   color: var(--danger);
 }
 
+.workspace-files__row.is-modified .workspace-files__name {
+  color: var(--warning);
+}
+
+.workspace-files__row.is-added .workspace-files__name {
+  color: var(--success);
+}
+
+.workspace-files__row.is-renamed .workspace-files__name {
+  color: var(--accent);
+}
+
+.workspace-files__row.is-local {
+  color: var(--faint);
+}
+
+.workspace-files__row.is-local > svg {
+  color: var(--faint);
+}
+
+.workspace-files__row.is-local .workspace-files__size {
+  color: var(--faint);
+}
+
+.workspace-files__local-tag {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--badge-bg, var(--bg-control));
+  color: var(--muted);
+  font-size: 9.5px;
+  font-style: normal;
+  line-height: 15px;
+}
+
+.workspace-file-preview__title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.workspace-file-preview__tracking-pill {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+}
+
+.workspace-file-preview__tracking-pill.is-tracked {
+  background: var(--bg-control);
+  color: var(--text-soft);
+}
+
+.workspace-file-preview__tracking-pill.is-local {
+  background: var(--badge-bg, var(--bg-control));
+  color: var(--muted);
+}
+
+.workspace-file-preview__tracking-pill.is-modified {
+  background: var(--status-modified-bg);
+  color: var(--warning);
+}
+
+.workspace-file-preview__tracking-pill.is-added {
+  background: var(--status-added-bg);
+  color: var(--success);
+}
+
+.workspace-file-preview__tracking-pill.is-deleted {
+  background: var(--status-deleted-bg);
+  color: var(--danger);
+}
+
+.workspace-file-preview__tracking-pill.is-renamed {
+  background: var(--accent-surface);
+  color: var(--accent);
+}
+
 .workspace-files__row > svg {
   flex: 0 0 auto;
   color: var(--muted);

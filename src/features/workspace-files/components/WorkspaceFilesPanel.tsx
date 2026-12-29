@@ -34,8 +34,8 @@ import {
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
-import { LoreCommandClientError, loadWorkspaceDirectoryEntries } from '../../../services/lore'
-import { fileLockOwnerLabel, formatPreviewBytes, readErrorMessage } from '../../../shared/lib'
+import { LoreCommandClientError, loadRevisionFiles, loadWorkspaceDirectoryEntries } from '../../../services/lore'
+import { changeFilePath, fileLockOwnerLabel, formatPreviewBytes, readErrorMessage } from '../../../shared/lib'
 import { IconButton, TextInput, focusMenuItem, type ContextMenuPoint } from '../../../shared/ui'
 import type {
   ApplicationMode,
@@ -50,14 +50,18 @@ import {
   buildDemoDirectoryEntries,
   collectDirectoriesWithChanges,
   createDirectoryProjection,
+  indexTrackedPaths,
   matchingWorkspacePaths,
   indexWorkspaceChanges,
-  type WorkspaceFileNode
+  resolveWorkspaceTrackingState,
+  type WorkspaceFileNode,
+  type WorkspaceTrackedIndex
 } from '../workspaceFilesModel'
 
 interface WorkspaceFilesPanelProps {
   applicationMode: ApplicationMode
   repositoryPath: string
+  headRevision?: string
   changes: ChangeFile[]
   snapshotVersion: string
   refreshing: boolean
@@ -71,6 +75,7 @@ interface WorkspaceFilesPanelProps {
   demoFiles?: RepositoryFileReference[]
   selectedFilePath: string | null
   onSelectFile: (entry: WorkspaceDirectoryEntry | null) => void
+  onTrackedFilesChange?: (files: ReadonlySet<string> | null) => void
   onOpenFile: (relativePath: string) => void
   onRevealFile: (relativePath: string) => void
   onFileHistory: (relativePath: string) => void
@@ -365,6 +370,7 @@ function WorkspaceFileContextMenu({
 export function WorkspaceFilesPanel({
   applicationMode,
   repositoryPath,
+  headRevision,
   changes,
   snapshotVersion,
   onRefresh,
@@ -378,6 +384,7 @@ export function WorkspaceFilesPanel({
   demoFiles = EMPTY_DEMO_FILES,
   selectedFilePath,
   onSelectFile,
+  onTrackedFilesChange,
   onOpenFile,
   onRevealFile,
   onFileHistory,
@@ -395,7 +402,40 @@ export function WorkspaceFilesPanel({
   const [errorsByDir, setErrorsByDir] = useState<Record<string, unknown>>({})
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set())
   const [contextMenu, setContextMenu] = useState<FileContextMenuRequest | null>(null)
+  const [trackedIndexState, setTrackedIndexState] = useState<{
+    key: string
+    index: WorkspaceTrackedIndex | null
+  } | null>(null)
   const requestEpochRef = useRef(0)
+  const trackedKey = `${applicationMode}:${repositoryPath}:${headRevision ?? ''}`
+  const trackedIndex = useMemo(() => {
+    if (applicationMode === 'browser-demo') return indexTrackedPaths(demoFiles.map(changeFilePath))
+    if (!repositoryPath) return null
+    if (!headRevision) return indexTrackedPaths([])
+    return trackedIndexState?.key === trackedKey ? trackedIndexState.index : null
+  }, [applicationMode, demoFiles, headRevision, repositoryPath, trackedIndexState, trackedKey])
+
+  // 按 (repositoryPath, headRevision) 惰性读取一次 HEAD 不可变文件树，用于区分“与 Lore 一致”和“仅本地/已忽略”。
+  useEffect(() => {
+    if (applicationMode === 'browser-demo' || !repositoryPath || !headRevision) return
+    let cancelled = false
+    void loadRevisionFiles(repositoryPath, headRevision)
+      .then((files) => {
+        if (cancelled) return
+        setTrackedIndexState({ key: trackedKey, index: indexTrackedPaths(files.map(changeFilePath)) })
+      })
+      .catch(() => {
+        if (cancelled) return
+        setTrackedIndexState({ key: trackedKey, index: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [applicationMode, headRevision, repositoryPath, trackedKey])
+
+  useEffect(() => {
+    onTrackedFilesChange?.(trackedIndex?.files ?? null)
+  }, [onTrackedFilesChange, trackedIndex])
 
   const locksByPath = useMemo(() => {
     const map = new Map(fileLocks.map((lock) => [lock.path, lock] as const))
@@ -592,6 +632,18 @@ export function WorkspaceFilesPanel({
 
     return visibleNodes.map((node) => {
       const { entry, change } = node
+      const tracking = resolveWorkspaceTrackingState(node, trackedIndex, directoriesWithChanges)
+      const isLocal = tracking === 'local'
+      const trackingHint = change
+        ? t('workspaceStateChangedHint')
+        : tracking === 'changed'
+          ? t('workspaceStateChangedHint')
+          : tracking === 'local'
+            ? t('workspaceStateLocalHint')
+            : tracking === 'tracked'
+              ? t('workspaceStateTrackedHint')
+              : ''
+      const rowTitle = trackingHint ? `${entry.path}\n${trackingHint}` : entry.path
       const depthStyle = { '--tree-depth': depth } as CSSProperties
       if (entry.kind === 'directory') {
         const expanded = expandedDirs.has(entry.path)
@@ -601,10 +653,10 @@ export function WorkspaceFilesPanel({
           <div key={`dir:${entry.path}`} className="workspace-files__group">
             <button
               type="button"
-              className="workspace-files__row is-directory"
+              className={['workspace-files__row', 'is-directory', isLocal ? 'is-local' : ''].filter(Boolean).join(' ')}
               style={depthStyle}
               aria-expanded={expanded}
-              title={entry.path}
+              title={rowTitle}
               onClick={() => toggleDirectory(node)}
               onContextMenu={(event) => openNodeContextMenu(node, event)}
               onKeyDown={(event) => openNodeContextMenu(node, event)}
@@ -619,6 +671,7 @@ export function WorkspaceFilesPanel({
               {expanded ? <FolderOpen size={14} /> : <Folder size={14} />}
               <span className="workspace-files__name">{entry.name}</span>
               {hasChangesInside && <i className="workspace-files__change-dot" aria-hidden="true" />}
+              {isLocal && <em className="workspace-files__local-tag">{t('workspaceStateLocal')}</em>}
             </button>
             {expanded && renderDirectoryChildren(entry.path, depth + 1)}
           </div>
@@ -635,13 +688,13 @@ export function WorkspaceFilesPanel({
             'workspace-files__row',
             'is-file',
             selected ? 'is-selected' : '',
-            change ? `is-${change.status}` : ''
+            change ? `is-${change.status}` : isLocal ? 'is-local' : ''
           ]
             .filter(Boolean)
             .join(' ')}
           style={depthStyle}
           aria-pressed={selected}
-          title={entry.path}
+          title={rowTitle}
           onClick={() => onSelectFile(entry)}
           onDoubleClick={() => {
             if (!node.deletedOnly) onOpenFile(entry.path)
@@ -658,6 +711,7 @@ export function WorkspaceFilesPanel({
             </span>
           )}
           {change && <em className={`workspace-files__status is-${change.status}`}>{statusBadges[change.status]}</em>}
+          {isLocal && <em className="workspace-files__local-tag">{t('workspaceStateLocal')}</em>}
           {!node.deletedOnly && <small className="workspace-files__size">{formatPreviewBytes(entry.size)}</small>}
         </button>
       )

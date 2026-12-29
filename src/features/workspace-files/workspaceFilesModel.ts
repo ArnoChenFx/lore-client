@@ -7,6 +7,51 @@ export interface WorkspaceFileNode {
   deletedOnly: boolean
 }
 
+/** 浏览视图中工作区项相对当前 HEAD 修订的 Lore 跟踪状态。 */
+export type WorkspaceTrackingState = 'changed' | 'tracked' | 'local' | 'unknown'
+
+export interface WorkspaceTrackedIndex {
+  files: Set<string>
+  directories: Set<string>
+}
+
+/** 从当前 HEAD 修订的不可变文件树构建精确路径与祖先目录索引。 */
+export function indexTrackedPaths(paths: Iterable<string>): WorkspaceTrackedIndex {
+  const files = new Set<string>()
+  const directories = new Set<string>()
+  for (const raw of paths) {
+    const path = raw.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+    if (!path) continue
+    files.add(path)
+    for (let index = path.indexOf('/'); index >= 0; index = path.indexOf('/', index + 1)) {
+      directories.add(path.slice(0, index))
+    }
+  }
+  return { files, directories }
+}
+
+/**
+ * 区分工作区浏览项与 Lore 当前版本的关系：
+ * - `changed`：存在于当前 Status 变更列表（或目录包含未提交变更）
+ * - `tracked`：存在于 HEAD 不可变文件树且无本地变更（与 Lore 当前修订一致）
+ * - `local`：既无变更也不在 HEAD 不可变文件树中（纯本地或已被忽略）
+ * - `unknown`：HEAD 文件树仍在加载或不可用，避免误标为纯本地
+ */
+export function resolveWorkspaceTrackingState(
+  node: WorkspaceFileNode,
+  trackedIndex: WorkspaceTrackedIndex | null,
+  directoriesWithChanges: ReadonlySet<string>
+): WorkspaceTrackingState {
+  if (node.entry.kind === 'directory') {
+    if (directoriesWithChanges.has(node.entry.path)) return 'changed'
+    if (!trackedIndex) return 'unknown'
+    return trackedIndex.directories.has(node.entry.path) ? 'tracked' : 'local'
+  }
+  if (node.change) return 'changed'
+  if (!trackedIndex) return 'unknown'
+  return trackedIndex.files.has(node.entry.path) ? 'tracked' : 'local'
+}
+
 // 复用同一个排序器，比较时无需为每对文件分配两个小写字符串。
 const workspaceNameOrder = new Intl.Collator('en-US', { sensitivity: 'accent' })
 
