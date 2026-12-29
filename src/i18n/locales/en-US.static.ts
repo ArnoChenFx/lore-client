@@ -1352,6 +1352,8 @@ const enUSStatic = {
   moved: 'Moved',
   nativeDesktopClientLoreVersion_58a8:
     'A native desktop client for the Lore version control system, built with Tauri, React, and embedded Lore Core.',
+  nativeDesktopClientLoreNsh:
+    'A native desktop client for the Lore version control system, built with NSH and embedded Lore Core.',
   openProjectRepository: 'Open the Lore Client project repository on GitHub',
   openProjectReleases: 'Open the Lore Client releases on GitHub',
   nativeIntegration: ' · Native integration',

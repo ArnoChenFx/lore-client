@@ -871,7 +871,7 @@ function About(p: { ui: UI }) {
             {appInfo().name}
           </Text>
           <Text class="text-muted-foreground text-xs">{appInfo().version}</Text>
-          <Text class="text-muted-foreground text-xs">{t('nativeDesktopClientLoreVersion_58a8')}</Text>
+          <Text class="text-muted-foreground text-xs">{t('nativeDesktopClientLoreNsh')}</Text>
         </View>
       </View>
       <View class="gap-2" style={{ padding: 12, borderWidth: 1, borderColor: token('border'), borderRadius: 4 }}>

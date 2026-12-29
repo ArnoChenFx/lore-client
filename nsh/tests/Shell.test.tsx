@@ -127,6 +127,17 @@ test('closes each picker on a repeated trigger or outside press without changing
 test('restores repository tab context actions and persists its display color', async () => {
   const app = await open('./fixtures/Parity.tsx', { width: 1280, height: 720, platform: 'windows' })
   await app.waitFor('id:current-branch')
+  // 直接右击顶部「当前仓库」按钮也应打开相同的项目右键菜单。
+  await app.rightClick('id:switch-repository')
+  await app.waitFor('id:repository-tab-menu')
+  expect(app.count('id:tab-close')).toBe(1)
+  expect(app.count('id:tab-close-others')).toBe(1)
+  expect(app.count('id:tab-rename')).toBe(1)
+  expect(app.count('id:repository-tab-color-grid')).toBe(1)
+  expect(app.count('id:repository-tab-icon-grid')).toBe(1)
+  await app.keyboard.press('Escape')
+  expect(app.count('id:repository-tab-menu')).toBe(0)
+
   await app.press('id:switch-repository')
   await app.waitFor('id:repo-meridian-world')
   await app.rightClick('id:repo-meridian-world')

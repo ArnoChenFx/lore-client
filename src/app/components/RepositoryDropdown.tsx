@@ -119,6 +119,7 @@ export function RepositoryDropdown({
   const beginRename = (sessionKey: string) => {
     const tab = tabs.find((candidate) => candidate.sessionKey === sessionKey)
     if (!tab) return
+    setOpen(true)
     setRenameDraft(tab.displayName)
     setEditingSessionKey(sessionKey)
   }
@@ -149,6 +150,19 @@ export function RepositoryDropdown({
             clearDrag()
           }
           setOpen(!open)
+        }}
+        onContextMenu={(event) => {
+          if (!repositoryOpen || !activeTab) return
+          openContextMenu(event, activeTab)
+        }}
+        onKeyDown={(event) => {
+          if (!repositoryOpen || !activeTab) return
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault()
+            const anchor = event.currentTarget
+            const rect = anchor.getBoundingClientRect()
+            setMenuRequest({ tab: activeTab, x: rect.left + 20, y: rect.bottom, anchor })
+          }
         }}
       >
         <span className="toolbar-dropdown__icon" data-repository-icon={repositoryIcon}>
