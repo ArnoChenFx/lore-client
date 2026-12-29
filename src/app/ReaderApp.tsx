@@ -68,7 +68,9 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
         quiet: checkOptions?.quiet,
         locale: language()
       })
-      if (mounted && found && checkOptions?.openDialogOnAvailable && !desk.popup()) {
+      // 启动静默检查不打断已打开的弹层；用户在维护页主动点击“检查更新”时允许切入更新弹窗。
+      const canOpenDialog = !desk.popup() || (!checkOptions?.quiet && desk.popup()?.kind === 'settings')
+      if (mounted && found && checkOptions?.openDialogOnAvailable && canOpenDialog) {
         desk.popup.set({ kind: 'update' })
       }
       return found
@@ -134,11 +136,15 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   } catch {
     // 无头测试或非桌面宿主没有原生窗口句柄，跳过窗口焦点监听。
   }
-  // 前台窗口每隔 2.5 秒做一次轻量工作区状态探测，确保并排编辑硬盘文件时本地更改列表能自动更新。
+  // 前台窗口每隔 2.5 秒（历史视图降频至 10 秒）做一次轻量工作区状态探测，确保并排编辑硬盘文件时本地更改列表能自动更新。
+  let pollTick = 0
   const workspacePoll = setInterval(() => {
     if (!mounted) return
     const win = windowState()
     if (!win || !win.focused) return
+    if (options().watch === false) return
+    pollTick = (pollTick + 1) % 4
+    if (tab() === 'history' && pollTick !== 0) return
     void desk.scanQuiet()
   }, 2500)
   cleanup(() => {
@@ -198,7 +204,9 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
       else dismiss()
       return
     }
-    if (!modifier) return
+    // 弹层打开期间屏蔽全局工作区快捷键，防止覆盖表单草稿或误关闭底层仓库标签。
+    if (!modifier || desk.popup()) return
+    const inWorkspace = !showWelcome() && Boolean(root())
     switch (key.toLowerCase()) {
       case 'o':
         switching.set(true)
@@ -210,19 +218,19 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
         desk.popup.set({ kind: 'search' })
         return
       case 'r':
-        if (!busy()) void desk.refresh()
+        if (inWorkspace && !busy()) void desk.refresh()
         return
       case 'w':
-        if (!busy()) void desk.closeTab(root())
+        if (inWorkspace && !busy()) void desk.closeTab(root())
         return
       case '1':
-        desk.activate('browse')
+        if (inWorkspace) desk.activate('browse')
         return
       case '2':
-        desk.activate('history')
+        if (inWorkspace) desk.activate('history')
         return
       case '3':
-        desk.activate('changes')
+        if (inWorkspace) desk.activate('changes')
         return
     }
   }
@@ -267,7 +275,11 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                       left={() => (
                         <View class="flex-1">
                           <If when={desk.overview()} else={<History ui={ui} />}>
-                            {(tab) => <ReferenceOverview ui={ui} tags={tab() === 'allTags'} />}
+                            {(kind) => (
+                              <Each of={[kind()]} key={(item) => item}>
+                                {(item) => <ReferenceOverview ui={ui} tags={item() === 'allTags'} />}
+                              </Each>
+                            )}
                           </If>
                         </View>
                       )}

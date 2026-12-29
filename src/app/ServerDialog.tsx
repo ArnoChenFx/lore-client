@@ -12,7 +12,7 @@ import { readString } from '../services/lore/utils'
 import { Choice } from '../settings/Shared'
 import type { LoreAuthIdentity } from '../types'
 import { Icon } from '../ui/Surface'
-import { Action, type UI } from '../ui/ui'
+import { Action, reason, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
 import type { Form } from './desk'
 
@@ -100,7 +100,10 @@ export function ServerDialog(p: { ui: UI; form: Form }) {
       })
   })
 
-  const errorMessage = computed(() => remoteList.error() || null)
+  const errorMessage = computed(() => {
+    const code = remoteList.error()
+    return code ? fmt('status.nativeFailure', { reason: t(reason(code)), code }) : null
+  })
 
   function refresh() {
     const target = serverDraft().trim()
@@ -175,7 +178,7 @@ export function ServerDialog(p: { ui: UI; form: Form }) {
               borderColor: token('border')
             }}
           >
-            <Icon name="server" size={15} tone="brand" />
+            <Icon name="server" size={15} tone="muted-foreground" />
           </View>
           <View class="flex-1 justify-center" style={{ minWidth: 0 }}>
             <Input
@@ -315,7 +318,7 @@ export function ServerDialog(p: { ui: UI; form: Form }) {
                     gap: 6
                   }}
                 >
-                  <Icon name="database" size={22} tone="brand" />
+                  <Icon name="database" size={22} tone="muted-foreground" />
                   <Text style={{ fontSize: 12, fontWeight: '600', color: token('soft') }}>
                     {remoteList.loading() ? t('loadingDirectory') : t('theServerHasNoPublicRepositories')}
                   </Text>
@@ -356,12 +359,13 @@ export function ServerDialog(p: { ui: UI; form: Form }) {
                           width: 27,
                           height: 27,
                           borderWidth: 1,
-                          borderColor: token('brandBorder'),
+                          borderColor: token('border'),
+                          backgroundColor: token('secondary'),
                           borderRadius: 3,
                           flexShrink: 0
                         }}
                       >
-                        <Icon name="database" size={15} tone="brand" />
+                        <Icon name="database" size={15} tone="muted-foreground" />
                       </View>
                       <View class="flex-1" style={{ minWidth: 0, gap: 2 }}>
                         <Text

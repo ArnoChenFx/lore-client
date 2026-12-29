@@ -55,12 +55,13 @@ export function parseCsvPreview(
   }
 
   while (index < text.length) {
-    // 已截断行后仍继续扫描，只为发现是否还有更多行；字段内容不再保留。
+    // 一旦已确认存在第 maxRows + 1 行有效内容，立刻停止扫描，避免大文件主线程逐字符遍历到 EOF。
+    if (truncatedRows) break
     const char = text[index] ?? ''
     if (inQuotes) {
       if (char === '"') {
         if (text[index + 1] === '"') {
-          if (!truncatedRows) field += '"'
+          field += '"'
           index += 2
           continue
         }
@@ -68,7 +69,7 @@ export function parseCsvPreview(
         index += 1
         continue
       }
-      if (!truncatedRows) field += char
+      field += char
       index += 1
       continue
     }
@@ -79,8 +80,7 @@ export function parseCsvPreview(
       continue
     }
     if (char === ',') {
-      if (!truncatedRows) pushField()
-      else field = ''
+      pushField()
       index += 1
       continue
     }
@@ -95,14 +95,12 @@ export function parseCsvPreview(
       index += 1
       continue
     }
-    if (!truncatedRows) field += char
+    field += char
     index += 1
   }
 
   if (!truncatedRows && (field.length > 0 || row.length > 0 || inQuotes)) {
     pushRow()
-  } else if (truncatedRows && (field.length > 0 || row.length > 0 || inQuotes)) {
-    truncatedRows = true
   }
 
   return {

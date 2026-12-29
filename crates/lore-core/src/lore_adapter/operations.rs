@@ -153,7 +153,8 @@ pub async fn lore_revision_checkout(
     .await
 }
 
-/// 纯本地仓库没有可解析的服务端操作目标，固定 Lore 需要显式离线标记才能启动合并。
+/// 纯本地仓库没有可解析的服务端操作目标，固定 Lore 需要显式离线标记才能启动合并；
+/// 离线状态下也不需要远端 JWT 鉴权，因此优先使用仓库显式配置的作者身份。
 /// 已配置远端的仓库继续沿用原始行为，权限与离线错误不能通过本地重试被掩盖。
 fn composition_globals(path: &str) -> Result<LoreGlobalArgs, LoreCommandError> {
     let mut globals = global_args(path)?;
@@ -162,6 +163,9 @@ fn composition_globals(path: &str) -> Result<LoreGlobalArgs, LoreCommandError> {
         .is_none()
     {
         globals.offline = 1;
+        if let Ok(identity) = resolve_commit_identity(path, None) {
+            globals.identity = identity.into();
+        }
     }
     Ok(globals)
 }
@@ -698,15 +702,17 @@ pub async fn lore_write_conflict_resolution(
             &expected_content,
             &actual_content,
         )?;
-        std::fs::write(&target_path, &content).map_err(|error| {
-            LoreCommandError::new(
-                "workspace_text_write_failed",
-                format!(
-                    "Failed to write resolved content to {}: {error}",
-                    target_path.display()
-                ),
-            )
-        })?;
+        // 使用原子替换写回冲突解决后的正文，防止写入中断截断工作区文件。
+        crate::atomic_file::write_resolved_file_atomically(&target_path, content.as_bytes())
+            .map_err(|error| {
+                LoreCommandError::new(
+                    "workspace_text_write_failed",
+                    format!(
+                        "Failed to write resolved content to {}: {error}",
+                        target_path.display()
+                    ),
+                )
+            })?;
 
         let resolved = !contains_conflict_markers(&content);
         let operation_result = if resolved {
@@ -846,6 +852,8 @@ pub async fn lore_branch_archive(
 /// 使用系统文件管理器打开当前工作区。
 pub fn lore_open_workspace(repository_path: String) -> Result<(), LoreCommandError> {
     let repository_path = validate_repository_path(&repository_path)?;
+    // 去掉 Windows `\\?\` 扩展前缀，避免 `explorer.exe` 拒绝解析并回退到“文档”目录。
+    let open_target = display_path_without_windows_verbatim_prefix(&repository_path);
 
     #[cfg(target_os = "windows")]
     let mut command = Command::new("explorer.exe");
@@ -854,13 +862,10 @@ pub fn lore_open_workspace(repository_path: String) -> Result<(), LoreCommandErr
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut command = Command::new("xdg-open");
 
-    command.arg(&repository_path).spawn().map_err(|error| {
+    command.arg(&open_target).spawn().map_err(|error| {
         LoreCommandError::new(
             "workspace_open_failed",
-            format!(
-                "Failed to open {} in the system file manager: {error}",
-                repository_path.display()
-            ),
+            format!("Failed to open {open_target} in the system file manager: {error}"),
         )
     })?;
     Ok(())
@@ -909,9 +914,12 @@ pub fn lore_reveal_workspace_file(
     let mut command = {
         let mut command = Command::new("explorer.exe");
         if target_exists {
-            command.arg("/select,").arg(&target_path);
+            // 去掉 `\\?\` 前缀并把 `/select,<path>` 合并为单参数，避免路径含空格或逗号时被 Explorer 误解析。
+            let stripped = display_path_without_windows_verbatim_prefix(&target_path);
+            command.arg(format!("/select,{stripped}"));
         } else {
-            command.arg(&existing_path);
+            let stripped = display_path_without_windows_verbatim_prefix(&existing_path);
+            command.arg(stripped);
         }
         command
     };

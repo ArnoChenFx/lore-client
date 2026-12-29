@@ -2,7 +2,7 @@ import { View, Text, signal, computed, token } from 'nsh'
 
 import { readString, readMetadataValue } from '../services/lore/utils'
 import { FieldInput } from '../ui/controls'
-import { Action, type UI } from '../ui/ui'
+import { Action, reason, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
 import { Box, Output, SectionTitle, repositoryQuery } from './RepositoryShared'
 import { Caption, Choice } from './Shared'
@@ -381,9 +381,11 @@ export function Metadata(p: { ui: UI }) {
         </View>
         <View class="p-3 gap-1">
           <If when={result.error()}>
-            <Text style={{ color: token('destructive'), fontSize: 12 }}>
-              {p.ui.word('unavailable') + ' · ' + result.error()}
-            </Text>
+            {(code) => (
+              <Text style={{ color: token('destructive'), fontSize: 12 }}>
+                {p.ui.fmt('status.nativeFailure', { reason: p.ui.t(reason(code())), code: code() })}
+              </Text>
+            )}
           </If>
           <If when={!result.error() && !result.value()?.length}>
             <Caption text={t(result.loading() ? 'loading' : 'metadataEmptyOrNotLoaded')} muted />

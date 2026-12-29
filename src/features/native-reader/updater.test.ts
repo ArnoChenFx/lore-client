@@ -132,4 +132,55 @@ describe('native updater controller', () => {
     expect(controller.getState().errorPhase).toBe('install')
     expect(controller.getState().update?.version).toBe('0.2.25')
   })
+
+  test('returns to available when download resolves right after cancellation', async () => {
+    let finishDownload!: () => void
+    let installCalled = false
+    const controller = createUpdaterController(
+      createAdapter({
+        checkForUpdate: async () => sampleUpdate,
+        downloadUpdate: async () => {
+          await new Promise<void>((resolve) => {
+            finishDownload = resolve
+          })
+        },
+        installAndRestart: async () => {
+          installCalled = true
+        }
+      }),
+      () => {}
+    )
+
+    await controller.check({ quiet: false })
+    const downloading = controller.downloadAndInstall('restart')
+    expect(controller.getState().phase).toBe('downloading')
+    controller.cancelDownload()
+    finishDownload()
+    expect(await downloading).toBe(false)
+    expect(installCalled).toBe(false)
+    expect(controller.getState().phase).toBe('available')
+  })
+
+  test('upgrades an in-flight quiet startup check when a manual check joins it', async () => {
+    let finishCheck!: () => void
+    const controller = createUpdaterController(
+      createAdapter({
+        checkForUpdate: async () => {
+          await new Promise<void>((resolve) => {
+            finishCheck = resolve
+          })
+          return null
+        }
+      }),
+      () => {}
+    )
+
+    const quietCheck = controller.check({ quiet: true })
+    const manualCheck = controller.check({ quiet: false })
+    expect(controller.getState().phase).toBe('checking')
+    finishCheck()
+    expect(await quietCheck).toBeNull()
+    expect(await manualCheck).toBeNull()
+    expect(controller.getState().phase).toBe('up-to-date')
+  })
 })

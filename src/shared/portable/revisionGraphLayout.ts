@@ -125,15 +125,15 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
   const rows: RevisionGraphRowLayout[] = []
 
   /**
-   * 从游标位置开始寻找当前未被占用的颜色。
+   * 从游标位置开始寻找当前未被占用的颜色（以 8-bit 位掩码表示，避免每行构造 Set）。
    *
    * 游标不会在 lane 收束时回退，因此先后出现的短分支也会依次获得不同
    * 颜色；只有八色全部被占用或游标完整循环后才会复用。
    */
-  const allocateColorIndex = (occupiedColors: ReadonlySet<number>): number => {
+  const allocateColorIndex = (occupiedMask: number): number => {
     for (let offset = 0; offset < REVISION_LANE_COLOR_COUNT; offset += 1) {
       const candidate = (nextColorCursor + offset) % REVISION_LANE_COLOR_COUNT
-      if (!occupiedColors.has(candidate)) {
+      if ((occupiedMask & (1 << candidate)) === 0) {
         nextColorCursor = (candidate + 1) % REVISION_LANE_COLOR_COUNT
         return candidate
       }
@@ -150,26 +150,31 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
 
   for (const revision of revisions) {
     const parents = validParentIds(revision)
-    const topLanes = [...activeLanes]
-    let nodeLane = topLanes.findIndex((lane) => lane.revisionId === revision.id)
+    const rowLanes = [...activeLanes]
+    let nodeLane = rowLanes.findIndex((lane) => lane.revisionId === revision.id)
     const entersFromTop = nodeLane >= 0
+
+    let rowColorMask = 0
+    for (const lane of rowLanes) rowColorMask |= 1 << lane.colorIndex
 
     /*
      * 一个没有可见子修订的节点从当前行中部开始。把它追加到最右侧可以
      * 保持所有既有 lane 的横坐标不变，避免筛选或分页端点使主线抖动。
      */
-    const rowLanes = [...topLanes]
     if (!entersFromTop) {
       nodeLane = rowLanes.length
+      const allocated = allocateColorIndex(rowColorMask)
+      rowColorMask |= 1 << allocated
       rowLanes.push({
         revisionId: revision.id,
-        colorIndex: allocateColorIndex(new Set(rowLanes.map((lane) => lane.colorIndex)))
+        colorIndex: allocated
       })
     }
     const nodeColorIndex = rowLanes[nodeLane].colorIndex
 
     // 当前节点会被它的父修订替换；没有父修订时，这条 lane 在节点处结束。
     const bottomLanes = rowLanes.filter((lane) => lane.revisionId !== revision.id)
+    let combinedColorMask = rowColorMask
     let insertionCursor = Math.min(nodeLane, bottomLanes.length)
 
     for (const [parentIndex, parentId] of parents.entries()) {
@@ -187,15 +192,18 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
        * 第一父修订是当前逻辑 lane 的延续，必须继承节点颜色。第二及后续
        * 父修订代表新展开的来源 lane，领取新的调色板颜色。
        */
-      const colorIndex =
-        parentIndex === 0
-          ? nodeColorIndex
-          : allocateColorIndex(new Set([...rowLanes, ...bottomLanes].map((lane) => lane.colorIndex)))
+      const colorIndex = parentIndex === 0 ? nodeColorIndex : allocateColorIndex(combinedColorMask)
+      combinedColorMask |= 1 << colorIndex
       bottomLanes.splice(insertionCursor, 0, {
         revisionId: parentId,
         colorIndex
       })
       insertionCursor += 1
+    }
+
+    const bottomLaneIndex = new Map<string, number>()
+    for (let i = 0; i < bottomLanes.length; i += 1) {
+      bottomLaneIndex.set(bottomLanes[i].revisionId, i)
     }
 
     const lines: RevisionGraphLine[] = []
@@ -209,7 +217,7 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
         continue
       }
 
-      const bottomLane = bottomLanes.findIndex((candidate) => candidate.revisionId === lane.revisionId)
+      const bottomLane = bottomLaneIndex.get(lane.revisionId) ?? -1
       if (bottomLane < 0) {
         continue
       }
@@ -223,7 +231,7 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
       })
     }
 
-    const primaryParentLane = parents.length > 0 ? bottomLanes.findIndex((lane) => lane.revisionId === parents[0]) : -1
+    const primaryParentLane = parents.length > 0 ? (bottomLaneIndex.get(parents[0]) ?? -1) : -1
     if (entersFromTop || primaryParentLane >= 0) {
       lines.push({
         id: `${revision.id}:primary`,
@@ -252,7 +260,7 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
         continue
       }
 
-      const bottomLane = bottomLanes.findIndex((lane) => lane.revisionId === parentId)
+      const bottomLane = bottomLaneIndex.get(parentId) ?? -1
       if (bottomLane < 0) {
         continue
       }

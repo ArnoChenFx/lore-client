@@ -1,15 +1,45 @@
 //! 文件访问由共享适配器完成。原生预览只接收已经过范围、大小、路径及格式检查的对象。
 //! PDF 只画当前页；模型只输出有界场景的渲染结果，绝不把外部材质地址交给网络或文件系统。
 use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{
+    ImageEncoder,
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::io::Cursor;
+use std::sync::{Arc, Mutex, OnceLock};
+
+fn encode_data_url(mime: &str, bytes: &[u8]) -> String {
+    let encoded_len = bytes.len().div_ceil(3) * 4;
+    let mut out = String::with_capacity(5 + mime.len() + 8 + encoded_len);
+    out.push_str("data:");
+    out.push_str(mime);
+    out.push_str(";base64,");
+    STANDARD.encode_string(bytes, &mut out);
+    out
+}
 
 pub(super) fn png(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > 24 * 1024 * 1024 {
         return Err("native_preview_limit".into());
     }
     // NSH Image 接受内联图片。只有这里栅格化后的有界 PNG 可以成为图片源。
-    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+    Ok(encode_data_url("image/png", bytes))
+}
+
+fn fast_png_bytes(image: image::DynamicImage) -> Result<Vec<u8>, String> {
+    let rgba = image.into_rgba8();
+    let mut out = Vec::with_capacity((rgba.width() as usize) * (rgba.height() as usize));
+    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Sub)
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|_| "native_asset_invalid".to_owned())?;
+    Ok(out)
 }
 
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -46,11 +76,8 @@ fn raster(bytes: &[u8], mime: &str) -> Result<String, String> {
     } else {
         image
     };
-    let mut out = Cursor::new(Vec::new());
-    image
-        .write_to(&mut out, image::ImageFormat::Png)
-        .map_err(|_| "native_asset_invalid")?;
-    png(out.get_ref())
+    let raw = fast_png_bytes(image)?;
+    png(&raw)
 }
 
 fn looks_encrypted_pdf(bytes: &[u8]) -> bool {
@@ -61,15 +88,69 @@ fn looks_encrypted_pdf(bytes: &[u8]) -> bool {
             .any(|w| w == b"/Encrypt")
 }
 
-fn draw_page(bytes: Vec<u8>, page_index: u32) -> Result<(String, usize), String> {
-    let encrypted_hint = looks_encrypted_pdf(&bytes);
-    let doc = hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| {
-        if encrypted_hint {
-            "pdf_password_protected"
-        } else {
-            "native_asset_invalid"
+/// 进程级有界 PDF 文档 LRU 缓存（4 槽），翻页时直接复用已解析文档，避免每次翻页重复解析整份 PDF。
+type PdfCache = Mutex<VecDeque<(u64, Arc<hayro::hayro_syntax::Pdf>)>>;
+const MAX_CACHED_PDFS: usize = 4;
+
+fn pdf_cache() -> &'static PdfCache {
+    static CACHE: OnceLock<PdfCache> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn fnv1a_bytes_key(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for &b in &(bytes.len() as u64).to_le_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    // 对头部、中部、尾部采样结合总长度做快速指纹（避免为每页翻页计算全量 SHA-256）。
+    let len = bytes.len();
+    let slices: [&[u8]; 3] = [
+        &bytes[..len.min(4096)],
+        &bytes[len / 2..(len / 2 + 4096).min(len)],
+        &bytes[len.saturating_sub(4096)..],
+    ];
+    for slice in slices {
+        for &b in slice {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x100000001b3);
         }
-    })?;
+    }
+    hash
+}
+
+fn draw_page(bytes: Vec<u8>, page_index: u32) -> Result<(String, usize), String> {
+    let cache_key = fnv1a_bytes_key(&bytes);
+    let doc = {
+        let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == cache_key) {
+            let entry = cache.remove(pos).expect("index exists");
+            let doc = Arc::clone(&entry.1);
+            cache.push_back(entry);
+            Some(doc)
+        } else {
+            None
+        }
+    };
+    let doc = match doc {
+        Some(existing) => existing,
+        None => {
+            let encrypted_hint = looks_encrypted_pdf(&bytes);
+            let parsed = Arc::new(hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| {
+                if encrypted_hint {
+                    "pdf_password_protected"
+                } else {
+                    "native_asset_invalid"
+                }
+            })?);
+            let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+            while cache.len() >= MAX_CACHED_PDFS {
+                cache.pop_front();
+            }
+            cache.push_back((cache_key, Arc::clone(&parsed)));
+            parsed
+        }
+    };
     let pages = doc.pages();
     let page = pages
         .iter()
@@ -129,17 +210,24 @@ fn geometry(bytes: &[u8], mime: &str) -> Result<(Vec<Triangle>, Materials, bool)
     let mut materials = Materials::default();
     let mut truncated = false;
     if mime.contains("gltf") {
-        let document = gltf::Gltf::from_slice(bytes).map_err(|_| "native_asset_invalid")?;
+        let gltf::Gltf { document, mut blob } =
+            gltf::Gltf::from_slice(bytes).map_err(|_| "native_asset_invalid")?;
         // 只允许 GLB 的 BIN 或 glTF 本身嵌入的 data。外部图像也不得触发请求。
+        let bin_count = document
+            .buffers()
+            .filter(|b| matches!(b.source(), gltf::buffer::Source::Bin))
+            .count();
         let mut buffers = vec![];
         let mut total = 0usize;
         for buffer in document.buffers() {
             let data = match buffer.source() {
-                gltf::buffer::Source::Bin => document
-                    .blob
-                    .as_ref()
-                    .ok_or("native_asset_invalid")?
-                    .clone(),
+                gltf::buffer::Source::Bin => {
+                    if bin_count == 1 {
+                        blob.take().ok_or("native_asset_invalid")?
+                    } else {
+                        blob.as_ref().ok_or("native_asset_invalid")?.clone()
+                    }
+                }
                 gltf::buffer::Source::Uri(uri) => {
                     let (prefix, body) = uri.split_once(',').ok_or("native_asset_external")?;
                     if !prefix.starts_with("data:") || !prefix.ends_with(";base64") {
@@ -460,12 +548,14 @@ fn texture(bytes: &[u8]) -> Option<String> {
         }
     }
     let bitmap = image::RgbaImage::from_raw(w, h, data)?;
-    let mut out = Cursor::new(vec![]);
-    image::DynamicImage::ImageRgba8(bitmap)
-        .thumbnail(1500, 1500)
-        .write_to(&mut out, image::ImageFormat::Png)
-        .ok()?;
-    png(out.get_ref()).ok()
+    let img = image::DynamicImage::ImageRgba8(bitmap);
+    let img = if w.max(h) > 1500 {
+        img.thumbnail(1500, 1500)
+    } else {
+        img
+    };
+    let raw = fast_png_bytes(img).ok()?;
+    png(&raw).ok()
 }
 
 pub async fn preview(
@@ -488,7 +578,7 @@ pub async fn preview(
             if response["state"]=="available"&&!file.data.is_empty(){
                 match file.kind{
                     "audio" if file.data.len()<=64*1024*1024=>{
-                        response["audio"]=json!(format!("data:{};base64,{}",file.mime_type,STANDARD.encode(&file.data)));
+                        response["audio"]=json!(encode_data_url(file.mime_type, &file.data));
                     }
                     "audio"=>response["state"]=json!("tooLarge"),
                     "font"=>response["image"]=json!(font_sample(&file.data)?),
@@ -499,8 +589,15 @@ pub async fn preview(
                         response["model"]=json!(crate::renderer::store(faces,materials));
                         response["truncated"]=json!(truncated);
                     }
-                    "csv"=>{let text=std::str::from_utf8(&file.data).map_err(|_|"native_asset_invalid")?;
-                        response["csv"]=json!(text.chars().take(256*1024).collect::<String>());}
+                    "csv"=>{
+                        let text=std::str::from_utf8(&file.data).map_err(|_|"native_asset_invalid")?;
+                        let clipped = text
+                            .char_indices()
+                            .nth(256 * 1024)
+                            .map(|(i, _)| &text[..i])
+                            .unwrap_or(text);
+                        response["csv"]=json!(clipped);
+                    }
                     _ if file.mime_type.starts_with("image/")=>{response["image"]=json!(raster(&file.data,file.mime_type)?);}
                     _=>{}
                 }

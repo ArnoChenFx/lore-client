@@ -36,6 +36,12 @@ const optionalNames = new Set([
   'content',
   'relativePath'
 ])
+function isOptionalField(command: Command, name: string, spec: string): boolean {
+  if (spec.includes('?')) return true
+  if (name === 'message' && (command === 'lore_tag_create' || command === 'lore_tag_update')) return true
+  return optionalNames.has(name) && !(name === 'remoteUrl' && command.startsWith('lore_auth_'))
+}
+
 export function fieldsFor(command: Command): FieldSpec[] {
   const list: FieldSpec[] = []
   for (const spec of nativeFields[command].split(' ').filter(Boolean)) {
@@ -75,8 +81,7 @@ export function fieldsFor(command: Command): FieldSpec[] {
     list.push({
       name,
       kind,
-      optional:
-        spec.includes('?') || (optionalNames.has(name) && !(name === 'remoteUrl' && command.startsWith('lore_auth_')))
+      optional: isOptionalField(command, name, spec)
     })
   }
   return list
@@ -118,7 +123,7 @@ export function formAction(
     if (spec.includes('!')) value = value === true
     if (value == null || value === '') {
       if (spec.includes('?')) continue
-      if (optionalNames.has(key) && !(key === 'remoteUrl' && command.startsWith('lore_auth_'))) value = ''
+      if (isOptionalField(command, key, spec)) value = ''
       else throw new ReaderError('native_invalid_request')
     }
     if (spec.includes('[]') && !Array.isArray(value))

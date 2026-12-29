@@ -4,6 +4,35 @@ import { Image, Text, View, computed, signal, token } from 'nsh'
 
 import { parseCommitIdentity, normalizeRevisionAuthorEmail, revisionAvatarUrl } from '../shared/portable'
 
+const MAX_AVATAR_CACHE = 512
+/** 仅在进程内存中缓存邮箱哈希与已知 404 头像，绝不持久化到偏好或磁盘。 */
+const avatarUrlCache = new Map<string, string>()
+const failedAvatarUrls = new Set<string>()
+
+function cachedAvatarUrl(mail: string): string | null {
+  const existing = avatarUrlCache.get(mail)
+  if (existing) return failedAvatarUrls.has(existing) ? null : existing
+  try {
+    const built = revisionAvatarUrl(createHash('sha256').update(mail).digest('hex'), 64)
+    if (avatarUrlCache.size >= MAX_AVATAR_CACHE) {
+      const oldest = avatarUrlCache.keys().next().value
+      if (oldest !== undefined) avatarUrlCache.delete(oldest)
+    }
+    avatarUrlCache.set(mail, built)
+    return failedAvatarUrls.has(built) ? null : built
+  } catch {
+    return null
+  }
+}
+
+function rememberFailedAvatar(url: string) {
+  if (failedAvatarUrls.size >= MAX_AVATAR_CACHE) {
+    const oldest = failedAvatarUrls.values().next().value
+    if (oldest !== undefined) failedAvatarUrls.delete(oldest)
+  }
+  failedAvatarUrls.add(url)
+}
+
 function buildInitials(source: string): string {
   const clean = source.trim()
   if (!clean) return '?'
@@ -20,11 +49,7 @@ export function Author(props: { identity: string; online?: boolean; initials?: s
   const url = computed(() => {
     const mail = normalizeRevisionAuthorEmail(author().email || props.identity)
     if (!mail) return null
-    try {
-      return revisionAvatarUrl(createHash('sha256').update(mail).digest('hex'), 64)
-    } catch {
-      return null
-    }
+    return cachedAvatarUrl(mail)
   })
   const initials = computed(() => buildInitials(props.initials || author().name || author().email || '?'))
   const loaded = signal<string | null>(null)
@@ -56,7 +81,10 @@ export function Author(props: { identity: string; online?: boolean; initials?: s
               opacity: loaded() === key() ? 1 : 0
             }}
             onLoad={() => loaded.set(key())}
-            onError={() => loaded.set(null)}
+            onError={() => {
+              rememberFailedAvatar(key())
+              loaded.set(null)
+            }}
           />
         )}
       </Each>

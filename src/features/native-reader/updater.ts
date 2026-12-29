@@ -110,6 +110,7 @@ export function createUpdaterController(
   let disposed = false
   let activeAbort: AbortController | null = null
   let inFlightCheck: Promise<AppUpdateInfo | null> | null = null
+  let inFlightQuiet = true
 
   function emit(patch: Partial<UpdaterState>) {
     if (disposed) return
@@ -126,7 +127,22 @@ export function createUpdaterController(
     if (state.phase === 'staged-on-quit' && quiet) {
       return state.update
     }
-    if (inFlightCheck) return inFlightCheck
+    if (inFlightCheck) {
+      // 启动静默检查在途时若用户手动触发检查，将本次在途任务升级为显式检查并立即切入 checking 态，
+      // 避免无更新或失败结果被静默吞掉。
+      if (!quiet && inFlightQuiet) {
+        inFlightQuiet = false
+        emit({
+          supported: true,
+          phase: 'checking',
+          progress: null,
+          errorPhase: null,
+          signatureInvalid: false,
+          errorDetail: null
+        })
+      }
+      return inFlightCheck
+    }
 
     const supported = probeSupported()
     if (!supported) {
@@ -144,6 +160,7 @@ export function createUpdaterController(
       return null
     }
 
+    inFlightQuiet = quiet
     if (!quiet) {
       emit({
         supported: true,
@@ -160,7 +177,7 @@ export function createUpdaterController(
         const found = await adapter.checkForUpdate(options?.locale ? { locale: options.locale } : undefined)
         if (disposed) return null
         if (!found) {
-          if (!quiet) {
+          if (!inFlightQuiet) {
             emit({
               supported: true,
               phase: 'up-to-date',
@@ -185,7 +202,7 @@ export function createUpdaterController(
         return found
       } catch (error) {
         if (disposed) return null
-        if (!quiet) {
+        if (!inFlightQuiet) {
           const detail = extractErrorMessage(error)
           emit({
             supported: true,
@@ -199,6 +216,7 @@ export function createUpdaterController(
         return null
       } finally {
         inFlightCheck = null
+        inFlightQuiet = true
       }
     })()
 
@@ -229,7 +247,18 @@ export function createUpdaterController(
         },
         { signal: abortController.signal }
       )
-      if (disposed || abortController.signal.aborted) return false
+      if (disposed) return false
+      if (abortController.signal.aborted) {
+        if (activeAbort === abortController) activeAbort = null
+        emit({
+          phase: 'available',
+          progress: null,
+          errorPhase: null,
+          signatureInvalid: false,
+          errorDetail: null
+        })
+        return false
+      }
       activeAbort = null
 
       emit({ phase: 'installing', progress: null })

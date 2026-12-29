@@ -276,14 +276,14 @@ pub(super) fn publish_repository(
         });
     }
 
-    if let Err(error) = release_repository_cache(&repository_path).and_then(|_| {
-        update_repository_configuration(
-            &repository_path,
-            repository_identity.as_deref().unwrap_or_default(),
-            &server_url,
-        )
-        .map(|_| ())
-    }) {
+    // 先原子落盘配置再释放 keep-alive 缓存，避免并发只读请求在写盘前重新缓存旧配置。
+    if let Err(error) = update_repository_configuration(
+        &repository_path,
+        repository_identity.as_deref().unwrap_or_default(),
+        &server_url,
+    )
+    .and_then(|_| release_repository_cache(&repository_path))
+    {
         return Ok(LoreRepositoryPublishResult {
             repository_url,
             remote_created: !remote_preexisting,

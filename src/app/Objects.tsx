@@ -1,4 +1,4 @@
-import { Clipboard, Scroll, Text, View, token } from 'nsh'
+import { Clipboard, Scroll, Text, View, computed, token } from 'nsh'
 import { FileDialog } from 'nsh/desktop'
 
 import { nativeTimestamp, pathName } from '../features/native-reader/layout'
@@ -143,15 +143,12 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
     copy(
       'copy-tag-info',
       t('copyTagInformation'),
-      [
-        `Tag: ${tag.name}`,
-        `ID: ${tag.id}`,
-        `Branch: ${tag.branch}`,
-        `Revision: ${tag.revision}`,
-        tag.message ? `Message: ${tag.message}` : ''
-      ]
-        .filter(Boolean)
-        .join('\n')
+      fmt('status.tagClipboardInfo', {
+        name: tag.name,
+        branch: tag.branch,
+        revision: tag.revision,
+        message: tag.message || t('noTagDescription')
+      })
     )
   } else if (branch && !path) {
     // 对齐 Tauri `VersionContextMenu`（本地 / 远端 / 已归档分支）
@@ -285,7 +282,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
       icon: 'sliders-horizontal'
     })
     field('lore_revision_restore', { message: revision.message }, [], {
-      disabled: !!conflict || !isCurrentHead,
+      disabled: !!conflict || !isCurrentHead || ws.remoteState !== 'online',
       icon: 'history'
     })
     copy('copy-revision', t('copyRevisionId'), target, true)
@@ -320,6 +317,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
 
     if (fileSource === 'revision-changes' || fileSource === 'revision-files') {
       // 对齐 Tauri `RevisionFileContextMenu`：打开变更/外部 Diff/在文件树中显示/资源管理器 | 文件历史/还原到修订 | 复制路径
+      const changesLoaded = state().changes !== null
       const revChanges = state().changes ?? []
       const primaryPath = directory ? (paths[0] ?? path) : path
       const primaryChange = revChanges.find((item) => item.path === primaryPath)
@@ -336,10 +334,12 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         'open-change',
         multiple ? t('openChangesForThePrimaryFile') : t('openChanges'),
         () => {
-          if (!primaryChange) return
-          void controller.inspector('changes').then(() => controller.selectFile(primaryChange))
+          void controller.inspector('changes').then(() => {
+            const match = (state().changes ?? []).find((item) => item.path === primaryPath) ?? primaryChange
+            if (match) return controller.selectFile(match)
+          })
         },
-        { disabled: !primaryChange, icon: 'file-diff' }
+        { disabled: changesLoaded && !primaryChange, icon: 'file-diff' }
       )
       if (primaryChange && revision) {
         const parent = revision.parentIds[state().compareParentIndex] ?? revision.parentIds[0]
@@ -369,24 +369,25 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         }
       }
       // 只定位仍存在于该修订树的路径，不将已删除路径替换成碰巧排在第一位的文件。
-      const available = new Set(revChanges.filter((item) => item.action !== 'delete').map((item) => item.path))
-      const visible = paths.filter((item) => available.has(item))
-      const canShowInTree = fileSource === 'revision-changes' && visible.length > 0
-      add(
-        'tree',
-        multiple ? fmt('status.showInFileTreeCount', { count: fileCount }) : t('showInFileTree'),
-        () => {
-          const nextPrimary = visible.includes(primaryPath) ? primaryPath : visible[0]
-          desk.revisionSelection.set({
-            key: JSON.stringify([ws.root, target, 'files']),
-            paths: visible,
-            primary: nextPrimary,
-            anchor: nextPrimary
-          })
-          void controller.inspector('files')
-        },
-        { disabled: !canShowInTree, icon: 'list-tree' }
-      )
+      if (fileSource === 'revision-changes') {
+        const available = new Set(revChanges.filter((item) => item.action !== 'delete').map((item) => item.path))
+        const visible = paths.filter((item) => available.has(item))
+        add(
+          'tree',
+          multiple ? fmt('status.showInFileTreeCount', { count: fileCount }) : t('showInFileTree'),
+          () => {
+            const nextPrimary = visible.includes(primaryPath) ? primaryPath : visible[0]
+            desk.revisionSelection.set({
+              key: JSON.stringify([ws.root, target, 'files']),
+              paths: visible,
+              primary: nextPrimary,
+              anchor: nextPrimary
+            })
+            void controller.inspector('files')
+          },
+          { disabled: visible.length === 0, icon: 'list-tree' }
+        )
+      }
       add(
         'reveal',
         multiple ? t('showPrimaryFileFileExplorer_f0f1') : t('showInFileExplorer'),
@@ -520,7 +521,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             try {
               const chunks: string[] = []
               for (const item of textFiles) {
-                const result = await gateway.patch(ws.root, item)
+                const result = await gateway.patchDirect(ws.root, item)
                 if (result?.patch) chunks.push(result.patch)
               }
               const patch = chunks.join('\n')
@@ -831,13 +832,13 @@ export function FileLog(p: { ui: UI; path: string }) {
     () => p.path,
     async (path) => gateway.history(desk.root(), path)
   )
-  const historyByRev = () => {
+  const historyByRev = computed(() => {
     const map = new Map<string, { message: string; authorIdentity: string; committedAt: number | null }>()
     for (const entry of state().workspace?.entries ?? []) {
       map.set(entry.revision, entry)
     }
     return map
-  }
+  })
   return (
     <Scroll style={{ flex: 1 }} contentStyle={{ gap: 8 }}>
       <View class="gap-2 flex-row items-center">
@@ -889,6 +890,7 @@ export function FileLog(p: { ui: UI; path: string }) {
                   id="restore"
                   compact
                   label={p.ui.command('lore_file_reset')}
+                  disabled={!!desk.busy() || !!desk.status()?.conflict}
                   onPress={() =>
                     void desk.execute('lore_file_reset', {
                       repositoryPath: desk.root(),

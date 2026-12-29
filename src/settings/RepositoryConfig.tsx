@@ -56,11 +56,13 @@ export function RepositoryConfig(p: { ui: UI }) {
       <If when={config.value()}>
         {(initial) => {
           const parsed = parseCommitIdentity(initial().identity)
+          const savedIdentity = signal(initial().identity),
+            savedRemote = signal(initial().remote)
           const author = signal(parsed.name),
             email = signal(parsed.email),
             remote = signal(initial().remote)
           const identity = computed(() => formatCommitIdentity(author(), email()))
-          const changed = () => identity() !== initial().identity || remote().trim() !== initial().remote
+          const changed = () => identity() !== savedIdentity() || remote().trim() !== savedRemote()
           const valid = () => /^lore:\/\/[^@/?#\s]+$/i.test(remote().trim())
           const boundAccount = desk.options().bindings.find((item) => item.repositoryPath === repositoryPath)
           const name = signal(pathName(repositoryPath)),
@@ -178,13 +180,22 @@ export function RepositoryConfig(p: { ui: UI }) {
                     label={t('saveRepositoryConfiguration')}
                     primary
                     disabled={!!desk.busy() || !changed() || (!!remote().trim() && !valid())}
-                    onPress={() =>
-                      void desk.execute('lore_repository_config_update', {
-                        repositoryPath,
-                        identity: identity(),
-                        remoteUrl: remote().trim()
-                      })
-                    }
+                    onPress={() => {
+                      const nextIdentity = identity()
+                      const nextRemote = remote().trim()
+                      void desk
+                        .execute('lore_repository_config_update', {
+                          repositoryPath,
+                          identity: nextIdentity,
+                          remoteUrl: nextRemote
+                        })
+                        .then((ok) => {
+                          if (!ok) return
+                          savedIdentity.set(nextIdentity)
+                          savedRemote.set(nextRemote)
+                          void desk.loadRepositoryIdentity()
+                        })
+                    }}
                   />
                 </View>
               </Box>
@@ -317,7 +328,7 @@ export function RepositoryConfig(p: { ui: UI }) {
                   />
                 </View>
               </Box>
-              <If when={initial().remote}>
+              <If when={savedRemote()}>
                 <Box title={t('renameRemoteRepository')} icon="pencil">
                   <Caption text={t('renameRemoteRepositoryHint')} muted />
                   <View class="gap-2 flex-row items-center">

@@ -7,14 +7,17 @@
 //!    渲染为 `decorations` 与表面 `styles`。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
 
 use lore_core::color_schemes::{COLOR_SCHEMES_DIR_NAME, list_color_schemes_in_dir};
 use lore_core::reader;
 use serde::Serialize;
 use serde_json::Value;
-use syntect::parsing::{ParseState, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet};
+use syntect::parsing::{
+    ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet,
+};
 
 const MAX_HIGHLIGHT_LINES: usize = 4_000;
 const MAX_HIGHLIGHT_SPANS: usize = 32_000;
@@ -303,9 +306,28 @@ fn builtin_cache() -> &'static Mutex<HashMap<String, Arc<CompiledTheme>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn custom_cache() -> &'static Mutex<HashMap<String, (String, Arc<CompiledTheme>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (String, Arc<CompiledTheme>)>>> = OnceLock::new();
+struct CachedCustomTheme {
+    file_path: PathBuf,
+    file_len: u64,
+    modified_nanos: u128,
+    revision: String,
+    theme: Arc<CompiledTheme>,
+}
+
+fn custom_cache() -> &'static Mutex<HashMap<String, CachedCustomTheme>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, CachedCustomTheme>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stat_key(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified_nanos = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((meta.len(), modified_nanos))
 }
 
 fn load_builtin_theme(id: &str, appearance: &str) -> Arc<CompiledTheme> {
@@ -335,13 +357,29 @@ fn resolve_theme(scheme_id: &str, appearance: &str) -> Arc<CompiledTheme> {
     if let Some(id) = scheme_id.strip_prefix("custom:") {
         let full_id = format!("custom:{id}");
         if let Ok(config_dir) = reader::config_directory() {
+            // 先按目标自定义主题的单文件 stat（len + mtime）快速命中缓存，避免每次高亮扫描并解析整个主题目录。
+            {
+                let cache = custom_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = cache.get(&full_id) {
+                    if file_stat_key(&entry.file_path)
+                        == Some((entry.file_len, entry.modified_nanos))
+                    {
+                        return Arc::clone(&entry.theme);
+                    }
+                }
+            }
             let schemes_dir = config_dir.join(COLOR_SCHEMES_DIR_NAME);
             if let Ok(listed) = list_color_schemes_in_dir(&schemes_dir) {
                 if let Some(found) = listed.schemes.into_iter().find(|s| s.id == full_id) {
+                    let file_path = schemes_dir.join(&found.file_name);
+                    let (file_len, modified_nanos) = file_stat_key(&file_path).unwrap_or((0, 0));
                     let mut cache = custom_cache().lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some((rev, theme)) = cache.get(&full_id) {
-                        if rev == &found.revision {
-                            return Arc::clone(theme);
+                    if let Some(entry) = cache.get_mut(&full_id) {
+                        if entry.revision == found.revision {
+                            entry.file_path = file_path;
+                            entry.file_len = file_len;
+                            entry.modified_nanos = modified_nanos;
+                            return Arc::clone(&entry.theme);
                         }
                     }
                     let compiled = Arc::new(compile_theme_value(
@@ -349,7 +387,16 @@ fn resolve_theme(scheme_id: &str, appearance: &str) -> Arc<CompiledTheme> {
                         &found.appearance,
                         &found.theme_json,
                     ));
-                    cache.insert(full_id, (found.revision, Arc::clone(&compiled)));
+                    cache.insert(
+                        full_id,
+                        CachedCustomTheme {
+                            file_path,
+                            file_len,
+                            modified_nanos,
+                            revision: found.revision,
+                            theme: Arc::clone(&compiled),
+                        },
+                    );
                     return compiled;
                 }
             }
@@ -498,6 +545,8 @@ struct SpanBuilder<'a> {
     theme: &'a CompiledTheme,
     colors: Vec<String>,
     color_index: HashMap<String, u32>,
+    /// 按整数 `Scope` 切片缓存已解析的颜色下标与字体标记，消除逐 token 堆分配字符串与规则全表扫描。
+    style_cache: HashMap<Vec<Scope>, (u32, u32)>,
     spans: Vec<[u32; 6]>,
     default_fg: Option<String>,
 }
@@ -508,6 +557,7 @@ impl<'a> SpanBuilder<'a> {
             theme,
             colors: Vec::new(),
             color_index: HashMap::new(),
+            style_cache: HashMap::new(),
             spans: Vec::new(),
             default_fg: theme
                 .palette
@@ -527,54 +577,71 @@ impl<'a> SpanBuilder<'a> {
         idx
     }
 
-    fn push_line_tokens(
+    /// 查找或计算当前作用域栈对应的 `(color_idx, flags)`；`u32::MAX` 表示沿用默认前景色。
+    fn resolve_cached_style(&mut self, stack: &ScopeStack) -> (u32, u32) {
+        let slice = stack.as_slice();
+        if slice.is_empty() {
+            return (u32::MAX, 0);
+        }
+        if let Some(&cached) = self.style_cache.get(slice) {
+            return cached;
+        }
+        let (fg, flags) = resolve_scope_style(self.theme, stack);
+        let effective_fg = fg.filter(|c| {
+            self.default_fg
+                .as_deref()
+                .is_none_or(|def| !def.eq_ignore_ascii_case(c))
+        });
+        let color_idx = match effective_fg {
+            Some(c) => self.intern_color(c),
+            None => u32::MAX,
+        };
+        let resolved = (color_idx, flags);
+        if self.style_cache.len() < 4_096 {
+            self.style_cache.insert(slice.to_vec(), resolved);
+        }
+        resolved
+    }
+
+    fn push_span(
         &mut self,
         side: u32,
         line_index: u32,
-        line_text: &str,
-        tokens: &[(u32, u32, Option<&str>, u32)],
+        start_u16: u32,
+        end_u16: u32,
+        color_idx: u32,
+        flags: u32,
+        span_limit: usize,
     ) {
-        if line_text.is_empty() || self.spans.len() >= MAX_HIGHLIGHT_SPANS {
+        if self.spans.len() >= span_limit || start_u16 >= end_u16 {
             return;
         }
-        for &(start_u16, end_u16, fg, flags) in tokens {
-            if self.spans.len() >= MAX_HIGHLIGHT_SPANS {
-                break;
-            }
-            if start_u16 >= end_u16 {
-                continue;
-            }
-            let effective_fg = fg.filter(|c| {
-                self.default_fg
-                    .as_deref()
-                    .is_none_or(|def| !def.eq_ignore_ascii_case(c))
-            });
-            if effective_fg.is_none() && flags == 0 {
-                continue;
-            }
-            let color_idx = match effective_fg {
-                Some(c) => self.intern_color(c),
-                None => u32::MAX,
-            };
-            self.spans
-                .push([side, line_index, start_u16, end_u16, color_idx, flags]);
+        if color_idx == u32::MAX && flags == 0 {
+            return;
         }
+        self.spans
+            .push([side, line_index, start_u16, end_u16, color_idx, flags]);
     }
 }
 
-fn tokenize_line<'a>(
+fn tokenize_line_into(
     set: &SyntaxSet,
     state: &mut ParseState,
     stack: &mut ScopeStack,
-    theme: &'a CompiledTheme,
+    builder: &mut SpanBuilder<'_>,
+    side: u32,
+    line_index: u32,
     line_with_newline: &str,
-) -> Vec<(u32, u32, Option<&'a str>, u32)> {
-    let mut out = Vec::new();
-    if line_with_newline.len() > MAX_LINE_BYTES {
-        return out;
+    span_limit: usize,
+) {
+    if line_with_newline.is_empty()
+        || line_with_newline.len() > MAX_LINE_BYTES
+        || builder.spans.len() >= span_limit
+    {
+        return;
     }
     let Ok(ops) = state.parse_line(line_with_newline, set) else {
-        return out;
+        return;
     };
     let visible = line_with_newline.trim_end_matches(['\r', '\n']);
     let visible_len = visible.len();
@@ -582,32 +649,47 @@ fn tokenize_line<'a>(
     let mut utf16_cursor = 0u32;
 
     for (offset, op) in ops {
+        if builder.spans.len() >= span_limit {
+            let _ = stack.apply(&op);
+            continue;
+        }
         let clamped = offset.min(visible_len);
         if clamped > byte_cursor {
             let slice = &visible[byte_cursor..clamped];
             let delta_u16 = slice.encode_utf16().count() as u32;
             if !slice.trim().is_empty() {
-                let (fg, flags) = resolve_scope_style(theme, stack);
-                if fg.is_some() || flags != 0 {
-                    out.push((utf16_cursor, utf16_cursor + delta_u16, fg, flags));
-                }
+                let (color_idx, flags) = builder.resolve_cached_style(stack);
+                builder.push_span(
+                    side,
+                    line_index,
+                    utf16_cursor,
+                    utf16_cursor + delta_u16,
+                    color_idx,
+                    flags,
+                    span_limit,
+                );
             }
             byte_cursor = clamped;
             utf16_cursor += delta_u16;
         }
         let _ = stack.apply(&op);
     }
-    if visible_len > byte_cursor {
+    if visible_len > byte_cursor && builder.spans.len() < span_limit {
         let slice = &visible[byte_cursor..visible_len];
         let delta_u16 = slice.encode_utf16().count() as u32;
         if !slice.trim().is_empty() {
-            let (fg, flags) = resolve_scope_style(theme, stack);
-            if fg.is_some() || flags != 0 {
-                out.push((utf16_cursor, utf16_cursor + delta_u16, fg, flags));
-            }
+            let (color_idx, flags) = builder.resolve_cached_style(stack);
+            builder.push_span(
+                side,
+                line_index,
+                utf16_cursor,
+                utf16_cursor + delta_u16,
+                color_idx,
+                flags,
+                span_limit,
+            );
         }
     }
-    out
 }
 
 /// 仅返回指定配色方案的表面色板（无需语法分词）。
@@ -640,8 +722,16 @@ pub fn highlight_code(
         .take(MAX_HIGHLIGHT_LINES)
         .enumerate()
     {
-        let tokens = tokenize_line(set, &mut state, &mut stack, &theme, raw_line);
-        builder.push_line_tokens(0, line_idx as u32, raw_line, &tokens);
+        tokenize_line_into(
+            set,
+            &mut state,
+            &mut stack,
+            &mut builder,
+            0,
+            line_idx as u32,
+            raw_line,
+            MAX_HIGHLIGHT_SPANS,
+        );
         if builder.spans.len() >= MAX_HIGHLIGHT_SPANS {
             break;
         }
@@ -654,20 +744,33 @@ pub fn highlight_code(
     }
 }
 
-fn parse_hunk_start(line: &str) -> Option<(u32, u32)> {
+fn parse_hunk_range(part: &str) -> Option<(u32, u32)> {
+    let (start_str, count_str) = match part.split_once(',') {
+        Some((s, c)) => (s, Some(c)),
+        None => (part, None),
+    };
+    let start = start_str.parse::<u32>().ok()?;
+    let count = match count_str {
+        Some(c) => c.parse::<u32>().ok()?,
+        None => 1,
+    };
+    Some((start.saturating_sub(1), count))
+}
+
+fn parse_hunk_start(line: &str) -> Option<(u32, u32, u32, u32)> {
     // @@ -oldStart[,oldCount] +newStart[,newCount] @@
     let rest = line.strip_prefix("@@ ")?;
     let mut parts = rest.split_whitespace();
     let old_part = parts.next()?.strip_prefix('-')?;
     let new_part = parts.next()?.strip_prefix('+')?;
-    let old_start = old_part.split(',').next()?.parse::<u32>().ok()?;
-    let new_start = new_part.split(',').next()?.parse::<u32>().ok()?;
-    Some((old_start.saturating_sub(1), new_start.saturating_sub(1)))
+    let (old_start, old_count) = parse_hunk_range(old_part)?;
+    let (new_start, new_count) = parse_hunk_range(new_part)?;
+    Some((old_start, new_start, old_count, new_count))
 }
 
 /// 高亮 Diff：
-/// - 若传入 `old_text` / `new_text`（展开全文模式），分别高亮两侧正文；
-/// - 否则高亮 unified `patch`，按 hunk 行号输出到 `side = 0`（旧）和 `side = 1`（新）。
+/// - 若传入 `old_text` / `new_text`（展开全文模式），两侧各自享有独立 span 预算，避免旧侧耗尽预算导致新侧无高亮；
+/// - 否则高亮 unified `patch`，按 hunk 剩余行数精确追踪边界，避免将正文中的 `--- ` / `+++ ` 误判为文件头。
 pub fn highlight_diff(
     language_or_path: &str,
     scheme_id: &str,
@@ -692,6 +795,7 @@ pub fn highlight_diff(
             (0u32, old_text.unwrap_or("")),
             (1u32, new_text.unwrap_or("")),
         ] {
+            let side_limit = builder.spans.len() + MAX_HIGHLIGHT_SPANS;
             let mut state = ParseState::new(syntax);
             let mut stack = ScopeStack::new();
             for (line_idx, raw_line) in content
@@ -699,9 +803,17 @@ pub fn highlight_diff(
                 .take(MAX_HIGHLIGHT_LINES)
                 .enumerate()
             {
-                let tokens = tokenize_line(set, &mut state, &mut stack, &theme, raw_line);
-                builder.push_line_tokens(side, line_idx as u32, raw_line, &tokens);
-                if builder.spans.len() >= MAX_HIGHLIGHT_SPANS {
+                tokenize_line_into(
+                    set,
+                    &mut state,
+                    &mut stack,
+                    &mut builder,
+                    side,
+                    line_idx as u32,
+                    raw_line,
+                    side_limit,
+                );
+                if builder.spans.len() >= side_limit {
                     break;
                 }
             }
@@ -713,6 +825,8 @@ pub fn highlight_diff(
         let mut new_stack = ScopeStack::new();
         let mut old_line = 0u32;
         let mut new_line = 0u32;
+        let mut old_remaining = 0u32;
+        let mut new_remaining = 0u32;
         let mut in_hunk = false;
         let mut processed = 0usize;
 
@@ -720,48 +834,88 @@ pub fn highlight_diff(
             if processed >= MAX_HIGHLIGHT_LINES || builder.spans.len() >= MAX_HIGHLIGHT_SPANS {
                 break;
             }
-            if raw_line.starts_with("@@ ") {
-                if let Some((o, n)) = parse_hunk_start(raw_line) {
-                    old_line = o;
-                    new_line = n;
-                    in_hunk = true;
-                    // 每个不连续 hunk 重置解析态，避免前一个截断块的未闭合状态污染后续 hunk。
-                    old_state = ParseState::new(syntax);
-                    old_stack = ScopeStack::new();
-                    new_state = ParseState::new(syntax);
-                    new_stack = ScopeStack::new();
+            if !in_hunk || (old_remaining == 0 && new_remaining == 0) {
+                if raw_line.starts_with("@@ ") {
+                    if let Some((o, n, oc, nc)) = parse_hunk_start(raw_line) {
+                        old_line = o;
+                        new_line = n;
+                        old_remaining = oc;
+                        new_remaining = nc;
+                        in_hunk = oc > 0 || nc > 0;
+                        // 每个不连续 hunk 重置解析态，避免前一个截断块的未闭合状态污染后续 hunk。
+                        old_state = ParseState::new(syntax);
+                        old_stack = ScopeStack::new();
+                        new_state = ParseState::new(syntax);
+                        new_stack = ScopeStack::new();
+                    }
+                    continue;
                 }
-                continue;
-            }
-            if !in_hunk {
-                continue;
-            }
-            if raw_line.starts_with("diff ")
-                || raw_line.starts_with("--- ")
-                || raw_line.starts_with("+++ ")
-            {
-                in_hunk = false;
-                continue;
+                if !in_hunk {
+                    continue;
+                }
+                if raw_line.starts_with("diff ")
+                    || raw_line.starts_with("--- ")
+                    || raw_line.starts_with("+++ ")
+                {
+                    in_hunk = false;
+                    continue;
+                }
             }
             if raw_line.starts_with('\\') {
                 continue;
             }
             processed += 1;
             if let Some(body) = raw_line.strip_prefix('-') {
-                let tokens = tokenize_line(set, &mut old_state, &mut old_stack, &theme, body);
-                builder.push_line_tokens(0, old_line, body, &tokens);
+                tokenize_line_into(
+                    set,
+                    &mut old_state,
+                    &mut old_stack,
+                    &mut builder,
+                    0,
+                    old_line,
+                    body,
+                    MAX_HIGHLIGHT_SPANS,
+                );
                 old_line += 1;
+                old_remaining = old_remaining.saturating_sub(1);
             } else if let Some(body) = raw_line.strip_prefix('+') {
-                let tokens = tokenize_line(set, &mut new_state, &mut new_stack, &theme, body);
-                builder.push_line_tokens(1, new_line, body, &tokens);
+                tokenize_line_into(
+                    set,
+                    &mut new_state,
+                    &mut new_stack,
+                    &mut builder,
+                    1,
+                    new_line,
+                    body,
+                    MAX_HIGHLIGHT_SPANS,
+                );
                 new_line += 1;
+                new_remaining = new_remaining.saturating_sub(1);
             } else if let Some(body) = raw_line.strip_prefix(' ') {
-                let tokens = tokenize_line(set, &mut old_state, &mut old_stack, &theme, body);
-                builder.push_line_tokens(0, old_line, body, &tokens);
-                let new_tokens = tokenize_line(set, &mut new_state, &mut new_stack, &theme, body);
-                builder.push_line_tokens(1, new_line, body, &new_tokens);
+                tokenize_line_into(
+                    set,
+                    &mut old_state,
+                    &mut old_stack,
+                    &mut builder,
+                    0,
+                    old_line,
+                    body,
+                    MAX_HIGHLIGHT_SPANS,
+                );
+                tokenize_line_into(
+                    set,
+                    &mut new_state,
+                    &mut new_stack,
+                    &mut builder,
+                    1,
+                    new_line,
+                    body,
+                    MAX_HIGHLIGHT_SPANS,
+                );
                 old_line += 1;
                 new_line += 1;
+                old_remaining = old_remaining.saturating_sub(1);
+                new_remaining = new_remaining.saturating_sub(1);
             }
         }
     }
@@ -911,5 +1065,24 @@ mod tests {
         );
         assert!(diff_output.spans.iter().any(|s| s[0] == 0 && s[1] == 2));
         assert!(diff_output.spans.iter().any(|s| s[0] == 1 && s[1] == 2));
+    }
+
+    #[test]
+    fn keeps_highlighting_hunk_lines_starting_with_triple_minus_or_plus() {
+        let patch = "--- a/query.lua@1\n+++ b/query.lua@2\n@@ -1,2 +1,2 @@\n--- old comment\n+++ new_val\n local answer = 42\n";
+        let output = highlight_diff(
+            "query.lua@2",
+            "one-dark-pro",
+            "dark",
+            None,
+            None,
+            Some(patch),
+        );
+        // 第 2 行（0-based = 1）`local answer = 42` 不能因为前两行的 `--- ` / `+++ ` 被误截断
+        assert!(
+            output.spans.iter().any(|s| s[0] == 0 && s[1] == 1)
+                && output.spans.iter().any(|s| s[0] == 1 && s[1] == 1),
+            "hunk should continue past deleted `-- ` / added `++ ` body lines"
+        );
     }
 }

@@ -41,7 +41,11 @@ export function useRead<K, T>(
   const result = signal<{ input: K; identity?: unknown; value?: T; error?: string } | null>(null)
   effect(() => {
     const input = active()
-    if (input === null) return
+    if (input === null) {
+      // 离开文本/冲突预览时立刻释放旧结果引用，避免多 MB 字符串永久滞留内存。
+      if (result() !== null) result.set(null)
+      return
+    }
     const identity = keepKey ? keepKey() : undefined
     let disposed = false
     void Promise.resolve()
@@ -63,7 +67,9 @@ export function useRead<K, T>(
           result.set({ input, identity, value })
         },
         (error) => {
-          if (!disposed) result.set({ input, identity, error: failure(error) })
+          // 被更新请求淘汰的排队任务属于正常控制流，不得覆盖为“不可用”错误。
+          if (disposed || error instanceof SupersededTaskError) return
+          result.set({ input, identity, error: failure(error) })
         }
       )
     return () => {
@@ -81,7 +87,13 @@ export function useRead<K, T>(
     }
     return null
   }
-  return { value: () => state()?.value, loading: () => active() !== null && !state(), error: () => state()?.error }
+  return {
+    value: () => state()?.value,
+    loading: () => active() !== null && !state(),
+    /** 当前 active key 的最新请求仍在途（包含 keepPreviousKey 保活刷新期）。 */
+    fetching: () => active() !== null && result()?.input !== active(),
+    error: () => state()?.error
+  }
 }
 
 const METADATA_LABELS = {
@@ -421,7 +433,13 @@ function AudioPreview(p: { ui: UI; src: string; mime?: string; fileName?: string
       <View class="gap-2 flex-row items-center">
         <Action id="audio-start" label="↤" hint={p.ui.word('restartAudio')} onPress={() => seekTo(0)} />
         <Action id="audio-play" primary label={p.ui.word(playing() ? 'pause' : 'play')} onPress={play} />
-        <Action id="audio-mute" compact label={muted() ? '🔇' : '🔊'} onPress={toggleMute} />
+        <Action
+          id="audio-mute"
+          compact
+          label={muted() ? '🔇' : '🔊'}
+          hint={p.ui.word(muted() ? 'unmuteAudio' : 'muteAudio')}
+          onPress={toggleMute}
+        />
         <View style={{ width: 74 }}>
           <Slider
             min={0}
@@ -449,7 +467,7 @@ function CsvPreview(p: { ui: UI; csv: string }) {
     const colCount = Math.max(header.length, ...content.rows.slice(1).map((r) => r.length))
     return Array.from({ length: colCount }, (_, index) => ({
       key: `c${index}`,
-      title: header[index] || `Col ${index + 1}`,
+      title: header[index] || p.ui.fmt('status.columnNumber', { number: index + 1 }),
       width: 140,
       minWidth: 64
     }))
@@ -608,7 +626,7 @@ function StructuredDetails(p: { ui: UI; preview: StructuredAssetPreviewData; fil
           </If>
           <If when={p.preview.type === 'archive' && p.preview.truncated}>
             <Text class="text-muted-foreground text-[11px]">
-              {p.ui.fmt('status.assetArchiveTruncated', {
+              {p.ui.fmt('status.archivePreviewTruncated', {
                 shown: p.preview.type === 'archive' ? p.preview.entries.length : 0,
                 total: p.preview.type === 'archive' ? p.preview.totalEntries : 0
               })}
@@ -631,13 +649,17 @@ function isStructuredPreview(details: unknown): details is StructuredAssetPrevie
 }
 
 function AssetBody(p: { data: AssetData; ui: UI; fileName: string }) {
+  // 音频与 3D 模型必须按实际 src / model ID keyed 挂载：当工作区刷新生成新的 Rust 模型句柄时，
+  // 销毁旧组件触发 releaseModel / AudioPlayer.dispose，避免原生句柄泄漏并确保展示最新版本。
   return (
     <View class="flex-1">
-      <If when={p.data.audio}>
+      <Each of={p.data.audio ? [p.data.audio] : []} key={(src) => src}>
         {(src) => <AudioPreview ui={p.ui} src={src()} mime={p.data.mime} fileName={p.fileName} />}
-      </If>
+      </Each>
       <If when={p.data.image}>{(src) => <Image src={src()} style={{ flex: 1, objectFit: 'contain' }} />}</If>
-      <If when={p.data.model}>{(model) => <ModelPreview ui={p.ui} model={model()} truncated={p.data.truncated} />}</If>
+      <Each of={p.data.model ? [p.data.model] : []} key={(id) => id}>
+        {(model) => <ModelPreview ui={p.ui} model={model()} truncated={p.data.truncated} />}
+      </Each>
       <If when={p.data.csv !== undefined}>
         <CsvPreview ui={p.ui} csv={p.data.csv ?? ''} />
       </If>
@@ -692,7 +714,9 @@ function Pane(p: {
     const { root, options, epoch } = p.ui.desk
     const o = options()
     const metadataOnly = p.standalone ? false : !o.binaryDiff
-    return JSON.stringify([root(), p.side.path, p.side.revision, metadataOnly, o.binaryLimit, epoch()])
+    // 不可变历史修订（p.side.revision 存在）不随工作区 epoch 重读，避免 Alt-Tab 或轮询重复解码大资产。
+    const revisionVersion = p.side.revision ? 0 : epoch()
+    return JSON.stringify([root(), p.side.path, p.side.revision, metadataOnly, o.binaryLimit, revisionVersion])
   })
   const request = useRead(
     () => source() + '|' + page(),
@@ -724,6 +748,9 @@ function Pane(p: {
   effect(() => {
     const value = request.value()
     if (!value) return
+    if (value.pages !== undefined && value.pages > 0 && page() >= value.pages) {
+      page.set(value.pages - 1)
+    }
     const prev = displayed()
     if (
       prev &&
@@ -757,7 +784,7 @@ function Pane(p: {
       <If when={request.loading() && !data()}>
         <Note text={p.ui.t('loading')} />
       </If>
-      <If when={request.error() && !data()}>
+      <If when={request.error()}>
         <Note
           text={
             request.error() === 'pdf_password_protected'
@@ -766,7 +793,7 @@ function Pane(p: {
           }
         />
       </If>
-      <If when={data()}>
+      <If when={!request.error() ? data() : null}>
         {(value) => (
           <View class="flex-1">
             <AssetBody ui={p.ui} data={value()} fileName={fileName()} />
@@ -968,11 +995,31 @@ export interface FullFileDiffSource {
  * - 支持展开全文（按需加载真实前后正文，失败时保留部分 patch 视图并提示）；
  * - 启用 `inline="wordAlt"`、`softWrap`、交互式 `renderSeparator` 与 `onStatsChange`。
  */
+/** 从 unified patch 头部同步提取目标文件路径，避免先以 null 渲染一次 decorations 再重算。 */
+function extractPatchHeaderFile(patch: string): string | null {
+  let cursor = 0
+  let lines = 0
+  while (cursor < patch.length && lines < 8) {
+    let end = patch.indexOf('\n', cursor)
+    if (end < 0) end = patch.length
+    const line = patch.slice(cursor, end > cursor && patch.charCodeAt(end - 1) === 13 ? end - 1 : end)
+    if (line.startsWith('+++ ')) {
+      const target = line.slice(4).trim()
+      if (target && target !== '/dev/null') return target.replace(/^[ab]\//, '')
+    }
+    cursor = end + 1
+    lines += 1
+  }
+  return null
+}
+
 export function TextPatch(p: {
   ui: UI
   patch: string
   path?: string
   contextKey?: string
+  /** 仅工作区 Diff 需要随 epoch 刷新展开全文；不可变历史修订设为 false 避免后台轮询重读。 */
+  watchEpoch?: boolean
   loadFullFiles?: () => Promise<FullFileDiffSource>
   onStats?: (stats: { additions: number; deletions: number }) => void
 }) {
@@ -982,11 +1029,13 @@ export function TextPatch(p: {
   const patchFileKey = signal<string | null>(null)
 
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
-  const opts = computed(() => p.ui.desk.options())
-  const wantExpand = computed(() => !!opts().expandFullFile && !!p.loadFullFiles)
+  const wantExpand = computed(() => !!p.ui.desk.options().expandFullFile && !!p.loadFullFiles)
+  const contextLines = computed(() => p.ui.desk.options().contextLines)
   const fileKey = computed(() => JSON.stringify([cleanPath(), p.contextKey ?? '']))
   const patchSig = computed(() => textSignature(p.patch))
-  const loadKey = computed(() => JSON.stringify([fileKey(), patchSig(), wantExpand(), p.ui.desk.epoch()]))
+  const loadKey = computed(() =>
+    JSON.stringify([fileKey(), patchSig(), wantExpand(), p.watchEpoch ? p.ui.desk.epoch() : 0])
+  )
 
   const formatExpandError = (err: unknown): string => {
     const code = failure(err)
@@ -1000,7 +1049,10 @@ export function TextPatch(p: {
   effect(() => {
     const key = loadKey()
     const currentFileKey = fileKey()
-    if (!wantExpand() || !p.loadFullFiles) return
+    if (!wantExpand() || !p.loadFullFiles) {
+      if (fullFiles() !== null) fullFiles.set(null)
+      return
+    }
     let disposed = false
     const current = ++fullTicket
     void p.loadFullFiles().then(
@@ -1041,11 +1093,10 @@ export function TextPatch(p: {
     return null
   })
 
-  const ignoreAnyWhitespace = computed(
-    () =>
-      (opts().ignoreWhitespaceEol ?? opts().ignoreWhitespace) ||
-      (opts().ignoreWhitespaceInline ?? opts().ignoreWhitespace)
-  )
+  const ignoreAnyWhitespace = computed(() => {
+    const o = p.ui.desk.options()
+    return (o.ignoreWhitespaceEol ?? o.ignoreWhitespace) || (o.ignoreWhitespaceInline ?? o.ignoreWhitespace)
+  })
 
   const schemeKey = computed(() =>
     JSON.stringify([
@@ -1075,6 +1126,7 @@ export function TextPatch(p: {
     const full = activeFull()?.value
     const patchText = p.patch
     if (!patchText && !full) return
+    let disposed = false
     const current = ++hlTicket
     void p.ui.gateway
       .highlightDiff(
@@ -1084,18 +1136,32 @@ export function TextPatch(p: {
         full ? { oldText: full.oldText, newText: full.newText } : { patch: patchText }
       )
       .then((output) => {
-        if (current === hlTicket) highlight.set({ key, schemeKey: currentSchemeKey, output })
+        if (!disposed && current === hlTicket) highlight.set({ key, schemeKey: currentSchemeKey, output })
       })
+    return () => {
+      disposed = true
+    }
   })
 
-  // 在 patch 模式下查询 DiffView 实际识别的 file.path，供 DiffDecoration 精确绑定。
+  const headerFileKey = computed(() => (activeFull()?.value ? null : extractPatchHeaderFile(p.patch)))
+
+  // 仅当 patch 头部无法直接提取路径时，再异步向 DiffView 询问识别到的 file.path。
   effect(() => {
     const ref = diffRef()
     const patchText = p.patch
     if (!ref || !patchText || activeFull()?.value) return
+    const fallback = headerFileKey()
+    if (fallback) {
+      if (patchFileKey() !== fallback) patchFileKey.set(fallback)
+      return
+    }
+    let disposed = false
     void ref.files().then((list) => {
-      patchFileKey.set(list[0]?.path ?? null)
+      if (!disposed) patchFileKey.set(list[0]?.path ?? null)
     })
+    return () => {
+      disposed = true
+    }
   })
 
   const activeHighlight = computed(() => {
@@ -1112,7 +1178,7 @@ export function TextPatch(p: {
     return null
   })
   const decorations = computed(() =>
-    spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : patchFileKey())
+    spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : (headerFileKey() ?? patchFileKey()))
   )
   const styles = computed(() => buildDiffViewStyles(activePalette()))
   const hasNativeHighlight = computed(() => {
@@ -1148,7 +1214,7 @@ export function TextPatch(p: {
           newValue={activeFull()?.value?.newText}
           patch={activeFull()?.value ? undefined : p.patch}
           expandAll={!!activeFull()?.value}
-          contextLines={opts().contextLines}
+          contextLines={contextLines()}
           ignoreWhitespace={ignoreAnyWhitespace()}
           indicators="bars"
           inline="wordAlt"

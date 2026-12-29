@@ -89,10 +89,16 @@ pub(super) fn close_revision_storage(handle: LoreStore) {
     });
 }
 
-/// 从仓库状态事件取得稳定 Repository ID，供低层 Revision Tree 定位分区。
+/// 从本地 `.lore/id`（或旧 `.urc/id`）快速取得稳定 Repository ID，避免每次不可变修订读取都触发完整 Status；
+/// 若本地 ID 文件不可用再回退到 `read_revision_status`。
 pub(super) fn read_revision_repository_id(
     repository_path: &str,
 ) -> Result<String, LoreCommandError> {
+    if let Ok(validated) = validate_repository_path(repository_path) {
+        if let Ok(id) = repository_lifecycle::read_repository_id(&validated) {
+            return Ok(id);
+        }
+    }
     let result = read_revision_status(repository_path)?;
     ensure_operation_success(&result, "Read repository identity")?;
     result
@@ -652,20 +658,18 @@ fn finish_storage_get(
             return Err(LoreCommandError::new("storage_payload_invalid", error));
         }
         if status != 0 {
-            // 先报告上游的具体失败原因。失败请求可以没有 Header 或只返回部分
-            // 叶片，不能让后面的完整性检查把 PayloadNotFound 等真实错误盖掉。
-            if kind == StorageReadKind::Content {
-                ensure_operation_success(
-                    &LoreOperationResult {
-                        request_id: context.request_id,
-                        workspace_key: context.workspace_key,
-                        operation: "storage.get",
-                        status,
-                        duration_ms: started_at.elapsed().as_millis(),
-                        events: capture.events,
-                    },
-                    "Read revision file content",
-                )?;
+            // 先报告上游的具体失败原因。所有读模式遇到未认证（status=16 或授权事件）都应统一发出 reauth 信号，
+            // 不能在 Range/Sample 路径把 auth_required 静默吞成通用 storage_get_failed。
+            let result = LoreOperationResult {
+                request_id: context.request_id,
+                workspace_key: context.workspace_key,
+                operation: "storage.get",
+                status,
+                duration_ms: started_at.elapsed().as_millis(),
+                events: capture.events,
+            };
+            if kind == StorageReadKind::Content || operation_requires_authentication(&result) {
+                ensure_operation_success(&result, "Read revision file content")?;
             }
             return Err(LoreCommandError::new(
                 "storage_get_failed",

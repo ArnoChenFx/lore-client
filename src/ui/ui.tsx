@@ -82,7 +82,10 @@ export function Action(p: {
         borderColor: token(p.danger ? 'destructive' : 'focus'),
         backgroundColor: token(p.danger ? 'red' : p.primary ? 'primaryHover' : 'hover')
       }}
-      activeStyle={{ borderColor: token('focus'), backgroundColor: token(p.primary ? 'primaryHover' : 'press') }}
+      activeStyle={{
+        borderColor: token(p.danger ? 'destructive' : 'focus'),
+        backgroundColor: token(p.danger ? 'red' : p.primary ? 'primaryHover' : 'press')
+      }}
     >
       <If when={p.glyph}>
         {(glyph) => (

@@ -31,10 +31,14 @@ export function CodeView(p: { ui: UI; content: string; filePath: string; testID?
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
+    let disposed = false
     const currentTicket = ++ticket
     void p.ui.gateway.highlightCode(path, schemeId, appearance, content).then((result) => {
-      if (currentTicket === ticket) highlight.set({ key, baseKey: currentBaseKey, output: result })
+      if (!disposed && currentTicket === ticket) highlight.set({ key, baseKey: currentBaseKey, output: result })
     })
+    return () => {
+      disposed = true
+    }
   })
 
   const currentHighlight = computed(() => {

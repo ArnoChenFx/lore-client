@@ -6,7 +6,7 @@ import { nativePolicy } from '../services/lore/nativeCalls'
 import { requiresConfirmation, type ActionSpec, type Command, type NativeResult } from '../services/lore/nativeGateway'
 import { readInstanceId, readString, isRecord } from '../services/lore/utils'
 import { FieldInput, Check } from '../ui/controls'
-import { Action, Note, type UI } from '../ui/ui'
+import { Action, Note, reason, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
 import { type Form, type Field, type Values, type Word, failure } from './desk'
 
@@ -135,6 +135,7 @@ export function FormPanel(p: { ui: UI; form: Form }) {
   const spec = p.form
   const op = spec.command
   const values = signal<Values>({ ...spec.values })
+  const dirtyFields = new Set<string>()
   const preview = signal<NativeResult | null>(null)
   // View 的语法诊断不是 IPC 失败。无效预览必须可见，不能继续进入覆盖确认。
   const invalidPreview = computed(
@@ -161,17 +162,29 @@ export function FormPanel(p: { ui: UI; form: Form }) {
           branch: String(spec.values.branch),
           limit: 1000
         })
-        return result.events
-          .filter((e) => e.tagName === 'branchLatestListEntry')
-          .map((e) => readString(e.data.revision))
-          .filter(Boolean)
+        const expectedLatest = readString(spec.values.expectedLatest)
+        const seen = new Set<string>()
+        const candidates: string[] = []
+        for (const e of result.events) {
+          if (e.tagName !== 'branchLatestListEntry') continue
+          const rev = readString(e.data.revision)
+          if (!rev || rev === expectedLatest || seen.has(rev)) continue
+          seen.add(rev)
+          candidates.push(rev)
+        }
+        return candidates
       }
       let initial: Values
       if (editingView) {
         const view = (await gateway.call('lore_repository_view_get', { repositoryPath })).value as { content: string }
         initial = { content: view.content, revision: ui.state().workspace?.head }
       } else if (op === 'lore_write_conflict_resolution') {
-        const text = await gateway.content(repositoryPath, String(spec.values.path))
+        // 直调命令绕过 LocalDiff 的 contentsQueue，防止打开表单时取消内联冲突预览的读取。
+        const res = await gateway.call('lore_read_workspace_text', {
+          repositoryPath,
+          relativePath: String(spec.values.path)
+        })
+        const text = typeof res.value === 'string' ? res.value : ''
         initial = { expectedContent: text, content: text }
       } else {
         const read = async (key: string) => {
@@ -182,7 +195,13 @@ export function FormPanel(p: { ui: UI; form: Form }) {
         }
         initial = { identity: await read('identity'), remoteUrl: await read('remote_url') }
       }
-      values.set({ ...spec.values, ...initial })
+      // 保留用户在预检加载期间已经手动输入过的字段，只回填未编辑字段。
+      const current = values()
+      const merged: Values = { ...spec.values, ...initial }
+      for (const dirty of dirtyFields) {
+        if (dirty in current) merged[dirty] = current[dirty]
+      }
+      values.set(merged)
       return []
     }
   )
@@ -204,6 +223,7 @@ export function FormPanel(p: { ui: UI; form: Form }) {
   const fixed = (name: string) =>
     spec.fixed.includes(name) || (editingView && name === 'revision') || (resetting && name === 'branch')
   function update(name: string, value: unknown) {
+    dirtyFields.add(name)
     values.set({ ...values(), [name]: value })
     preview.set(null)
     validation.set('')
@@ -316,6 +336,8 @@ export function FormPanel(p: { ui: UI; form: Form }) {
     }
     if (
       result &&
+      desk.popup() === null &&
+      desk.root() === spec.root &&
       (nativePolicy[op] === 'read' ||
         op === 'lore_scope' ||
         op === 'lore_repository_instance_clone' ||
@@ -337,7 +359,7 @@ export function FormPanel(p: { ui: UI; form: Form }) {
         <Note text={word('loading')} />
       </If>
       <If when={preflight.error()}>
-        <Note text={word('unavailable')} />
+        {(code) => <Note text={ui.fmt('status.nativeFailure', { reason: ui.t(reason(code())), code: code() })} />}
       </If>
       <Scroll style={{ flex: 1 }} contentStyle={{ gap: 11, paddingBottom: 12 }}>
         <Each of={fields}>
@@ -443,7 +465,7 @@ export function FormPanel(p: { ui: UI; form: Form }) {
             <Note text={word('loading')} />
           </If>
           <If when={remoteList.error()}>
-            <Note text={word('unavailable')} />
+            {(code) => <Note text={ui.fmt('status.nativeFailure', { reason: ui.t(reason(code())), code: code() })} />}
           </If>
           <If when={remoteList.value()}>
             {(result) => <ResultRows ui={ui} result={result()} command={op} server={readString(values().serverUrl)} />}
@@ -453,7 +475,13 @@ export function FormPanel(p: { ui: UI; form: Form }) {
       </Scroll>
       <If when={validation()}>
         <Text style={{ fontSize: 13, color: token('destructive') }}>
-          {(validation() === 'native_invalid_request' ? word('required') : word('unavailable')) + ' · ' + validation()}
+          {(validation() === 'native_invalid_request'
+            ? word('required')
+            : validation() === 'native_choose_failed'
+              ? ui.t('nativeChooseFailed')
+              : ui.t(reason(validation()))) +
+            ' · ' +
+            validation()}
         </Text>
       </If>
       <View class="gap-2 flex-row items-center">

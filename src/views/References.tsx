@@ -20,7 +20,7 @@ type Row = {
  * 展开操作只改变目录可见性；单击定位与需要确认的检出严格分开。 */
 export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void }) {
   const { controller, t, state, desk } = p.ui
-  const ws = () => state().workspace
+  const ws = computed(() => state().workspace)
   const mode = signal<'branches' | 'tags'>('branches')
   const query = signal('')
   const filters = signal({ branches: '', tags: '' })
@@ -33,12 +33,11 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
   const collapsed = signal(new Set(p.popup ? ['archive'] : ['remote', 'archive']))
   const focus = signal('')
   const list = signal<ListRef | null>(null)
-  const items = computed(() => {
+  // 将树构建（仅随仓库快照与筛选词变化）和行拍平（随折叠态与页签变化）拆分，避免每次折叠重排整棵指针树。
+  const treeModel = computed(() => {
     const data = ws()
-    const rows: Row[] = []
-    if (!data) return rows
+    if (!data) return null
     const term = query().trim().toLowerCase()
-    const open = (id: string) => (term ? true : !collapsed().has(id))
     const matches = (v: Pointer) => {
       if (!term) return true
       if (v.name.toLowerCase().includes(term)) return true
@@ -48,6 +47,40 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
       }
       return false
     }
+    const branches = data.branches
+      .map((branch) => ({ id: branch.id, name: branch.name, revision: branch.latest, branch }))
+      .filter(matches)
+    const sections = (['local', 'remote', 'archive'] as const).map((section) => {
+      const entries = branches.filter(({ branch: b }) =>
+        section === 'archive' ? b.archived && !b.remote : !b.archived && b.remote === (section === 'remote')
+      )
+      return {
+        section,
+        count: entries.length,
+        nodes: buildSidebarPathTree(
+          entries,
+          (v) => v.name,
+          (v) => v.id
+        )
+      }
+    })
+    const tags = data.tags
+      .map((tag) => ({ id: 'tag:' + tag.id, name: tag.name, revision: tag.revision, tag }))
+      .filter(matches)
+    const tagNodes = buildSidebarPathTree(
+      tags,
+      (v) => v.name,
+      (v) => v.id
+    )
+    return { term, sections, tagNodes }
+  })
+  const items = computed(() => {
+    const model = treeModel()
+    const rows: Row[] = []
+    if (!model) return rows
+    const { term, sections, tagNodes } = model
+    const folded = collapsed()
+    const open = (id: string) => (term ? true : !folded.has(id))
     function directory(group: string, nodes: SidebarPathTreeNode<Pointer>[], level: number) {
       for (const node of nodes) {
         if (node.kind === 'folder') {
@@ -57,50 +90,23 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
         } else rows.push({ id: node.id, title: node.name, level, type: 'target', pointer: node.item, open: false })
       }
     }
-    const branches = data.branches
-      .map((branch) => ({ id: branch.id, name: branch.name, revision: branch.latest, branch }))
-      .filter(matches)
     if (!p.popup) rows.push({ id: 'branches', title: t('branches'), type: 'group', level: 0, open: open('branches') })
     if ((!p.popup || mode() === 'branches') && open('branches')) {
-      for (const section of ['local', 'remote', 'archive'] as const) {
-        const entries = branches.filter(({ branch: b }) =>
-          section === 'archive' ? b.archived && !b.remote : !b.archived && b.remote === (section === 'remote')
-        )
-        if (term && !entries.length) continue
+      for (const { section, count, nodes } of sections) {
+        if (term && !count) continue
         rows.push({
           id: section,
           title: t(section === 'local' ? 'local' : section === 'remote' ? 'remote' : 'archivedBranches'),
           level: 1,
           type: 'section',
-          open: entries.length > 0 && open(section),
-          empty: !entries.length
+          open: count > 0 && open(section),
+          empty: !count
         })
-        if (open(section))
-          directory(
-            section,
-            buildSidebarPathTree(
-              entries,
-              (v) => v.name,
-              (v) => v.id
-            ),
-            1
-          )
+        if (open(section)) directory(section, nodes, 1)
       }
     }
-    const tags = data.tags
-      .map((tag) => ({ id: 'tag:' + tag.id, name: tag.name, revision: tag.revision, tag }))
-      .filter(matches)
     if (!p.popup) rows.push({ id: 'tags', title: t('tags'), level: 0, type: 'group', open: open('tags') })
-    if ((!p.popup || mode() === 'tags') && open('tags'))
-      directory(
-        'tags',
-        buildSidebarPathTree(
-          tags,
-          (v) => v.name,
-          (v) => v.id
-        ),
-        1
-      )
+    if ((!p.popup || mode() === 'tags') && open('tags')) directory('tags', tagNodes, 1)
     return rows
   })
   const match = (row: Row) => {
@@ -131,6 +137,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
     else void controller.browse(target.revision)
   }
   function choose(row: Row, double = false) {
+    focus.set(row.id)
     const target = row.pointer
     if (!target) {
       if (!row.empty) toggle(row.id)
@@ -321,7 +328,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
         style={{ flex: 1, paddingTop: 6 }}
         accessibilityLabel={t('branchTagSidebar')}
         focusable
-        captureKeys={['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight']}
+        captureKeys={['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight', 'Enter']}
         onKeyDown={(e) => keypress(e.key)}
       >
         {(row) => (

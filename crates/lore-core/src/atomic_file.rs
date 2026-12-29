@@ -3,7 +3,10 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// 先把完整内容写入同目录临时文件并 fsync，再替换目标文件。
 ///
@@ -28,8 +31,9 @@ pub(crate) fn write_resolved_file_atomically(path: &Path, content: &[u8]) -> io:
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temporary_path = parent.join(format!(
-        ".{file_name}.lore-client-{}-{unique}.tmp",
+        ".{file_name}.lore-client-{}-{unique}-{seq}.tmp",
         std::process::id()
     ));
 
@@ -62,7 +66,7 @@ pub(crate) fn write_resolved_file_atomically(path: &Path, content: &[u8]) -> io:
     let replaced = {
         // 与仓库配置写入保持一致：先把旧文件移到唯一备份名，替换失败时立即回滚。
         let backup_path = parent.join(format!(
-            ".{file_name}.lore-client-{}-{unique}.backup",
+            ".{file_name}.lore-client-{}-{unique}-{seq}.backup",
             std::process::id()
         ));
         let had_original = path.exists();

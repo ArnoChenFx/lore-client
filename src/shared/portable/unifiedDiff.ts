@@ -83,6 +83,32 @@ export function countUnifiedDiffLines(lines: readonly UnifiedDiffLine[]): {
   )
 }
 
+/** 零分配统计 unified patch 的真实增删行数，避免仅取标题栏统计时构造完整 UnifiedDiffLine 数组。 */
+export function countUnifiedDiffPatchLines(patch: string): {
+  additions: number
+  deletions: number
+} {
+  let additions = 0
+  let deletions = 0
+  let cursor = 0
+  const len = patch.length
+  while (cursor < len) {
+    let end = patch.indexOf('\n', cursor)
+    if (end < 0) end = len
+    const lineLen = end > cursor && patch.charCodeAt(end - 1) === 13 ? end - 1 - cursor : end - cursor
+    if (lineLen > 0) {
+      const first = patch.charCodeAt(cursor)
+      if (first === 43 /* '+' */) {
+        if (!(lineLen >= 4 && patch.startsWith('+++ ', cursor))) additions += 1
+      } else if (first === 45 /* '-' */) {
+        if (!(lineLen >= 4 && patch.startsWith('--- ', cursor))) deletions += 1
+      }
+    }
+    cursor = end + 1
+  }
+  return { additions, deletions }
+}
+
 /** 合并多个文件的补丁，供复制、外部打开和保存使用。 */
 export function combineUnifiedPatches(diffs: Array<{ path: string; patch: string }>): string {
   return diffs

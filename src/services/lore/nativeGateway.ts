@@ -167,6 +167,37 @@ export function createGateway(binding: NativeBinding) {
   const flights = new Map<string, Promise<NativeResult>>()
   const patchQueue = new LatestTaskQueue()
   const contentsQueue = new LatestTaskQueue()
+  const highlightCodeQueue = new LatestTaskQueue()
+  const highlightDiffQueue = new LatestTaskQueue()
+  const highlightCache = new Map<string, NativeHighlightOutput | null>()
+  const MAX_HIGHLIGHT_CACHE = 24
+
+  function highlightKeyHash(text: string): string {
+    let hash = 0x811c9dc5
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i)
+      hash = Math.imul(hash, 0x01000193)
+    }
+    return `${text.length}:${(hash >>> 0).toString(16)}`
+  }
+
+  function readHighlightCache(key: string): NativeHighlightOutput | null | undefined {
+    const hit = highlightCache.get(key)
+    if (hit !== undefined) {
+      highlightCache.delete(key)
+      highlightCache.set(key, hit)
+    }
+    return hit
+  }
+
+  function writeHighlightCache(key: string, value: NativeHighlightOutput | null) {
+    if (highlightCache.has(key)) highlightCache.delete(key)
+    else if (highlightCache.size >= MAX_HIGHLIGHT_CACHE) {
+      const oldest = highlightCache.keys().next().value
+      if (oldest !== undefined) highlightCache.delete(oldest)
+    }
+    highlightCache.set(key, value)
+  }
 
   async function call<K extends Command>(
     command: K,
@@ -227,6 +258,27 @@ export function createGateway(binding: NativeBinding) {
     return result.value as WorkspaceDirectoryEntry[]
   }
 
+  async function readWorkspacePatch(
+    root: string,
+    file: ChangeFile,
+    contextLines = 3,
+    ignoreWhitespaceEol = false,
+    ignoreWhitespaceInline = ignoreWhitespaceEol
+  ) {
+    const paths = changeFileOperationPaths([file])
+    const { events } = await call('lore_workspace_diff', {
+      repositoryPath: root,
+      paths,
+      contextLines,
+      ignoreWhitespaceEol,
+      ignoreWhitespaceInline
+    })
+    const patches = parseWorkingTreeDiffs(events)
+    return (
+      patches.find((p) => p.path === changeFilePath(file)) ?? patches.find((p) => p.path === file.previousPath) ?? null
+    )
+  }
+
   function patch(
     root: string,
     file: ChangeFile,
@@ -234,22 +286,20 @@ export function createGateway(binding: NativeBinding) {
     ignoreWhitespaceEol = false,
     ignoreWhitespaceInline = ignoreWhitespaceEol
   ) {
-    return patchQueue.run(async () => {
-      const paths = changeFileOperationPaths([file])
-      const { events } = await call('lore_workspace_diff', {
-        repositoryPath: root,
-        paths,
-        contextLines,
-        ignoreWhitespaceEol,
-        ignoreWhitespaceInline
-      })
-      const patches = parseWorkingTreeDiffs(events)
-      return (
-        patches.find((p) => p.path === changeFilePath(file)) ??
-        patches.find((p) => p.path === file.previousPath) ??
-        null
-      )
-    })
+    return patchQueue.run(() =>
+      readWorkspacePatch(root, file, contextLines, ignoreWhitespaceEol, ignoreWhitespaceInline)
+    )
+  }
+
+  /** 批量导出补丁专用直读入口，不占用交互 Diff 预览的 LatestTaskQueue，避免互相打断。 */
+  function patchDirect(
+    root: string,
+    file: ChangeFile,
+    contextLines = 3,
+    ignoreWhitespaceEol = false,
+    ignoreWhitespaceInline = ignoreWhitespaceEol
+  ) {
+    return readWorkspacePatch(root, file, contextLines, ignoreWhitespaceEol, ignoreWhitespaceInline)
   }
   let contentTicket = 0
   async function readText(root: string, relativePath: string, revision?: string): Promise<string> {
@@ -396,8 +446,19 @@ export function createGateway(binding: NativeBinding) {
     text: string
   ): Promise<NativeHighlightOutput | null> {
     if (!binding.highlightCode) return null
+    const cacheKey = `code|${language}|${schemeId}|${appearance}|${highlightKeyHash(text)}`
+    // 自定义主题允许热重载，跳过进程缓存；内置主题结果确定，命中 LRU 零 IPC。
+    if (!schemeId.startsWith('custom:')) {
+      const cached = readHighlightCache(cacheKey)
+      if (cached !== undefined) return cached
+    }
     try {
-      return JSON.parse(await binding.highlightCode(language, schemeId, appearance, text)) as NativeHighlightOutput
+      const result = await highlightCodeQueue.run(async () => {
+        const raw = await binding.highlightCode!(language, schemeId, appearance, text)
+        return JSON.parse(raw) as NativeHighlightOutput
+      })
+      if (!schemeId.startsWith('custom:')) writeHighlightCache(cacheKey, result)
+      return result
     } catch {
       return null
     }
@@ -409,9 +470,18 @@ export function createGateway(binding: NativeBinding) {
     input: { oldText?: string; newText?: string; patch?: string }
   ): Promise<NativeHighlightOutput | null> {
     if (!binding.highlightDiff) return null
+    const payloadSig =
+      input.oldText !== undefined || input.newText !== undefined
+        ? `full:${highlightKeyHash(input.oldText ?? '')}:${highlightKeyHash(input.newText ?? '')}`
+        : `patch:${highlightKeyHash(input.patch ?? '')}`
+    const cacheKey = `diff|${language}|${schemeId}|${appearance}|${payloadSig}`
+    if (!schemeId.startsWith('custom:')) {
+      const cached = readHighlightCache(cacheKey)
+      if (cached !== undefined) return cached
+    }
     try {
-      return JSON.parse(
-        await binding.highlightDiff(
+      const result = await highlightDiffQueue.run(async () => {
+        const raw = await binding.highlightDiff!(
           language,
           schemeId,
           appearance,
@@ -419,7 +489,10 @@ export function createGateway(binding: NativeBinding) {
           input.newText ?? null,
           input.patch ?? null
         )
-      ) as NativeHighlightOutput
+        return JSON.parse(raw) as NativeHighlightOutput
+      })
+      if (!schemeId.startsWith('custom:')) writeHighlightCache(cacheKey, result)
+      return result
     } catch {
       return null
     }
@@ -443,6 +516,7 @@ export function createGateway(binding: NativeBinding) {
     status,
     directory,
     patch,
+    patchDirect,
     content,
     contentPair,
     history,

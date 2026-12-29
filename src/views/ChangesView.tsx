@@ -7,14 +7,16 @@ import { Reveal, Split } from '../app/Workspace'
 import { pathName } from '../features/native-reader/layout'
 import {
   buildChangeTreeRows,
+  changeFileObjectId,
   changeFilePath,
   changeFileOperationPaths,
+  collectChangeObjectIds,
+  countUnifiedDiffPatchLines,
+  isChangeDirectoryObjectId,
   resolveSelectedChangeFiles,
   selectChangeFile,
   selectChangeContext,
   shouldLoadRepositoryTextDiff,
-  parseUnifiedDiff,
-  countUnifiedDiffLines,
   type ChangeTreeRow
 } from '../shared/portable'
 import type { ChangeFile, ConflictSession } from '../types'
@@ -38,7 +40,7 @@ function rowFiles(row: ChangeTreeRow) {
 function sectionRows(files: ChangeFile[], tree: boolean, folded: Set<string>, staged: boolean): ChangeTreeRow[] {
   if (tree) return buildChangeTreeRows(files, folded, staged ? 'staged' : 'unstaged')
   return files.map((file) => ({
-    id: 'file:' + file.id,
+    id: changeFileObjectId(file.id),
     name: changeFilePath(file),
     path: changeFilePath(file),
     kind: 'file',
@@ -91,18 +93,20 @@ export function ChangesView(p: { ui: UI }) {
   const ui = p.ui
   const { desk, state, word, t, command } = ui
   const query = signal('')
-  const unstagedTree = () => desk.options().localTree ?? true
-  const stagedTree = () => desk.options().localStagedTree ?? desk.options().localTree ?? true
-  const pushAfterCommit = () => desk.options().localChangesPushAfterCommit ?? true
+  const unstagedTree = computed(() => desk.options().localTree ?? true)
+  const stagedTree = computed(() => desk.options().localStagedTree ?? desk.options().localTree ?? true)
+  const pushAfterCommit = computed(() => desk.options().localChangesPushAfterCommit ?? true)
 
-  // 按仓库从偏好派生目录折叠集合，避免在 effect 内同步写 signal 引发二次计算。
-  const savedCollapsed = computed(() => {
-    const entry = (desk.options().localChangesCollapsedDirectories ?? []).find(
-      (item) => item.repositoryPath === desk.root()
-    )
-    return [new Set(entry?.unstaged ?? []), new Set(entry?.staged ?? [])] as const
-  })
-  const folded = [computed(() => savedCollapsed()[0]), computed(() => savedCollapsed()[1])] as const
+  // 按仓库与分区分别派生目录折叠签名，避免无关偏好变动（如调整分割线）触发两棵文件树重建。
+  const savedCollapsedEntry = computed(() =>
+    (desk.options().localChangesCollapsedDirectories ?? []).find((item) => item.repositoryPath === desk.root())
+  )
+  const unstagedFoldedKey = computed(() => (savedCollapsedEntry()?.unstaged ?? []).join('\0'))
+  const stagedFoldedKey = computed(() => (savedCollapsedEntry()?.staged ?? []).join('\0'))
+  const folded = [
+    computed(() => new Set(unstagedFoldedKey() ? unstagedFoldedKey().split('\0') : [])),
+    computed(() => new Set(stagedFoldedKey() ? stagedFoldedKey().split('\0') : []))
+  ] as const
   function persistFolded(side: number, nextSet: Set<string>) {
     const root = desk.root()
     if (!root) return
@@ -120,6 +124,7 @@ export function ChangesView(p: { ui: UI }) {
   }
 
   const selection = signal<Selection>({ staged: false, ids: [], anchor: null, primary: '' })
+  const selectedIdSet = computed(() => new Set(selection().ids))
   const snapshot = computed(() => (desk.status()?.root === desk.root() ? desk.status() : null))
   const session = computed(() => snapshot()?.conflict)
   const conflictFiles = computed(() => (snapshot()?.changes ?? []).filter((f) => f.conflict))
@@ -131,16 +136,31 @@ export function ChangesView(p: { ui: UI }) {
   const all = computed(() => snapshot()?.changes ?? [])
   const sides = computed(() => [all().filter((f) => !f.staged), all().filter((f) => f.staged)])
   const objects = computed(() => sides().map((files, side) => sectionRows(files, true, new Set(), side === 1)))
-  const visible = computed(() =>
-    sides().map((files, side) =>
-      sectionRows(
-        files.filter((f) => changeFilePath(f).toLowerCase().includes(query().trim().toLowerCase())),
-        side === 0 ? unstagedTree() : stagedTree(),
-        folded[side](),
-        side === 1
-      )
-    )
-  )
+  const visibleUnstaged = computed(() => {
+    const term = query().trim().toLowerCase()
+    const list = sides()[0]
+    const matched = term ? list.filter((f) => changeFilePath(f).toLowerCase().includes(term)) : list
+    return sectionRows(matched, unstagedTree(), folded[0](), false)
+  })
+  const visibleStaged = computed(() => {
+    const term = query().trim().toLowerCase()
+    const list = sides()[1]
+    const matched = term ? list.filter((f) => changeFilePath(f).toLowerCase().includes(term)) : list
+    return sectionRows(matched, stagedTree(), folded[1](), true)
+  })
+  const visible = () => [visibleUnstaged(), visibleStaged()] as const
+  // 快照更新（如暂存、丢弃或外部修改）后修剪已不存在的对象 ID，避免幽灵选区残留。
+  effect(() => {
+    const valid = collectChangeObjectIds(all())
+    const current = selection()
+    if (!current.ids.length) return
+    const sectionValid = new Set(objects()[Number(current.staged)].map((r) => r.id))
+    const nextIds = current.ids.filter((id) => valid.has(id) && sectionValid.has(id))
+    if (nextIds.length === current.ids.length) return
+    const nextPrimary = nextIds.includes(current.primary) ? current.primary : (nextIds.at(-1) ?? '')
+    const nextAnchor = current.anchor && nextIds.includes(current.anchor) ? current.anchor : (nextIds[0] ?? null)
+    selection.set({ staged: current.staged, ids: nextIds, primary: nextPrimary, anchor: nextAnchor })
+  })
   const focus = computed(
     () =>
       all().find((f) => f.id === desk.fileFocus()) ??
@@ -226,13 +246,12 @@ export function ChangesView(p: { ui: UI }) {
   }
 
   function group(staged: boolean) {
-    const hover = signal('')
     const index = Number(staged)
     const sectionClosed = signal(false)
     const isTree = () => (staged ? stagedTree() : unstagedTree())
     let stableRows: ChangeTreeRow[] = []
     const rows = computed(() => {
-      const next = visible()[index]
+      const next = staged ? visibleStaged() : visibleUnstaged()
       if (sameChangeTreeRows(stableRows, next)) return stableRows
       stableRows = next
       return next
@@ -261,9 +280,9 @@ export function ChangesView(p: { ui: UI }) {
       return new Set(sectionObjects.filter((row) => row.kind === 'directory').map((row) => row.path))
     }
     const selected = (id: string) =>
-      selection().ids.length
-        ? selection().staged === staged && selection().ids.includes(id)
-        : primary()?.staged === staged && id === 'file:' + primary()?.id
+      selectedIdSet().size
+        ? selection().staged === staged && selectedIdSet().has(id)
+        : primary()?.staged === staged && id === changeFileObjectId(primary()!.id)
     return (
       <View class="flex-1">
         <View
@@ -326,9 +345,9 @@ export function ChangesView(p: { ui: UI }) {
             outline
             selected={!isTree()}
             onPress={() => {
-              // 切到平铺视图时把已选目录 ID 展开为后代文件 ID，防止平铺列表出现幽灵目录选区。
-              if (selection().staged === staged && selection().ids.some((id) => id.startsWith('dir:'))) {
-                const expandedIds = files().map((f) => f.id)
+              // 切到平铺视图时把已选目录 ID 展开为规范文件对象 ID，防止平铺列表出现幽灵目录选区。
+              if (selection().staged === staged && selection().ids.some(isChangeDirectoryObjectId)) {
+                const expandedIds = files().map((f) => changeFileObjectId(f.id))
                 selection.set({
                   staged,
                   ids: expandedIds,
@@ -393,7 +412,7 @@ export function ChangesView(p: { ui: UI }) {
               selection.set({ staged, ids, primary: ids[0] ?? '', anchor: ids[0] ?? null })
               return
             }
-            if (e.key === 'Delete' && !blocked() && files().length) {
+            if (e.key === 'Delete' && selection().staged === staged && !blocked() && files().length) {
               discardSelected()
               return
             }
@@ -401,176 +420,195 @@ export function ChangesView(p: { ui: UI }) {
               void desk.stage(chosen(), staged)
               return
             }
-            const i = rows().findIndex((r) => r.id === selection().primary)
+            const currentRows = rows()
+            const i = currentRows.findIndex((r) => r.id === selection().primary)
+            if (isTree() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && currentRows[i]?.kind === 'directory') {
+              const dir = currentRows[i]
+              const isCollapsed = folded[index]().has(dir.path)
+              if ((e.key === 'ArrowLeft' && !isCollapsed) || (e.key === 'ArrowRight' && isCollapsed)) {
+                toggle(dir, index)
+              }
+              return
+            }
             const next =
               e.key === 'Home'
                 ? 0
                 : e.key === 'End'
-                  ? rows().length - 1
+                  ? currentRows.length - 1
                   : e.key === 'ArrowUp'
                     ? i - 1
                     : e.key === 'ArrowDown'
                       ? i + 1
                       : -1
-            if (rows()[next]) {
-              select(staged, rows()[next], false, e.modifiers.shift, false)
+            if (currentRows[next]) {
+              select(staged, currentRows[next], false, e.modifiers.shift, false)
               list()?.scrollToIndex({ index: next, viewPosition: 0.5, animated: false })
             }
           }}
         >
-          {(row) => (
-            <View
-              class="flex-row items-stretch"
-              onMouseEnter={() => hover.set(row().id)}
-              onMouseLeave={() => hover.set('')}
-              style={{
-                position: 'relative',
-                height: row().kind === 'directory' ? 29 : 36,
-                borderBottomWidth: 1,
-                borderColor: token('lineSoft'),
-                backgroundColor: token(selected(row().id) ? 'accent' : 'background')
-              }}
-              hoverStyle={{ backgroundColor: token('hover') }}
-            >
-              {/* 主点击区完整铺满整行宽高（含左侧缩进与右侧留白），避免出现 hover 高亮但点击落空的死区；
-                  目录折叠箭头和行尾 +/- 按钮作为独立兄弟浮层放置，确保点击/双击不冒泡给对象行。 */}
+          {(row) => {
+            // 每行独立记录悬停对象 ID，移动鼠标只通知当前回收单元，且单元复用时不会误显旧按钮。
+            const hoveredRowId = signal('')
+            return (
               <View
-                class="gap-2 flex-1 flex-row items-center"
-                role="button"
-                focusable
-                accessibilityLabel={row().path}
-                testID={(staged ? 'staged-' : 'unstaged-') + row().path}
-                tooltip={<Hint text={row().path} />}
+                class="flex-row items-stretch"
+                onMouseEnter={() => hoveredRowId.set(row().id)}
+                onMouseLeave={() => hoveredRowId.set('')}
                 style={{
-                  height: '100%',
-                  paddingLeft: 12 + row().depth * 14 + (isTree() ? 15 : 0),
-                  paddingRight: 31
+                  position: 'relative',
+                  height: row().kind === 'directory' ? 29 : 36,
+                  borderBottomWidth: 1,
+                  borderColor: token('lineSoft'),
+                  backgroundColor: token(selected(row().id) ? 'accent' : 'background')
                 }}
-                onContextMenu={(e) => menu(staged, row(), e.pagePosition)}
-                onPress={(e) => {
-                  // 仅双击行执行暂存/取消暂存，避免键盘 Space 误触发写操作（Enter 已由 List onKeyDown 处理）。
-                  if (e.clickCount === 2) {
-                    if (!blocked())
-                      void desk.stage(selected(row().id) && chosen().length ? chosen() : rowFiles(row()), staged)
-                  } else select(staged, row(), e.modifiers.control || e.modifiers.platform, e.modifiers.shift, false)
-                }}
+                hoverStyle={{ backgroundColor: token('hover') }}
               >
-                <If
-                  when={row().kind === 'directory'}
-                  else={
-                    <View class="gap-1 flex-row items-center">
-                      <Icon name="file" tone={row().file?.conflictUnresolved ? 'destructive' : 'muted-foreground'} />
-                      <Badge action={row().file?.status ?? 'modified'} />
-                    </View>
+                {/* 主点击区完整铺满整行宽高（含左侧缩进与右侧留白），避免出现 hover 高亮但点击落空的死区；
+                    目录折叠箭头和行尾 +/- 按钮作为独立兄弟浮层放置，确保点击/双击不冒泡给对象行。 */}
+                <View
+                  class="gap-2 flex-1 flex-row items-center"
+                  role="button"
+                  focusable
+                  accessibilityLabel={row().path}
+                  accessibilityState={
+                    row().kind === 'directory'
+                      ? { expanded: !folded[index]().has(row().path), selected: selected(row().id) }
+                      : { selected: selected(row().id) }
                   }
+                  testID={(staged ? 'staged-' : 'unstaged-') + row().path}
+                  tooltip={<Hint text={row().path} />}
+                  style={{
+                    height: '100%',
+                    paddingLeft: 12 + row().depth * 14 + (isTree() ? 15 : 0),
+                    paddingRight: 31
+                  }}
+                  onContextMenu={(e) => menu(staged, row(), e.pagePosition)}
+                  onPress={(e) => {
+                    // 仅双击行执行暂存/取消暂存，避免键盘 Space 误触发写操作（Enter 已由 List onKeyDown 处理）。
+                    if (e.clickCount === 2) {
+                      if (!blocked())
+                        void desk.stage(selected(row().id) && chosen().length ? chosen() : rowFiles(row()), staged)
+                    } else select(staged, row(), e.modifiers.control || e.modifiers.platform, e.modifiers.shift, false)
+                  }}
                 >
-                  <Icon name={folded[index]().has(row().path) ? 'folder' : 'folder-open'} tone="muted-foreground" />
-                </If>
-                <View class="flex-1">
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      numberOfLines: 1,
-                      textOverflow: 'ellipsis',
-                      color: token(row().kind === 'directory' ? 'soft' : 'foreground'),
-                      fontWeight: row().kind === 'directory' ? '600' : '400'
-                    }}
+                  <If
+                    when={row().kind === 'directory'}
+                    else={
+                      <View class="gap-1 flex-row items-center">
+                        <Icon name="file" tone={row().file?.conflictUnresolved ? 'destructive' : 'muted-foreground'} />
+                        <Badge action={row().file?.status ?? 'modified'} />
+                      </View>
+                    }
                   >
-                    {isTree() ? row().name : pathName(row().name)}
-                  </Text>
-                  <If when={row().file?.previousPath || !isTree()}>
+                    <Icon name={folded[index]().has(row().path) ? 'folder' : 'folder-open'} tone="muted-foreground" />
+                  </If>
+                  <View class="flex-1">
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        numberOfLines: 1,
+                        textOverflow: 'ellipsis',
+                        color: token(row().kind === 'directory' ? 'soft' : 'foreground'),
+                        fontWeight: row().kind === 'directory' ? '600' : '400'
+                      }}
+                    >
+                      {isTree() ? row().name : pathName(row().name)}
+                    </Text>
+                    <If when={row().file?.previousPath || !isTree()}>
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis-start',
+                          color: token('muted-foreground')
+                        }}
+                      >
+                        {row().file?.previousPath ?? row().path}
+                      </Text>
+                    </If>
+                  </View>
+                  <If when={row().kind === 'directory'}>
+                    <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{row().descendantIds.length}</Text>
+                  </If>
+                  <If when={row().file?.conflict}>
                     <Text
                       style={{
                         fontSize: 10,
-                        numberOfLines: 1,
-                        textOverflow: 'ellipsis-start',
+                        paddingHorizontal: 4,
+                        borderWidth: 1,
+                        borderRadius: 3,
+                        borderColor: token(row().file?.conflictUnresolved ? 'destructive' : 'success'),
+                        color: token(row().file?.conflictUnresolved ? 'destructive' : 'success')
+                      }}
+                    >
+                      {row().file?.conflictUnresolved ? ui.field('unresolved') : word('resolved')}
+                    </Text>
+                  </If>
+                  <If when={row().file?.contentClassification?.kind === 'binary'}>
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        paddingHorizontal: 4,
+                        borderWidth: 1,
+                        borderRadius: 3,
+                        borderColor: token('border'),
                         color: token('muted-foreground')
                       }}
                     >
-                      {row().file?.previousPath ?? row().path}
+                      {t('binary')}
                     </Text>
                   </If>
                 </View>
                 <If when={row().kind === 'directory'}>
-                  <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{row().descendantIds.length}</Text>
-                </If>
-                <If when={row().file?.conflict}>
-                  <Text
+                  <View
                     style={{
-                      fontSize: 10,
-                      paddingHorizontal: 4,
-                      borderWidth: 1,
-                      borderRadius: 3,
-                      borderColor: token(row().file?.conflictUnresolved ? 'destructive' : 'success'),
-                      color: token(row().file?.conflictUnresolved ? 'destructive' : 'success')
+                      position: 'absolute',
+                      left: 12 + row().depth * 14,
+                      top: 0,
+                      bottom: 0,
+                      width: 15,
+                      justifyContent: 'center',
+                      alignItems: 'center'
                     }}
                   >
-                    {row().file?.conflictUnresolved ? ui.field('unresolved') : word('resolved')}
-                  </Text>
+                    <Tool
+                      id={'fold-' + prefix + row().path}
+                      icon={folded[index]().has(row().path) ? 'chevron-right' : 'chevron-down'}
+                      label={row().path}
+                      expanded={!folded[index]().has(row().path)}
+                      size={11}
+                      width={15}
+                      onPress={() => toggle(row(), index)}
+                    />
+                  </View>
                 </If>
-                <If when={row().file?.contentClassification?.kind === 'binary'}>
-                  <Text
+                <If when={hoveredRowId() === row().id && !blocked()}>
+                  <View
                     style={{
-                      fontSize: 10,
-                      paddingHorizontal: 4,
-                      borderWidth: 1,
-                      borderRadius: 3,
-                      borderColor: token('border'),
-                      color: token('muted-foreground')
+                      position: 'absolute',
+                      right: 5,
+                      top: 0,
+                      bottom: 0,
+                      width: 26,
+                      alignItems: 'center',
+                      justifyContent: 'center'
                     }}
                   >
-                    {t('binary')}
-                  </Text>
+                    <Tool
+                      id={'stage-row-' + row().id}
+                      icon={staged ? 'minus' : 'plus'}
+                      label={command(staged ? 'lore_unstage' : 'lore_stage')}
+                      size={13}
+                      width={22}
+                      height={22}
+                      outline
+                      onPress={() => void desk.stage(rowFiles(row()), staged)}
+                    />
+                  </View>
                 </If>
               </View>
-              <If when={row().kind === 'directory'}>
-                <View
-                  style={{
-                    position: 'absolute',
-                    left: 12 + row().depth * 14,
-                    top: 0,
-                    bottom: 0,
-                    width: 15,
-                    justifyContent: 'center',
-                    alignItems: 'center'
-                  }}
-                >
-                  <Tool
-                    id={'fold-' + prefix + row().path}
-                    icon={folded[index]().has(row().path) ? 'chevron-right' : 'chevron-down'}
-                    label={row().path}
-                    size={11}
-                    width={15}
-                    onPress={() => toggle(row(), index)}
-                  />
-                </View>
-              </If>
-              <If when={hover() === row().id && !blocked()}>
-                <View
-                  style={{
-                    position: 'absolute',
-                    right: 5,
-                    top: 0,
-                    bottom: 0,
-                    width: 26,
-                    alignItems: 'center',
-                    justifyContent: 'center'
-                  }}
-                >
-                  <Tool
-                    id={'stage-row-' + row().id}
-                    icon={staged ? 'minus' : 'plus'}
-                    label={command(staged ? 'lore_unstage' : 'lore_stage')}
-                    size={13}
-                    width={22}
-                    height={22}
-                    outline
-                    onPress={() => void desk.stage(rowFiles(row()), staged)}
-                  />
-                </View>
-              </If>
-            </View>
-          )}
+            )
+          }}
         </List>
       </View>
     )
@@ -656,7 +694,7 @@ export function ChangesView(p: { ui: UI }) {
               />
               <If when={files().length > 1}>
                 <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
-                  {ui.fmt('status.selectedItemsCount', { count: files().length })}
+                  {ui.fmt('status.selectedObjectCount', { count: files().length })}
                 </Text>
               </If>
               <Tool
@@ -835,6 +873,7 @@ export function ChangesView(p: { ui: UI }) {
                         borderWidth: 1,
                         borderColor: token('border')
                       }}
+                      hoverStyle={{ borderColor: token('focus') }}
                       focusWithinStyle={{ borderColor: token('focus') }}
                     >
                       <View class="flex-1">
@@ -861,11 +900,30 @@ export function ChangesView(p: { ui: UI }) {
                           focusable
                           class="gap-1 flex-1 flex-row items-center"
                           accessibilityLabel={word('settings')}
-                          onPress={() => desk.popup.set({ kind: 'settings', page: 'identity' })}
+                          tooltip={
+                            <Hint
+                              text={
+                                desk.repositoryIdentity()
+                                  ? `${desk.repositoryIdentity()} ${t('repository_2')}`
+                                  : desk.options().identity
+                                    ? `${desk.options().identity} ${t('clientDefault')}`
+                                    : t('notConfiguredCannotCreateARevision')
+                              }
+                            />
+                          }
+                          onPress={() =>
+                            desk.popup.set(
+                              desk.repositoryIdentity()
+                                ? { kind: 'tools', initial: 0 }
+                                : { kind: 'settings', page: 'identity' }
+                            )
+                          }
                         >
                           <Icon name="user-round" size={12} />
                           <Text style={{ fontSize: 11, numberOfLines: 1, color: token('soft'), flex: 1 }}>
-                            {desk.options().identity || ui.field('repositoryIdentity')}
+                            {desk.repositoryIdentity() ||
+                              desk.options().identity ||
+                              t('notConfiguredCannotCreateARevision')}
                           </Text>
                         </View>
                         <Check
@@ -992,7 +1050,7 @@ function LocalDiff(p: {
     const live = diffStats()
     if (live && live.key === statsKey()) return live.stats
     const d = query.value()
-    return d?.patch ? countUnifiedDiffLines(parseUnifiedDiff(d.patch)) : null
+    return d?.patch ? countUnifiedDiffPatchLines(d.patch) : null
   })
 
   async function loadFullFiles(): Promise<FullFileDiffSource> {
@@ -1032,7 +1090,7 @@ function LocalDiff(p: {
             {path() +
               ' · ' +
               t(label[p.file.status]) +
-              (p.selectedCount > 1 ? ` · ${p.ui.fmt('status.selectedItemsCount', { count: p.selectedCount })}` : '')}
+              (p.selectedCount > 1 ? ` · ${p.ui.fmt('status.selectedObjectCount', { count: p.selectedCount })}` : '')}
           </Text>
         </View>
         <If when={!inlineConflict() ? counts() : null}>
@@ -1062,7 +1120,7 @@ function LocalDiff(p: {
             ui={p.ui}
             content={conflictText.value() ?? ''}
             filePath={path()}
-            disabled={!!desk.busy()}
+            disabled={!!desk.busy() || conflictText.fetching()}
             onResolved={({ expectedContent, resolvedContent }) => {
               if (!p.session) return
               void desk.run(
@@ -1099,6 +1157,7 @@ function LocalDiff(p: {
                 path={path()}
                 contextKey={JSON.stringify([desk.status()?.head ?? '', p.file.staged, p.file.status])}
                 patch={query.value()?.patch ?? ''}
+                watchEpoch
                 loadFullFiles={loadFullFiles}
                 onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
               />

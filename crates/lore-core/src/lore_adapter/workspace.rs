@@ -696,13 +696,12 @@ pub fn lore_open_workspace_file(
     relative_path: String,
 ) -> Result<(), LoreCommandError> {
     let target_path = validate_existing_workspace_file(&repository_path, &relative_path)?;
-    open::that(&target_path).map_err(|error| {
+    // 去掉 Windows `\\?\` 扩展前缀，避免 `ShellExecuteW` 与部分关联应用无法打开文件。
+    let open_target = display_path_without_windows_verbatim_prefix(&target_path);
+    open::that(&open_target).map_err(|error| {
         LoreCommandError::new(
             "workspace_file_open_failed",
-            format!(
-                "Failed to open {} with the associated system application: {error}",
-                target_path.display()
-            ),
+            format!("Failed to open {open_target} with the associated system application: {error}"),
         )
     })
 }

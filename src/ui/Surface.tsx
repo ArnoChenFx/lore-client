@@ -20,6 +20,8 @@ export function Tool(p: {
   bind?: (ref: ViewRef) => void
   outline?: boolean
   expanded?: boolean
+  /** 作为浮层触发器时在鼠标按下阶段切换，避免浮层外部点击先关后开。 */
+  popoverTrigger?: boolean
 }) {
   return (
     <View
@@ -31,8 +33,17 @@ export function Tool(p: {
       accessibilityLabel={p.label}
       accessibilityState={{ disabled: !!p.disabled, selected: !!p.selected, expanded: p.expanded }}
       tooltip={<Hint text={p.label} />}
-      onPress={() => {
-        if (!p.disabled) p.onPress()
+      onPressDown={
+        p.popoverTrigger
+          ? (e) => {
+              if (!p.disabled && e.clickCount > 0) p.onPress()
+            }
+          : undefined
+      }
+      onPress={(e) => {
+        if (p.disabled) return
+        if (p.popoverTrigger && e.clickCount > 0) return
+        p.onPress()
       }}
       style={{
         width: p.width ?? 25,
@@ -365,169 +376,174 @@ export function Menu(p: {
       onPressOutside={p.close}
       onCancel={p.close}
     >
-      <View
-        testID={p.id}
-        role="menu"
-        style={{
-          width: p.width ?? 224,
-          padding: 5,
-          backgroundColor: token('sheet'),
-          borderWidth: 1,
-          borderColor: token('lineStrong'),
-          borderBottomLeftRadius: 5,
-          borderBottomRightRadius: 5
-        }}
-        captureKeys={['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowRight') {
-            const current = focusedIndex >= 0 ? items()[focusedIndex] : undefined
-            if (current?.submenu?.length && !current.disabled) {
-              openSubmenuByKeyboard.set(true)
-              openSubmenuId.set(current.id)
-              return
-            }
-            p.switchMenu?.(1)
-          } else if (e.key === 'ArrowLeft') {
-            if (openSubmenuId()) {
+      <View>
+        <View
+          testID={p.id}
+          role="menu"
+          style={{
+            width: p.width ?? 224,
+            padding: 5,
+            backgroundColor: token('sheet'),
+            borderWidth: 1,
+            borderColor: token('lineStrong'),
+            borderBottomLeftRadius: 5,
+            borderBottomRightRadius: 5
+          }}
+          captureKeys={['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight') {
+              const current = focusedIndex >= 0 ? items()[focusedIndex] : undefined
+              if (current?.submenu?.length && !current.disabled) {
+                openSubmenuByKeyboard.set(true)
+                openSubmenuId.set(current.id)
+                return
+              }
+              p.switchMenu?.(1)
+            } else if (e.key === 'ArrowLeft') {
+              if (openSubmenuId()) {
+                const restoreId = openSubmenuId()
+                openSubmenuId.set(null)
+                if (restoreId) rowRefs.get(restoreId)?.focus()
+                return
+              }
+              p.switchMenu?.(-1)
+            } else {
               openSubmenuId.set(null)
-              return
+              group.move(e.key)
             }
-            p.switchMenu?.(-1)
-          } else {
-            openSubmenuId.set(null)
-            group.move(e.key)
-          }
-        }}
-      >
-        <Scroll style={{ maxHeight: 680 }}>
-          <If when={p.header}>
-            {(header) => (
-              <View
-                style={{
-                  paddingHorizontal: 9,
-                  paddingTop: 5,
-                  paddingBottom: 7,
-                  marginBottom: 4,
-                  borderBottomWidth: 1,
-                  borderColor: token('border'),
-                  gap: 2
-                }}
-              >
-                <Text style={{ fontSize: 12, fontWeight: '600', color: token('foreground'), numberOfLines: 1 }}>
-                  {header().title}
-                </Text>
-                <If when={header().subtitle}>
-                  {(subtitle) => (
-                    <Text
-                      style={{
-                        fontSize: 10,
-                        color: token('muted-foreground'),
-                        numberOfLines: 1,
-                        textOverflow: 'ellipsis-start'
-                      }}
-                    >
-                      {subtitle()}
-                    </Text>
-                  )}
-                </If>
-              </View>
-            )}
-          </If>
-          <Each of={items()} key={(item) => item.id}>
-            {(item, i) => (
-              <View>
-                <If when={item().separate}>
-                  <View
-                    style={{ height: 1, marginVertical: 4, marginHorizontal: 6, backgroundColor: token('border') }}
-                  />
-                </If>
+          }}
+        >
+          <Scroll style={{ maxHeight: 680 }}>
+            <If when={p.header}>
+              {(header) => (
                 <View
-                  ref={(r) => {
-                    group.bind(i(), r)
-                    if (r) rowRefs.set(item().id, r)
-                  }}
-                  onFocus={() => {
-                    focusedIndex = i()
-                    group.focus(i())
-                  }}
-                  onMouseEnter={() => {
-                    const current = item()
-                    if (current.submenu?.length && !current.disabled) {
-                      openSubmenuByKeyboard.set(false)
-                      openSubmenuId.set(current.id)
-                    } else if (openSubmenuId()) {
-                      openSubmenuId.set(null)
-                    }
-                  }}
-                  testID={item().id}
-                  role={item().checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
-                  disabled={!!item().disabled}
-                  focusable={!item().disabled}
-                  accessibilityState={{
-                    checked: item().checked,
-                    disabled: !!item().disabled,
-                    expanded: item().submenu?.length ? openSubmenuId() === item().id : undefined
-                  }}
-                  accessibilityLabel={item().label}
-                  class="flex-row items-center"
                   style={{
-                    gap: 7,
-                    height: 30,
                     paddingHorizontal: 9,
-                    borderRadius: 3,
-                    backgroundColor: openSubmenuId() === item().id ? token('accent') : 'transparent',
-                    opacity: item().disabled ? 0.48 : 1
-                  }}
-                  hoverStyle={{ backgroundColor: token('accent') }}
-                  focusVisibleStyle={{ backgroundColor: token('chosen') }}
-                  onPress={() => {
-                    const action = item()
-                    if (action.disabled) return
-                    if (action.submenu?.length) {
-                      openSubmenuByKeyboard.set(false)
-                      openSubmenuId.set(openSubmenuId() === action.id ? null : action.id)
-                      return
-                    }
-                    p.close()
-                    action.run()
+                    paddingTop: 5,
+                    paddingBottom: 7,
+                    marginBottom: 4,
+                    borderBottomWidth: 1,
+                    borderColor: token('border'),
+                    gap: 2
                   }}
                 >
-                  <If when={items().some((row) => row.icon)}>
-                    <View style={{ width: 15, alignItems: 'center', justifyContent: 'center' }}>
-                      <If when={item().icon}>
-                        {(icon) => <Icon name={icon()} tone={item().danger ? 'destructive' : 'soft'} />}
-                      </If>
-                    </View>
-                  </If>
-                  <Text
-                    style={{
-                      flex: 1,
-                      fontSize: 12,
-                      color: token(item().danger ? 'destructive' : 'foreground'),
-                      numberOfLines: 1
-                    }}
-                  >
-                    {item().label}
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: token('foreground'), numberOfLines: 1 }}>
+                    {header().title}
                   </Text>
-                  <If when={item().detail}>
-                    {(detail) => (
-                      <Text style={{ fontSize: 10, color: token('muted-foreground'), fontFamily: 'monospace' }}>
-                        {detail()}
+                  <If when={header().subtitle}>
+                    {(subtitle) => (
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          color: token('muted-foreground'),
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis-start'
+                        }}
+                      >
+                        {subtitle()}
                       </Text>
                     )}
                   </If>
-                  <If when={item().checked}>
-                    <Icon name="check" tone="brand" size={14} />
-                  </If>
-                  <If when={item().submenu?.length}>
-                    <Icon name="chevron-right" tone="muted-foreground" size={13} />
-                  </If>
                 </View>
-              </View>
-            )}
-          </Each>
-          {p.children}
-        </Scroll>
+              )}
+            </If>
+            <Each of={items()} key={(item) => item.id}>
+              {(item, i) => (
+                <View>
+                  <If when={item().separate}>
+                    <View
+                      style={{ height: 1, marginVertical: 4, marginHorizontal: 6, backgroundColor: token('border') }}
+                    />
+                  </If>
+                  <View
+                    ref={(r) => {
+                      group.bind(i(), r)
+                      if (r) rowRefs.set(item().id, r)
+                    }}
+                    onFocus={() => {
+                      focusedIndex = i()
+                      group.focus(i())
+                    }}
+                    onMouseEnter={() => {
+                      const current = item()
+                      if (current.submenu?.length && !current.disabled) {
+                        openSubmenuByKeyboard.set(false)
+                        openSubmenuId.set(current.id)
+                      } else if (openSubmenuId()) {
+                        openSubmenuId.set(null)
+                      }
+                    }}
+                    testID={item().id}
+                    role={item().checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+                    disabled={!!item().disabled}
+                    focusable={!item().disabled}
+                    accessibilityState={{
+                      checked: item().checked,
+                      disabled: !!item().disabled,
+                      expanded: item().submenu?.length ? openSubmenuId() === item().id : undefined
+                    }}
+                    accessibilityLabel={item().label}
+                    class="flex-row items-center"
+                    style={{
+                      gap: 7,
+                      height: 30,
+                      paddingHorizontal: 9,
+                      borderRadius: 3,
+                      backgroundColor: openSubmenuId() === item().id ? token('accent') : 'transparent',
+                      opacity: item().disabled ? 0.48 : 1
+                    }}
+                    hoverStyle={{ backgroundColor: token('accent') }}
+                    focusVisibleStyle={{ backgroundColor: token('chosen') }}
+                    onPress={() => {
+                      const action = item()
+                      if (action.disabled) return
+                      if (action.submenu?.length) {
+                        openSubmenuByKeyboard.set(false)
+                        openSubmenuId.set(openSubmenuId() === action.id ? null : action.id)
+                        return
+                      }
+                      p.close()
+                      action.run()
+                    }}
+                  >
+                    <If when={items().some((row) => row.icon)}>
+                      <View style={{ width: 15, alignItems: 'center', justifyContent: 'center' }}>
+                        <If when={item().icon}>
+                          {(icon) => <Icon name={icon()} tone={item().danger ? 'destructive' : 'soft'} />}
+                        </If>
+                      </View>
+                    </If>
+                    <Text
+                      style={{
+                        flex: 1,
+                        fontSize: 12,
+                        color: token(item().danger ? 'destructive' : 'foreground'),
+                        numberOfLines: 1
+                      }}
+                    >
+                      {item().label}
+                    </Text>
+                    <If when={item().detail}>
+                      {(detail) => (
+                        <Text style={{ fontSize: 10, color: token('muted-foreground'), fontFamily: 'monospace' }}>
+                          {detail()}
+                        </Text>
+                      )}
+                    </If>
+                    <If when={item().checked}>
+                      <Icon name="check" tone="brand" size={14} />
+                    </If>
+                    <If when={item().submenu?.length}>
+                      <Icon name="chevron-right" tone="muted-foreground" size={13} />
+                    </If>
+                  </View>
+                </View>
+              )}
+            </Each>
+            {p.children}
+          </Scroll>
+        </View>
+        {/* 子菜单挂在父菜单 onKeyDown 容器之外作为兄弟节点，避免子菜单方向键冒泡到父菜单导致自身被立刻关闭。 */}
         <If when={activeSubmenu()}>
           {(sub) => (
             <SubmenuOverlay
@@ -537,7 +553,11 @@ export function Menu(p: {
               width={p.width ?? 224}
               keyboard={openSubmenuByKeyboard()}
               closeAll={p.close}
-              closeSubmenu={() => openSubmenuId.set(null)}
+              closeSubmenu={() => {
+                const restoreId = sub().item.id
+                openSubmenuId.set(null)
+                rowRefs.get(restoreId)?.focus()
+              }}
             />
           )}
         </If>

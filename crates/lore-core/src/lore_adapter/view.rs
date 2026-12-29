@@ -109,34 +109,46 @@ pub(super) fn read_repository_view(
     repository_path: &Path,
 ) -> Result<LoreRepositoryView, LoreCommandError> {
     let view_path = repository_view_path(repository_path)?;
-    let exists = view_path.is_file();
-    let content = if exists {
-        let metadata = fs::metadata(&view_path).map_err(|error| {
-            LoreCommandError::new(
+    // 先用 symlink_metadata 拦截符号链接，防止恶意仓库借 `.lore/view` 链接读取仓库外任意文本文件。
+    let (exists, content) = match fs::symlink_metadata(&view_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(LoreCommandError::new(
+                "repository_view_is_link",
+                format!(
+                    "Cannot read view rules because {} is a symbolic link; use a regular view file",
+                    view_path.display()
+                ),
+            ));
+        }
+        Ok(metadata) if metadata.file_type().is_file() => {
+            if metadata.len() > MAX_REPOSITORY_VIEW_BYTES as u64 {
+                return Err(LoreCommandError::new(
+                    "repository_view_too_large",
+                    format!("The view file is too large: {}", view_path.display()),
+                ));
+            }
+            let text = fs::read_to_string(&view_path).map_err(|error| {
+                LoreCommandError::new(
+                    "repository_view_invalid_utf8",
+                    format!(
+                        "The view must be UTF-8 text at {}: {error}",
+                        view_path.display()
+                    ),
+                )
+            })?;
+            (true, text)
+        }
+        Ok(_) => (false, String::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (false, String::new()),
+        Err(error) => {
+            return Err(LoreCommandError::new(
                 "repository_view_read_failed",
                 format!(
                     "Failed to read view metadata from {}: {error}",
                     view_path.display()
                 ),
-            )
-        })?;
-        if metadata.len() > MAX_REPOSITORY_VIEW_BYTES as u64 {
-            return Err(LoreCommandError::new(
-                "repository_view_too_large",
-                format!("The view file is too large: {}", view_path.display()),
             ));
         }
-        fs::read_to_string(&view_path).map_err(|error| {
-            LoreCommandError::new(
-                "repository_view_invalid_utf8",
-                format!(
-                    "The view must be UTF-8 text at {}: {error}",
-                    view_path.display()
-                ),
-            )
-        })?
-    } else {
-        String::new()
     };
     let parsed = parse_repository_view(&content);
     Ok(LoreRepositoryView {
@@ -264,27 +276,29 @@ pub(super) fn build_repository_view_preview_with_dematerialize_paths(
     Ok((preview, dematerialize_paths))
 }
 
-/// 扫描真实 Status，并同时确认用户预览的 Revision 仍是当前锚点。
+/// 以只读方式扫描真实 Status（不获取写令牌、不污染 staged anchor），并确认目标 Revision 仍是当前锚点。
 pub(super) fn ensure_repository_view_can_apply(
     repository_path: &str,
     expected_revision: &str,
 ) -> Result<(), LoreCommandError> {
     let globals = global_args(repository_path)?;
+    let validated_repository_path = lore_revision::util::path::make_absolute_from(
+        globals.repository_path.as_str(),
+        globals.working_directory().map(Path::new),
+    )
+    .map_err(|error| {
+        LoreCommandError::new(
+            "repository_path_unavailable",
+            format!("Failed to normalize repository path for status preflight: {error}"),
+        )
+    })?;
     let result = run_operation("repository.view-status", move |callback| {
-        lore::runtime().block_on(lore::repository::status(
+        repository::run_read_only_repository_status(
+            validated_repository_path,
             globals,
-            LoreRepositoryStatusArgs {
-                staged: 1,
-                scan: 1,
-                check_dirty: 0,
-                reset: 0,
-                sync_point: 0,
-                revision_only: 0,
-                count: 0,
-                paths: LoreArray::default(),
-            },
+            None,
             callback,
-        ))
+        )
     })?;
     ensure_operation_success(&result, "Check repository status before applying the view")?;
     let (current, staged, incoming) = conflict_revision_ids(&result.events).ok_or_else(|| {
@@ -351,16 +365,18 @@ pub(super) fn write_repository_view_temporary(
             "The view path has no parent directory",
         )
     })?;
+    static VIEW_TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let seq = VIEW_TEMP_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let temporary_path = parent.join(format!(
-        ".view.lore-client-{}-{unique}.tmp",
+        ".view.lore-client-{}-{unique}-{seq}.tmp",
         std::process::id()
     ));
     let backup_path = parent.join(format!(
-        ".view.lore-client-{}-{unique}.backup",
+        ".view.lore-client-{}-{unique}-{seq}.backup",
         std::process::id()
     ));
     let mut temporary = OpenOptions::new()

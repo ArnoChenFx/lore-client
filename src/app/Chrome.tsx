@@ -8,7 +8,7 @@ import { DEFAULT_REPOSITORY_ICON_ID, REPOSITORY_ICON_IDS, isRepositoryIconId } f
 import { isRepositoryAccentColor, REPOSITORY_TAB_COLOR_MATRIX, repositoryAccentFromIndex } from '../shared/portable'
 import type { RepositoryIconId } from '../types'
 import { Count, Filter, Icon, Menu, Tool, type MenuItem, type Glyph } from '../ui/Surface'
-import { Hint, type UI } from '../ui/ui'
+import { Hint, type Label, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
 import { References } from '../views/References'
 import { resetLayout } from './Workspace'
@@ -17,6 +17,35 @@ type Top = 'file' | 'view' | 'repository' | 'branch' | 'help'
 const top: Top[] = ['file', 'view', 'repository', 'branch', 'help']
 type Flyout = Top | 'projects' | 'pointers' | 'create'
 const titleLabels = { file: 'files', view: 'view', repository: 'repository', branch: 'branch', help: 'help' } as const
+/** 5×5 调色板与多语言颜色名的一一映射，为每个色块提供可读名称与提示。 */
+const REPOSITORY_TAB_COLOR_LABELS: Record<string, Label> = {
+  '#df5a5a': 'repositoryTabColorRed',
+  '#d87568': 'repositoryTabColorCoral',
+  '#e47a3f': 'repositoryTabColorOrange',
+  '#c8943c': 'repositoryTabColorAmber',
+  '#9b684a': 'repositoryTabColorBrown',
+  '#d6a92f': 'repositoryTabColorGold',
+  '#858d3a': 'repositoryTabColorOlive',
+  '#91b83e': 'repositoryTabColorLime',
+  '#43a866': 'repositoryTabColorGreen',
+  '#36ad84': 'repositoryTabColorEmerald',
+  '#69b99b': 'repositoryTabColorMint',
+  '#4aa7ad': 'repositoryTabColorTeal',
+  '#39b6c8': 'repositoryTabColorCyan',
+  '#3a8395': 'repositoryTabColorOcean',
+  '#4aa1dc': 'repositoryTabColorSky',
+  '#78a4ff': 'repositoryTabColorBlue',
+  '#4f78d1': 'repositoryTabColorCobalt',
+  '#49648f': 'repositoryTabColorNavy',
+  '#5d61c9': 'repositoryTabColorIndigo',
+  '#a277bd': 'repositoryTabColorViolet',
+  '#985bc1': 'repositoryTabColorPurple',
+  '#80517f': 'repositoryTabColorPlum',
+  '#c458b7': 'repositoryTabColorFuchsia',
+  '#df6292': 'repositoryTabColorPink',
+  '#c94e6d': 'repositoryTabColorRose'
+}
+
 /** 按 Tauri 端 4×4 图标矩阵分组，避免窄菜单内折行不齐。 */
 const REPOSITORY_ICON_ROWS: readonly (readonly RepositoryIconId[])[] = Array.from(
   { length: Math.ceil(REPOSITORY_ICON_IDS.length / 4) },
@@ -69,11 +98,13 @@ function RepositoryTabMenu(p: {
     return isRepositoryIconId(icon) ? icon : DEFAULT_REPOSITORY_ICON_ID
   }
   const openCount = () => desk.options().openRoots.length
+  const busy = () => !!desk.busy() || p.ui.state().busy === 'opening'
   const items: MenuItem[] = [
     {
       id: 'tab-close',
       label: t('closeRepositoryTab'),
       icon: 'x',
+      disabled: busy(),
       run: () => {
         p.close()
         p.closePicker?.()
@@ -84,12 +115,11 @@ function RepositoryTabMenu(p: {
       id: 'tab-close-others',
       label: t('closeOtherRepositoryTabs'),
       icon: 'files',
-      disabled: openCount() <= 1,
+      disabled: openCount() <= 1 || busy(),
       run: () => {
         p.close()
         p.closePicker?.()
-        desk.save({ openRoots: [path] })
-        if (desk.root() !== path) void desk.open(path)
+        void desk.closeOtherTabs(path)
       }
     },
     {
@@ -97,6 +127,7 @@ function RepositoryTabMenu(p: {
       label: t('closeAllRepositoryTabs'),
       icon: 'x',
       separate: true,
+      disabled: busy(),
       run: () => {
         p.close()
         p.closePicker?.()
@@ -141,42 +172,47 @@ function RepositoryTabMenu(p: {
               {(row) => (
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                   <Each of={row()} key={(color) => color}>
-                    {(color) => (
-                      <View
-                        role="button"
-                        focusable
-                        testID={'repository-tab-color-' + color().slice(1)}
-                        accessibilityLabel={color()}
-                        accessibilityState={{ checked: customization()?.color === color() }}
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: 9,
-                          backgroundColor: color(),
-                          borderWidth: 1,
-                          borderColor: customization()?.color === color() ? token('foreground') : token('lineStrong'),
-                          outlineWidth: customization()?.color === color() ? 1 : 0,
-                          outlineColor: token('soft'),
-                          outlineOffset: 2
-                        }}
-                        hoverStyle={{
-                          borderColor: token('foreground'),
-                          outlineWidth: 1,
-                          outlineColor: token('focus'),
-                          outlineOffset: 2
-                        }}
-                        focusVisibleStyle={{
-                          borderColor: token('foreground'),
-                          outlineWidth: 1,
-                          outlineColor: token('focus'),
-                          outlineOffset: 2
-                        }}
-                        onPress={() => {
-                          saveRepositoryCustomization(p.ui, path, { color: color() })
-                          p.close()
-                        }}
-                      />
-                    )}
+                    {(color) => {
+                      const labelKey = REPOSITORY_TAB_COLOR_LABELS[color()]
+                      const colorLabel = labelKey ? t(labelKey) : color()
+                      return (
+                        <View
+                          role="button"
+                          focusable
+                          testID={'repository-tab-color-' + color().slice(1)}
+                          accessibilityLabel={colorLabel}
+                          tooltip={<Hint text={colorLabel} />}
+                          accessibilityState={{ checked: customization()?.color === color() }}
+                          style={{
+                            width: 18,
+                            height: 18,
+                            borderRadius: 9,
+                            backgroundColor: color(),
+                            borderWidth: 1,
+                            borderColor: customization()?.color === color() ? token('foreground') : token('lineStrong'),
+                            outlineWidth: customization()?.color === color() ? 1 : 0,
+                            outlineColor: token('soft'),
+                            outlineOffset: 2
+                          }}
+                          hoverStyle={{
+                            borderColor: token('foreground'),
+                            outlineWidth: 1,
+                            outlineColor: token('focus'),
+                            outlineOffset: 2
+                          }}
+                          focusVisibleStyle={{
+                            borderColor: token('foreground'),
+                            outlineWidth: 1,
+                            outlineColor: token('focus'),
+                            outlineOffset: 2
+                          }}
+                          onPress={() => {
+                            saveRepositoryCustomization(p.ui, path, { color: color() })
+                            p.close()
+                          }}
+                        />
+                      )
+                    }}
                   </Each>
                 </View>
               )}
@@ -314,8 +350,10 @@ function Projects(p: {
   const filter = signal('')
   const menuPath = signal<string | null>(null)
   const menuPoint = signal<{ x: number; y: number } | null>(null)
-  const customization = (path: string) =>
-    (desk.options().repositoryTabCustomizations ?? []).find((item) => item.repositoryPath === path)
+  const customMap = computed(
+    () => new Map((desk.options().repositoryTabCustomizations ?? []).map((item) => [item.repositoryPath, item]))
+  )
+  const customization = (path: string) => customMap().get(path)
   const displayName = (path: string) => customization(path)?.name || pathName(path)
   const initialTarget = p.initialRename || null
   if (initialTarget) p.clearInitialRename?.()
@@ -326,12 +364,16 @@ function Projects(p: {
       point = menuPoint()
     return path && point ? { path, point } : null
   })
-  const roots = computed(() =>
-    desk.options().openRoots.filter((path) => path.toLowerCase().includes(filter().trim().toLowerCase()))
-  )
-  const displayColor = (path: string, index: number) => {
+  const roots = computed(() => {
+    const term = filter().trim().toLowerCase()
+    const all = desk.options().openRoots
+    if (!term) return all
+    return all.filter((path) => displayName(path).toLowerCase().includes(term) || path.toLowerCase().includes(term))
+  })
+  const displayColor = (path: string) => {
     const selected = customization(path)?.color
-    return isRepositoryAccentColor(selected) ? selected : repositoryAccentFromIndex(index)
+    const stableIndex = Math.max(0, desk.options().openRoots.indexOf(path))
+    return isRepositoryAccentColor(selected) ? selected : repositoryAccentFromIndex(stableIndex)
   }
   function closeMenu() {
     menuPath.set(null)
@@ -455,7 +497,7 @@ function Projects(p: {
                   width: 7,
                   height: 7,
                   borderRadius: 4,
-                  backgroundColor: displayColor(path(), index())
+                  backgroundColor: displayColor(path())
                 }}
               />
               <Icon name={displayIcon(path())} />
@@ -609,9 +651,20 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
     active.set(active() === menu ? null : menu)
   }
   const root = desk.root
-  const name = () =>
-    (desk.options().repositoryTabCustomizations ?? []).find((item) => item.repositoryPath === root())?.name ||
-    pathName(root())
+  const currentCustomization = computed(() =>
+    (desk.options().repositoryTabCustomizations ?? []).find((item) => item.repositoryPath === root())
+  )
+  const name = () => currentCustomization()?.name || pathName(root())
+  const currentIcon = (): RepositoryIconId => {
+    const customIcon = currentCustomization()?.icon
+    return isRepositoryIconId(customIcon) ? customIcon : DEFAULT_REPOSITORY_ICON_ID
+  }
+  const currentColor = () => {
+    const selectedColor = currentCustomization()?.color
+    if (isRepositoryAccentColor(selectedColor)) return selectedColor
+    const idx = Math.max(0, desk.options().openRoots.indexOf(root()))
+    return repositoryAccentFromIndex(idx)
+  }
   const branch = () => state().workspace?.branch || t('noAttachedBranch')
   const side = () => state().prefs.sidebar
   const pinned = () => controller.configure({ sidebar: !side() })
@@ -942,19 +995,7 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
                     }
                   }}
                 >
-                  <Icon
-                    name={
-                      kind() === 'projects'
-                        ? (() => {
-                            const customIcon = (desk.options().repositoryTabCustomizations ?? []).find(
-                              (item) => item.repositoryPath === root()
-                            )?.icon
-                            return isRepositoryIconId(customIcon) ? customIcon : DEFAULT_REPOSITORY_ICON_ID
-                          })()
-                        : 'git-branch'
-                    }
-                    size={16}
-                  />
+                  <Icon name={kind() === 'projects' ? currentIcon() : 'git-branch'} size={16} />
                   <View class="flex-1">
                     <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
                       {t(kind() === 'projects' ? 'currentRepository' : 'currentBranch')}
@@ -966,14 +1007,7 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
                             height: 7,
                             width: 7,
                             borderRadius: 4,
-                            backgroundColor: (() => {
-                              const selectedColor = (desk.options().repositoryTabCustomizations ?? []).find(
-                                (item) => item.repositoryPath === root()
-                              )?.color
-                              if (isRepositoryAccentColor(selectedColor)) return selectedColor
-                              const idx = Math.max(0, desk.options().openRoots.indexOf(root()))
-                              return repositoryAccentFromIndex(idx)
-                            })()
+                            backgroundColor: currentColor()
                           }}
                         />
                       </If>
@@ -981,11 +1015,7 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
                         class="text-foreground font-semibold"
                         style={{ fontSize: 14, flex: 1, numberOfLines: 1, textOverflow: 'ellipsis' }}
                       >
-                        {kind() === 'projects'
-                          ? (desk.options().repositoryTabCustomizations ?? []).find(
-                              (item) => item.repositoryPath === root()
-                            )?.name || name()
-                          : branch()}
+                        {kind() === 'projects' ? name() : branch()}
                       </Text>
                     </View>
                   </View>
@@ -1155,33 +1185,31 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
   )
 }
 
+function StatusCell(p: { icon: Glyph; text: string; action: () => void; tone?: 'brand' | 'muted-foreground' }) {
+  return (
+    <View
+      class="gap-1 flex-row items-center"
+      role="button"
+      focusable
+      accessibilityLabel={p.text}
+      tooltip={<Hint text={p.text} />}
+      style={{ paddingHorizontal: 9, height: 24, borderRightWidth: 1, borderColor: token('lineSoft') }}
+      onPress={p.action}
+      hoverStyle={{ backgroundColor: token('hover') }}
+      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+    >
+      <Icon name={p.icon} size={12} tone={p.tone ?? 'muted-foreground'} />
+      <Text style={{ fontSize: 10, color: token('soft'), numberOfLines: 1, maxWidth: 295 }}>{p.text}</Text>
+    </View>
+  )
+}
+
 export function StatusBar(p: { ui: UI; pending: string }) {
   const { t, word, desk, state, command } = p.ui
   const remote = () => state().workspace?.remoteState ?? 'local'
   const info = useRead(
     () => true,
     async () => (await p.ui.gateway.call('lore_runtime_info', {})).value as { libraryVersion: string }
-  )
-  const cell = (
-    icon: Glyph,
-    text: string,
-    action: () => void,
-    tone: 'brand' | 'muted-foreground' = 'muted-foreground'
-  ) => (
-    <View
-      class="gap-1 flex-row items-center"
-      role="button"
-      focusable
-      accessibilityLabel={text}
-      tooltip={<Hint text={text} />}
-      style={{ paddingHorizontal: 9, height: 24, borderRightWidth: 1, borderColor: token('lineSoft') }}
-      onPress={action}
-      hoverStyle={{ backgroundColor: token('hover') }}
-      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
-    >
-      <Icon name={icon} size={12} tone={tone} />
-      <Text style={{ fontSize: 10, color: token('soft'), numberOfLines: 1, maxWidth: 295 }}>{text}</Text>
-    </View>
   )
   const conflictLabel = () => {
     const snap = desk.status()
@@ -1199,15 +1227,15 @@ export function StatusBar(p: { ui: UI; pending: string }) {
       style={{ height: 25, backgroundColor: token('input'), borderTopWidth: 1, borderColor: token('border') }}
     >
       <If when={!!desk.root()}>
-        {cell(
-          'git-branch',
-          state().workspace?.branch || t('noAttachedBranch'),
-          () => desk.showOverview('allBranches'),
-          'brand'
-        )}
-        {cell(
-          'cloud',
-          t(
+        <StatusCell
+          icon="git-branch"
+          text={state().workspace?.branch || t('noAttachedBranch')}
+          action={() => desk.showOverview('allBranches')}
+          tone="brand"
+        />
+        <StatusCell
+          icon="cloud"
+          text={t(
             (
               {
                 online: 'remoteAuthorized',
@@ -1216,21 +1244,27 @@ export function StatusBar(p: { ui: UI; pending: string }) {
                 local: 'localMode'
               } as const
             )[remote()]
-          ),
-          () => desk.popup.set({ kind: 'settings', page: 'accounts' })
-        )}
+          )}
+          action={() => desk.popup.set({ kind: 'settings', page: 'accounts' })}
+        />
       </If>
-      {cell(
-        'activity',
-        desk.busy()
-          ? command(desk.busy()!) + ' ' + word('running') + (desk.progress() ? ' · ' + desk.progress() : '')
-          : p.pending || t('idle'),
-        () => desk.popup.set({ kind: 'activity' })
-      )}
+      <StatusCell
+        icon="activity"
+        text={
+          desk.busy()
+            ? command(desk.busy()!) + ' ' + word('running') + (desk.progress() ? ' · ' + desk.progress() : '')
+            : p.pending || t('idle')
+        }
+        action={() => desk.popup.set({ kind: 'activity' })}
+      />
       <View class="flex-1" />
       <If when={!!desk.root()}>
-        {cell('database', t('storeIsManagedByLoreCore'), () => desk.popup.set({ kind: 'tools' }))}
-        {cell('lock-keyhole', conflictLabel(), () => desk.activate('changes'))}
+        <StatusCell
+          icon="database"
+          text={t('storeIsManagedByLoreCore')}
+          action={() => desk.popup.set({ kind: 'tools' })}
+        />
+        <StatusCell icon="lock-keyhole" text={conflictLabel()} action={() => desk.activate('changes')} />
       </If>
       <Text style={{ fontSize: 10, color: token('muted-foreground'), paddingHorizontal: 10 }}>
         {'Lore Core ' + (info.value()?.libraryVersion ?? t('checking'))}

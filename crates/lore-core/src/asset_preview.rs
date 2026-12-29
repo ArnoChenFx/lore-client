@@ -1564,7 +1564,10 @@ fn parse_uncompressed_blender_from_reader(
             } else {
                 i64::from_be_bytes(raw)
             };
-            value.max(0) as u64
+            if value < 0 {
+                return Err(AssetPreviewError::invalid("Blender", "negative block size"));
+            }
+            value as u64
         } else {
             let raw: [u8; 4] = block_header[4..8].try_into().unwrap();
             if header.little_endian {
@@ -1668,7 +1671,7 @@ fn parse_uncompressed_blender(bytes: &[u8]) -> Result<ParsedAssetPreview, AssetP
         //   [12]     字节序 ('v' = LE, 'V' = BE)
         //   [13..17) Blender 版本 4 位 ASCII (如 "0502")
         let header_len = ((bytes[7] - b'0') as usize) * 10 + ((bytes[8] - b'0') as usize);
-        if bytes.len() < header_len {
+        if header_len < 17 || bytes.len() < header_len {
             return Err(AssetPreviewError::invalid(
                 "Blender",
                 "new header is truncated",
@@ -1775,7 +1778,13 @@ fn parse_uncompressed_blender(bytes: &[u8]) -> Result<ParsedAssetPreview, AssetP
                 i64::from_be_bytes(raw_nr)
             };
             position += 8;
-            (len.max(0) as usize, nr.max(0) as u64)
+            if len < 0 || nr < 0 {
+                return Err(AssetPreviewError::invalid(
+                    "Blender",
+                    "negative block length",
+                ));
+            }
+            (len as usize, nr as u64)
         } else {
             // BHead：len(4) + ptr(4|8) + SDNAnr(4) + nr(4)
             let block_remainder = 4 + pointer_size + 4 + 4;
@@ -2149,14 +2158,7 @@ pub fn prepare_preview_payload(
         normalize_tga_preview_header(&mut bytes);
     }
 
-    // 为 EXR 回退保留原始字节副本（image crate 会取得 Cursor 所有权）。
-    let exr_fallback = if source_format == image::ImageFormat::OpenExr {
-        Some(bytes.clone())
-    } else {
-        None
-    };
-
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), source_format);
+    let mut reader = image::ImageReader::with_format(Cursor::new(bytes.as_slice()), source_format);
     reader.limits(image_preview_limits());
     let file_name = path
         .file_name()
@@ -2167,11 +2169,11 @@ pub fn prepare_preview_payload(
         Ok(img) => img,
         Err(error) => {
             // image crate 的 EXR 解码器不支持单通道 Y（亮度）图像；
-            // 退回到 exr crate 直接读取并将 Y 复制到 RGB。
+            // 退回到 exr crate 直接读取并将 Y 复制到 RGB，直接复用原始切片避免无条件拷贝。
             if source_format == image::ImageFormat::OpenExr
                 && error.to_string().contains("non-deep rgb channels")
             {
-                decode_exr_single_channel(exr_fallback.as_deref().unwrap_or_default(), &file_name)?
+                decode_exr_single_channel(&bytes, &file_name)?
             } else {
                 return Err(AssetPreviewError::decode_failed(format!(
                     "Failed to decode texture preview {file_name}: {error}"
@@ -2319,15 +2321,28 @@ fn normalize_tga_preview_header(bytes: &mut [u8]) {
     bytes[IMAGE_DESCRIPTOR_OFFSET] &= !ATTRIBUTE_BITS_MASK;
 }
 
-/// 将解码后的 `DynamicImage` 重编码为 PNG 载荷。
+/// 将解码后的 `DynamicImage` 重编码为快速压缩的 PNG 载荷。
+/// 超大尺寸纹理在此阶段提前按预览上限缩放，避免在原生扩展侧再次完整解码重编。
 fn encode_texture_preview_png(
     image: image::DynamicImage,
 ) -> Result<(&'static str, Vec<u8>), AssetPreviewError> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder as _;
+
+    const MAX_PREVIEW_EDGE: u32 = 1800;
+    let image = if image.width().max(image.height()) > MAX_PREVIEW_EDGE {
+        image.thumbnail(MAX_PREVIEW_EDGE, MAX_PREVIEW_EDGE)
+    } else {
+        image
+    };
+    let rgba = image.into_rgba8();
     let mut png_bytes = Vec::new();
-    image
-        .write_to(
-            &mut std::io::Cursor::new(&mut png_bytes),
-            image::ImageFormat::Png,
+    PngEncoder::new_with_quality(&mut png_bytes, CompressionType::Fast, FilterType::Sub)
+        .write_image(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
         )
         .map_err(|error| {
             AssetPreviewError::encode_failed(format!(
@@ -2345,6 +2360,38 @@ fn decode_exr_single_channel(
 ) -> Result<image::DynamicImage, AssetPreviewError> {
     use exr::image::read::image::ReadLayers as _;
     use exr::image::read::layers::ReadChannels as _;
+
+    // 必须先解析 EXR 元数据并校验尺寸与通道内存预算，防止高压缩恶意 EXR 在解码阶段触发 OOM。
+    let meta =
+        exr::meta::MetaData::read_from_buffered(std::io::BufReader::new(Cursor::new(bytes)), false)
+            .map_err(|error| {
+                AssetPreviewError::decode_failed(format!(
+                    "Failed to read EXR header for {file_name}: {error}"
+                ))
+            })?;
+    let first_header = meta
+        .headers
+        .iter()
+        .find(|header| !header.deep)
+        .ok_or_else(|| {
+            AssetPreviewError::decode_failed(format!(
+                "EXR image {file_name} has no supported non-deep layer"
+            ))
+        })?;
+    let header_size = first_header.layer_size;
+    let header_width = u32::try_from(header_size.width()).map_err(|_| {
+        AssetPreviewError::decode_failed(format!("EXR image {file_name} width exceeds limits"))
+    })?;
+    let header_height = u32::try_from(header_size.height()).map_err(|_| {
+        AssetPreviewError::decode_failed(format!("EXR image {file_name} height exceeds limits"))
+    })?;
+    let channel_bytes_per_pixel = first_header.channels.list.len().saturating_mul(4).max(16);
+    ensure_decoded_image_allocation(
+        header_width,
+        header_height,
+        channel_bytes_per_pixel,
+        file_name,
+    )?;
 
     // 使用 exr 的 builder API 读取第一个非 Deep 图层的所有通道。
     let exr_image = exr::image::read::read()
@@ -3296,5 +3343,26 @@ mod tests {
             result.is_none(),
             "non-PCK content with .pck extension should return None"
         );
+    }
+
+    #[test]
+    fn blender_new_header_rejects_short_header_len_and_negative_block_size() {
+        // 声明头部长度小于 17 字节时必须拒绝，避免把头部当成块头重复解析。
+        let short_header = b"BLENDER12-01v0500";
+        assert!(parse_uncompressed_blender(short_header).is_err());
+
+        // LargeBHead8 中负数块长度必须拒绝，不得静默归零或绕过边界检查。
+        let mut neg_block = b"BLENDER17-01v0500".to_vec();
+        neg_block.extend_from_slice(b"OB\0\0");
+        neg_block.extend_from_slice(&0u32.to_le_bytes()); // SDNAnr
+        neg_block.extend_from_slice(&0u64.to_le_bytes()); // old ptr
+        neg_block.extend_from_slice(&(-16i64).to_le_bytes()); // negative len
+        neg_block.extend_from_slice(&1i64.to_le_bytes()); // nr
+        assert!(parse_uncompressed_blender(&neg_block).is_err());
+        assert!(parse_uncompressed_blender_from_reader(
+            neg_block.len() as u64,
+            &mut Cursor::new(&neg_block)
+        )
+        .is_err());
     }
 }

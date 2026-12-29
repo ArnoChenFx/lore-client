@@ -31,4 +31,15 @@ describe('CSV preview parsing', () => {
     expect(table.truncatedRows).toBe(true)
     expect(table.truncatedCols).toBe(true)
   })
+
+  it('stops scanning immediately once the row limit is exceeded', () => {
+    const hugeTail = 'x,y\n'.repeat(10000)
+    const table = parseCsvPreview(`h1,h2\nr1,r2\n${hugeTail}`, 2, 4)
+    expect(table.rows).toEqual([
+      ['h1', 'h2'],
+      ['r1', 'r2']
+    ])
+    expect(table.truncatedRows).toBe(true)
+    expect(table.truncatedCols).toBe(false)
+  })
 })

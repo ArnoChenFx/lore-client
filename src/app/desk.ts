@@ -189,6 +189,27 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     return launchableTools(options(), mode, detectedTools())
   }
   const authorNames = signal(new Map<string, string>())
+  // 记录当前仓库 .lore/config.toml 中显式配置的提交身份，供本地更改提交栏按“仓库 > 客户端默认”真实优先级展示。
+  const repositoryIdentity = signal('')
+  let identityTicket = 0
+  async function loadRepositoryIdentity(targetRoot = root()) {
+    const ticket = ++identityTicket
+    if (!targetRoot) {
+      repositoryIdentity.set('')
+      return
+    }
+    try {
+      const { events } = await gateway.call('lore_repository_config_get', {
+        repositoryPath: targetRoot,
+        key: 'identity'
+      })
+      if (disposed || ticket !== identityTicket || root() !== targetRoot) return
+      const value = events.find((e) => e.tagName === 'repositoryConfigValue')?.data.value
+      repositoryIdentity.set(typeof value === 'string' ? value.trim() : '')
+    } catch {
+      if (!disposed && ticket === identityTicket && root() === targetRoot) repositoryIdentity.set('')
+    }
+  }
   let authorTicket = 0
   // 缓存以仓库和当前绑定账户为作用域，不能使用当前提交身份回填历史作者。
   async function authors() {
@@ -218,10 +239,11 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         workspace.remoteState === 'online' ? 'lore_auth_user_info' : 'lore_auth_repository_local_user_info'
       const { events } = await gateway.call(command, { repositoryPath: workspace.root, userIds: ids })
       if (disposed || authorTicket !== request || root() !== workspace.root) return
+      const idSet = new Set(ids)
       const authors = events
         .filter((e) => e.tagName === 'authUserInfo')
         .map((e) => ({ userId: readString(e.data.id), displayName: readString(e.data.name) }))
-        .filter((item) => ids.includes(item.userId) && item.displayName && item.displayName !== item.userId)
+        .filter((item) => idSet.has(item.userId) && item.displayName && item.displayName !== item.userId)
       for (const item of authors) names.set(item.userId, item.displayName)
       authorNames.set(names)
       if (authors.length) await gateway.device('lore_revision_author_cache_store', [key, authors])
@@ -394,8 +416,15 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       }
     }
   }
+  let idleDrainTick = 0
   const timer = setInterval(() => {
-    if (busy() || watching || subscription) drain()
+    if (busy() || watching) {
+      idleDrainTick = 0
+      drain()
+    } else if (subscription) {
+      idleDrainTick = (idleDrainTick + 1) % 3
+      if (idleDrainTick === 0) drain()
+    }
   }, 180)
   function statusFingerprint(snapshot: StatusSnapshot | null): string {
     if (!snapshot) return ''
@@ -417,24 +446,39 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       ])
     ])
   }
+  let lastStatusFingerprint = ''
+  function setStatusSnapshot(next: StatusSnapshot | null): boolean {
+    const nextFp = statusFingerprint(next)
+    if (next !== null && nextFp === lastStatusFingerprint && status() !== null) return false
+    lastStatusFingerprint = nextFp
+    status.set(next)
+    return true
+  }
   let quietScanInFlight = false
+  let pendingForceReloadPreview = false
   /** 后台静默扫描工作区状态：仅在磁盘变更实际变化或窗口重新获得焦点时更新状态与预览 epoch，避免打断当前交互。 */
   async function scanQuiet(scanOptions?: { forceReloadPreview?: boolean }) {
     const path = root()
-    if (!path || disposed || busy() || loading() || popup() || quietScanInFlight) return
+    if (!path || disposed || busy() || loading() || popup()) return
+    if (quietScanInFlight) {
+      // 若窗口重新聚焦的强制刷新恰好遇上在途轮询，记下标记待本次扫描结束立即补刷预览，不丢失焦点刷新。
+      if (scanOptions?.forceReloadPreview) pendingForceReloadPreview = true
+      return
+    }
     quietScanInFlight = true
     const ticket = sequence
     try {
       const next = await gateway.status(path)
       if (ticket !== sequence || path !== root() || disposed || busy()) return
-      const changed = statusFingerprint(status()) !== statusFingerprint(next)
+      const shouldForce = Boolean(scanOptions?.forceReloadPreview || pendingForceReloadPreview)
+      pendingForceReloadPreview = false
+      const changed = setStatusSnapshot(next)
       if (changed) {
-        status.set(next)
         conflictByRoot.set(path, Boolean(next.conflict))
         syncCommitDrafts()
         epoch.update((n) => n + 1)
         if (next.conflict && tab() !== 'changes') activate('changes')
-      } else if (scanOptions?.forceReloadPreview && (tab() === 'changes' || tab() === 'browse')) {
+      } else if (shouldForce && (tab() === 'changes' || tab() === 'browse')) {
         // 已修改文件在外部编辑器中再次保存时，路径与状态不变但正文已变；窗口切回前景时刷新 Diff / 文件预览。
         epoch.update((n) => n + 1)
       }
@@ -442,6 +486,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       // 后台自动扫描遇到瞬时磁盘占用或仓库关闭时静默忽略，不打断用户当前界面。
     } finally {
       quietScanInFlight = false
+      pendingForceReloadPreview = false
     }
   }
   async function scan() {
@@ -453,9 +498,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       const next = await gateway.status(path)
       if (id !== sequence || path !== root() || disposed) return
       // 状态指纹未变化时复用已有快照，避免未变更列表重建与滚动条跳动。
-      if (statusFingerprint(status()) !== statusFingerprint(next)) {
-        status.set(next)
-      }
+      setStatusSnapshot(next)
       conflictByRoot.set(path, Boolean(next.conflict))
       syncCommitDrafts()
       if (next.conflict && tab() !== 'changes') activate('changes')
@@ -473,6 +516,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (root() !== current || disposed) return
     epoch.update((n) => n + 1)
     void authors()
+    void loadRepositoryIdentity(current)
     void watch()
     return scan()
   }
@@ -484,12 +528,15 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     const workspace = state().workspace
     if (!workspace || workspace === previous) return
     ++sequence
-    status.set(null)
+    loading.set(false)
+    setStatusSnapshot(null)
     fileFocus.set('')
     popup.set(null)
     showingPicker.set(false)
     authorNames.set(new Map())
+    repositoryIdentity.set('')
     void authors()
+    void loadRepositoryIdentity(workspace.root)
     const key = workspace.root
     const { openRoots, recentRoots, view } = options()
     save({
@@ -503,7 +550,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     await scan()
   }
   async function closeTab(path: string) {
-    if (busy()) return
+    if (!path || busy() || state().busy === 'opening') return
     const roots = options().openRoots.filter((item) => item !== path)
     conflictByRoot.delete(path)
     save({ openRoots: roots })
@@ -512,22 +559,35 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       return
     }
     controller.close()
-    status.set(null)
-    syncCommitDrafts(roots)
     ++sequence
+    loading.set(false)
+    setStatusSnapshot(null)
+    repositoryIdentity.set('')
+    syncCommitDrafts(roots)
     const next = roots.at(-1)
     controller.configure({ lastRoot: next ?? null })
     if (next) await open(next)
     else void watch()
   }
+  async function closeOtherTabs(path: string) {
+    if (!path || busy() || state().busy === 'opening') return
+    for (const key of [...conflictByRoot.keys()]) {
+      if (key !== path) conflictByRoot.delete(key)
+    }
+    save({ openRoots: [path] })
+    syncCommitDrafts([path])
+    if (root() !== path) await open(path)
+  }
   function closeAllTabs() {
-    if (busy()) return
+    if (busy() || state().busy === 'opening') return
     conflictByRoot.clear()
     save({ openRoots: [] })
     controller.close()
-    status.set(null)
-    syncCommitDrafts([])
     ++sequence
+    loading.set(false)
+    setStatusSnapshot(null)
+    repositoryIdentity.set('')
+    syncCommitDrafts([])
     controller.configure({ lastRoot: null })
     void watch()
   }
@@ -588,13 +648,16 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       !(('request' in args && args.request.action === 'info') || ('heal' in args && !args.heal))
     const start = Date.now()
     if (mutates) track(command, 'queued', owner, start)
+    // 先消费残留的后台事件，再清空本次操作的 error / notice，防止旧 reauth 事件污染本次操作结果。
+    drain()
     error.set('')
     notify(null)
     progress.set('')
-    drain()
     busy.set(command)
     const prior = status()?.conflict
     if (mutates) track(command, 'running', owner, start)
+    let openAfterFinish: string | null = null
+    let resultToReturn: NativeResult | undefined
     try {
       const response = await gateway.call(command, args, confirmed, (id) => {
         activeRequest = id
@@ -707,9 +770,9 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         }
       }
       if (typeof target === 'string' && target) {
-        busy.set(null)
-        await open(target)
+        openAfterFinish = target
       }
+      resultToReturn = response
       return response
     } catch (e) {
       const code = failure(e)
@@ -721,6 +784,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
           const latest = await refresh()
           if (!prior && latest?.conflict) {
             activate('changes')
+            fileFocus.set(latest.changes.find((file) => file.conflictUnresolved)?.id ?? '')
             error.set('')
             notify('conflictChanged')
           } else error.set(code)
@@ -732,7 +796,12 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       busy.set(null)
       authUrl.set(null)
       progress.set('')
+      // Clone / Initialize 完成后把自动打开仓库放到清理写锁之后执行，防止 finally 覆盖并发操作状态。
+      if (openAfterFinish && !disposed) {
+        void open(openAfterFinish)
+      }
     }
+    return resultToReturn
   }
   /** 只为设置页保留确认下方的原表单。保存的是面板入口引用，表单和输入内容始终留在组件内存中。
    * 取消时原样恢复，确认后销毁表单并重新读数据，不把草稿写入持久化偏好。 */
@@ -771,9 +840,11 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     }
     return execute(staged ? 'lore_unstage' : 'lore_stage', { repositoryPath: root(), paths })
   }
-  /** 取消二次确认时回到用户发起操作的分类，避免把整个设置窗口一并关闭。 */
-  function closePanel() {
+  /** 取消二次确认时回到用户发起操作的分类，避免把整个设置窗口一并关闭；
+   * 传入 expected 时仅当当前弹层仍为同一对象才关闭，防止 Dialog onCancel + onOpenChange 双重关闭两层。 */
+  function closePanel(expected?: Popup) {
     const panel = popup()
+    if (expected && panel !== expected) return
     popup.set(panel?.kind === 'confirm' && panel.root === root() ? (panel.parent ?? null) : null)
   }
   /** 提交与推送是两次独立的写入。提交后重新检查当前仓库、分支与冲突，再展示推送确认。
@@ -842,6 +913,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     revisionSelection,
     committed,
     authorNames,
+    repositoryIdentity,
+    loadRepositoryIdentity,
     status,
     tab,
     overview,
@@ -868,6 +941,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     activate,
     open,
     closeTab,
+    closeOtherTabs,
     closeAllTabs,
     scan,
     scanQuiet,

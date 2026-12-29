@@ -341,15 +341,46 @@ pub async fn lore_auth_repository_contexts_refresh(
 
 /// 清除 `lore-transport` 进程级授权负缓存（5 分钟 `AUTHZ_CACHE::Refused`）。
 ///
-/// 当用户在创建远端仓库前保存了 `remote_url`（或切换仓库绑定账户）时，前置状态探测
-/// 可能因远端仓库尚不存在或匿名访问被拒而写入 5 分钟负缓存，导致随后创建远端并推送
-/// 持续报 `NotAuthenticated` / `NotAuthorized`。
+/// 当用户在创建远端仓库前保存了 `remote_url`（或切换仓库绑定账户 / 恢复自动选择）时，
+/// 前置状态探测可能已以具体账户 `user_id` 写入 5 分钟负缓存。当传入为空（自动选择账户）
+/// 时必须收集绑定表与本地凭据中的所有已知 `user_id` 逐一清理，避免只清 `""` 零命中。
 pub(super) fn clear_cached_auth_refusals(identity: &str) {
-    let identity = identity.trim().to_owned();
+    let mut targets = BTreeSet::new();
+    let trimmed = identity.trim();
+    if !trimmed.is_empty() {
+        targets.insert(trimmed.to_owned());
+    } else {
+        if let Ok(bindings) = auth_account_bindings().lock() {
+            for account in bindings.values() {
+                let uid = account.user_id.trim();
+                if !uid.is_empty() {
+                    targets.insert(uid.to_owned());
+                }
+            }
+        }
+        if let Ok(result) = run_operation("auth.list.clear-refusals", move |callback| {
+            lore::runtime().block_on(lore::auth::list(
+                LoreGlobalArgs::default(),
+                LoreAuthListArgs { with_token: 0 },
+                callback,
+            ))
+        }) {
+            for event in &result.events {
+                if event["tagName"] == "authIdentity" {
+                    if let Some(uid) = event["data"]["userId"].as_str() {
+                        let uid = uid.trim();
+                        if !uid.is_empty() {
+                            targets.insert(uid.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    targets.insert(String::new());
     lore::runtime().block_on(async move {
-        lore_transport::auth::exchange::forget_refusals(&identity).await;
-        if !identity.is_empty() {
-            lore_transport::auth::exchange::forget_refusals("").await;
+        for target in targets {
+            lore_transport::auth::exchange::forget_refusals(&target).await;
         }
     });
 }

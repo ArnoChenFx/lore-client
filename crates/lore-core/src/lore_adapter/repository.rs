@@ -714,10 +714,14 @@ pub async fn lore_repository_config_update(
 ) -> Result<RepositoryConfiguration, LoreCommandError> {
     run_lore_task(operation_context, move || {
         let repository_path = validate_repository_path(&repository_path)?;
-        // 先释放可能仍由 30 秒 keep-alive 保留的 RepositoryContext；否则紧随其后的
-        // Status/Push 可能继续沿用修改前的 remote_url 或 identity。
+        // 先完成配置原子落盘，再释放 keep-alive RepositoryContext 与授权负缓存，
+        // 避免并发只读请求在写盘前重新打开并缓存旧配置。
+        let updated = update_repository_configuration(&repository_path, &identity, &remote_url)?;
         release_repository_cache(&repository_path)?;
-        update_repository_configuration(&repository_path, &identity, &remote_url)
+        let bound_identity = bound_auth_identity(&repository_path)?.unwrap_or_default();
+        super::auth::clear_cached_auth_refusals(&bound_identity);
+        lore_revision::interface::drop_connections();
+        Ok(updated)
     })
     .await
 }
@@ -728,7 +732,8 @@ pub async fn lore_repository_view_get(
     repository_path: String,
 ) -> Result<LoreRepositoryView, LoreCommandError> {
     run_lore_task(operation_context, move || {
-        read_repository_view(Path::new(&repository_path))
+        let repository_path = validate_repository_path(&repository_path)?;
+        read_repository_view(&repository_path)
     })
     .await
 }
@@ -872,6 +877,30 @@ pub(super) fn normalize_unstaged_structural_status(
 
 /// 为工作区 Status 文件事件补充稳定的内容分类。
 ///
+/// 进程级工作区文件内容分类缓存（以规范路径为键，附带文件长度与修改时间戳校验）。
+/// 2.5 秒自动轮询期间未变化的文件直接命中缓存，避免反复重读数千个未暂存文件的 64 KiB 样本。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CachedClassificationEntry {
+    len: u64,
+    modified_nanos: u128,
+    classification: FileContentClassification,
+}
+
+const MAX_CLASSIFICATION_CACHE_ENTRIES: usize = 8_192;
+
+fn workspace_classification_cache() -> &'static Mutex<HashMap<PathBuf, CachedClassificationEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedClassificationEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn metadata_modified_nanos(metadata: &fs::Metadata) -> Option<u128> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+}
+
 /// 只有未暂存文件才能用当前工作区正文作为权威来源；Stage 内容属于独立不可变快照，
 /// 直接读取同路径工作区文件会在“暂存后继续修改”时得到错误结论，因此暂存项保持
 /// `unknown/deferred`，等主要选择加载真实 Lore Diff 后再收敛。
@@ -904,17 +933,49 @@ pub(super) fn enrich_workspace_status_content_classification(
         {
             let classification =
                 validate_workspace_file_in_root(root, path).and_then(|absolute_path| {
-                    fs::File::open(&absolute_path)
-                        .and_then(|mut file| {
-                            let size = file.metadata()?.len();
-                            classify_file_content(&mut file, size, &mut sample)
-                        })
+                    let metadata = fs::metadata(&absolute_path).map_err(|error| {
+                        LoreCommandError::new(
+                            "workspace_content_classification_unavailable",
+                            format!("Failed to inspect workspace file {path}: {error}"),
+                        )
+                    })?;
+                    let size = metadata.len();
+                    let modified_nanos = metadata_modified_nanos(&metadata);
+                    if let Some(modified_nanos) = modified_nanos {
+                        if let Ok(cache) = workspace_classification_cache().lock() {
+                            if let Some(entry) = cache.get(&absolute_path) {
+                                if entry.len == size && entry.modified_nanos == modified_nanos {
+                                    return Ok(entry.classification);
+                                }
+                            }
+                        }
+                    }
+                    let classified = fs::File::open(&absolute_path)
+                        .and_then(|mut file| classify_file_content(&mut file, size, &mut sample))
                         .map_err(|error| {
                             LoreCommandError::new(
                                 "workspace_content_classification_unavailable",
                                 format!("Failed to sample workspace file {path}: {error}"),
                             )
-                        })
+                        })?;
+                    if let Some(modified_nanos) = modified_nanos {
+                        if let Ok(mut cache) = workspace_classification_cache().lock() {
+                            if cache.len() >= MAX_CLASSIFICATION_CACHE_ENTRIES
+                                && !cache.contains_key(&absolute_path)
+                            {
+                                cache.clear();
+                            }
+                            cache.insert(
+                                absolute_path,
+                                CachedClassificationEntry {
+                                    len: size,
+                                    modified_nanos,
+                                    classification: classified,
+                                },
+                            );
+                        }
+                    }
+                    Ok(classified)
                 });
             classification.unwrap_or_else(|error| {
                 log::debug!(
@@ -1308,7 +1369,7 @@ fn promote_unique_status_moves(
 /// 绑定到 `RepositoryWriteToken`，因此这里重建最小公开执行边界：继续使用绑定账户、
 /// Lore EventDispatcher、结构化错误与 End/Complete 生命周期，只把仓库访问模式固定为
 /// `ReadOnly`。扫描产生的临时 dirty 标记随内存 State 释放，不会写回 staged anchor。
-fn run_read_only_repository_status(
+pub(super) fn run_read_only_repository_status(
     repository_path: PathBuf,
     globals: LoreGlobalArgs,
     paths: Option<Vec<lore_revision::util::path::RelativePath>>,

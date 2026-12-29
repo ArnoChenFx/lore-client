@@ -6,13 +6,78 @@ import type { LoreTag } from '../types'
 import { Filter, Icon, Tool } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
 
+function formatTagTime(stamp: number | null | undefined) {
+  if (stamp == null) return '—'
+  const raw = nativeTimestamp(stamp)
+  return raw.length >= 16 ? raw.slice(5, 16).replace('-', '/') : raw
+}
+
+const TAG_COLUMN_FLEX = [3, 2, 3, 2] as const
+
+/** 标签表头与数据行共享列宽与分割线，以独立组件维持虚拟列表单元格复用。 */
+function TagRowCells(p: { ui: UI; tag?: LoreTag }) {
+  const { t } = p.ui
+  return (
+    <Each of={TAG_COLUMN_FLEX}>
+      {(flex, i) => {
+        const text = () => {
+          const tag = p.tag
+          if (!tag) return t((['tags', 'target', 'description', 'updated'] as const)[i()])
+          const idx = i()
+          if (idx === 0) return tag.name
+          if (idx === 1) return tag.branch
+          if (idx === 2) return tag.message || t('noTagDescription')
+          return formatTagTime(tag.updatedAt)
+        }
+        return (
+          <View
+            class="px-2 justify-center"
+            style={{
+              flex: flex(),
+              height: '100%',
+              minWidth: 0,
+              borderLeftWidth: i() === 0 ? 0 : 1,
+              borderColor: token('border'),
+              gap: 4
+            }}
+          >
+            <Text
+              style={{
+                fontSize: p.tag ? 12 : 11,
+                color: token(p.tag ? 'foreground' : 'muted-foreground'),
+                fontWeight: p.tag && i() === 0 ? '600' : '400',
+                numberOfLines: 1,
+                textOverflow: 'ellipsis'
+              }}
+            >
+              {text()}
+            </Text>
+            <If when={Boolean(p.tag) && i() < 2}>
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: token('muted-foreground'),
+                  fontFamily: i() === 1 ? 'monospace' : undefined,
+                  numberOfLines: 1
+                }}
+              >
+                {i() === 0 ? t('repositorySharedMetadata') : p.tag?.revision.slice(0, 8)}
+              </Text>
+            </If>
+          </View>
+        )
+      }}
+    </Each>
+  )
+}
+
 /** 总览是临时的第四个工作区标签。浏览指针只更新检查器；检出需要双击或上下文菜单。 */
 export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
   const { desk, controller, t, state, word } = p.ui
   const search = signal(''),
     selected = signal('')
   const branchMenuAnchors = new Map<string, ViewRef>()
-  const ws = () => state().workspace
+  const ws = computed(() => state().workspace)
   const visible = (name: string) => name.toLowerCase().includes(search().trim().toLowerCase())
   const visibleTag = (tag: LoreTag) => {
     const term = search().trim().toLowerCase()
@@ -158,58 +223,6 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
       </View>
     )
   }
-  function formatTagTime(stamp: number | null | undefined) {
-    if (stamp == null) return '—'
-    const raw = nativeTimestamp(stamp)
-    return raw.length >= 16 ? raw.slice(5, 16).replace('-', '/') : raw
-  }
-  // 表头和数据行共用完全相同的比例和边框。长内容只截断本列，选中背景不覆盖列线。
-  function tagCells(tag?: LoreTag) {
-    const data = tag
-      ? [tag.name, tag.branch, tag.message || t('noTagDescription'), formatTagTime(tag.updatedAt)]
-      : [t('tags'), t('target'), t('description'), t('updated')]
-    return (
-      <Each of={data} key="index">
-        {(text, i) => (
-          <View
-            class="px-2 justify-center"
-            style={{
-              flex: [3, 2, 3, 2][i()],
-              height: '100%',
-              minWidth: 0,
-              borderLeftWidth: i() === 0 ? 0 : 1,
-              borderColor: token('border'),
-              gap: 4
-            }}
-          >
-            <Text
-              style={{
-                fontSize: tag ? 12 : 11,
-                color: token(tag ? 'foreground' : 'muted-foreground'),
-                fontWeight: tag && i() === 0 ? '600' : '400',
-                numberOfLines: 1,
-                textOverflow: 'ellipsis'
-              }}
-            >
-              {text()}
-            </Text>
-            <If when={tag && i() < 2}>
-              <Text
-                style={{
-                  fontSize: 10,
-                  color: token('muted-foreground'),
-                  fontFamily: i() === 1 ? 'monospace' : undefined,
-                  numberOfLines: 1
-                }}
-              >
-                {i() === 0 ? t('repositorySharedMetadata') : tag?.revision.slice(0, 8)}
-              </Text>
-            </If>
-          </View>
-        )}
-      </Each>
-    )
-  }
   return (
     <View class="flex-1">
       <View
@@ -282,7 +295,7 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
           class="flex-row"
           style={{ height: 30, borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('subtle') }}
         >
-          {tagCells()}
+          <TagRowCells ui={p.ui} />
         </View>
         <If
           when={tags().length > 0}
@@ -323,14 +336,19 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
                 focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
                 onPress={(e) => {
                   locate(tag().id, tag().revision)
-                  if (e.clickCount === 2) desk.activate('history')
+                  if (e.clickCount === 2) {
+                    desk.activate('history')
+                    if (!ws()?.entries.some((entry) => entry.revision === tag().revision)) {
+                      void controller.browse(tag().revision)
+                    }
+                  }
                 }}
                 onContextMenu={(e) => {
                   selected.set(tag().id)
                   desk.context({ tag: tag() }, e.pagePosition)
                 }}
               >
-                {tagCells(tag())}
+                <TagRowCells ui={p.ui} tag={tag()} />
               </View>
             )}
           </List>

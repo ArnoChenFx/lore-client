@@ -6,7 +6,7 @@ import type { NativeCalls } from '../services/lore/nativeCalls'
 import type { Command, NativeResult } from '../services/lore/nativeGateway'
 import { requiresConfirmation } from '../services/lore/nativeGateway'
 import { Icon, type Glyph } from '../ui/Glyph'
-import type { UI } from '../ui/ui'
+import { reason, type UI } from '../ui/ui'
 import { Caption } from './Shared'
 
 export function SectionTitle(p: {
@@ -84,7 +84,7 @@ export function Box(p: {
 export function Empty(p: { icon: Glyph; title: string; hint: string }) {
   return (
     <View class="gap-1 items-center" style={{ paddingVertical: 86 }}>
-      <Icon size={22} name={p.icon} tone="brand" />
+      <Icon size={22} name={p.icon} tone="muted-foreground" />
       <Caption text={p.title} strong />
       <Caption text={p.hint} muted />
     </View>
@@ -98,7 +98,9 @@ export function Problem(p: { ui: UI; code?: string }) {
     >
       <Icon name="triangle-alert" tone="destructive" />
       <Text style={{ fontSize: 11, color: token('destructive'), flex: 1 }}>
-        {p.ui.word('unavailable') + (p.code ? ' · ' + p.code : '')}
+        {p.code
+          ? p.ui.fmt('status.nativeFailure', { reason: p.ui.t(reason(p.code)), code: p.code })
+          : p.ui.word('unavailable')}
       </Text>
     </View>
   )

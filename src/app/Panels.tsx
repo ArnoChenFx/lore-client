@@ -214,6 +214,14 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
     if (ws && !palette) {
       // 全局搜索在空输入时展示居中引导空态，不倾倒 150 条混合记录（对齐 Tauri SearchDialog）。
       if (!term) return items
+      const noMsg = t('nativeNoMessage')
+      const revBadge = t('revisions')
+      const branchBadge = t('branches')
+      const tagBadge = t('tags')
+      const wsBadge = t('workspace')
+      const inspectorDesc = t('revisionInspector')
+      const changesBadge = t('changes')
+      const repoLabel = word('repositories')
       const go = (id: string) => {
         const entry = ws.entries.find((row) => row.revision === id)
         desk.activate('history')
@@ -222,44 +230,77 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
       }
       for (const row of ws.entries) {
         if (items.length >= 150) break
-        add(
-          'git-commit-horizontal',
-          row.message.split('\n')[0] || t('nativeNoMessage'),
-          row.revision.slice(0, 8) + ' · ' + row.authorIdentity,
-          () => go(row.revision),
-          t('revisions')
-        )
+        const title = row.message.split('\n')[0] || noMsg
+        const desc = row.revision.slice(0, 8) + ' · ' + row.authorIdentity
+        if (!(title + ' ' + desc).toLowerCase().includes(term)) continue
+        items.push({
+          icon: 'git-commit-horizontal',
+          label: title,
+          description: desc,
+          badge: revBadge,
+          run: () => go(row.revision)
+        })
       }
-      for (const ref of ws.branches)
-        if (ref.latest) add('git-branch', ref.name, ref.latest.slice(0, 8), () => go(ref.latest!), t('branches'))
-      for (const tag of ws.tags)
-        add('tag', tag.name, `${tag.branch} · ${tag.revision.slice(0, 8)}`, () => go(tag.revision), t('tags'))
-      for (const file of desk.status()?.changes ?? [])
-        add(
-          'file-diff',
-          file.name,
-          file.path,
-          () => {
+      for (const ref of ws.branches) {
+        if (items.length >= 150) break
+        if (!ref.latest) continue
+        const desc = ref.latest.slice(0, 8)
+        if (!(ref.name + ' ' + desc).toLowerCase().includes(term)) continue
+        items.push({
+          icon: 'git-branch',
+          label: ref.name,
+          description: desc,
+          badge: branchBadge,
+          run: () => go(ref.latest!)
+        })
+      }
+      for (const tag of ws.tags) {
+        if (items.length >= 150) break
+        const desc = `${tag.branch} · ${tag.revision.slice(0, 8)}`
+        if (!(tag.name + ' ' + desc).toLowerCase().includes(term)) continue
+        items.push({ icon: 'tag', label: tag.name, description: desc, badge: tagBadge, run: () => go(tag.revision) })
+      }
+      for (const file of desk.status()?.changes ?? []) {
+        if (items.length >= 150) break
+        if (!(file.name + ' ' + file.path).toLowerCase().includes(term)) continue
+        items.push({
+          icon: 'file-diff',
+          label: file.name,
+          description: file.path,
+          badge: wsBadge,
+          run: () => {
             desk.fileFocus.set(file.id)
             desk.activate('changes')
-          },
-          t('workspace')
-        )
-      for (const file of state().changes ?? [])
-        add(
-          'file',
-          file.path,
-          t('revisionInspector'),
-          () => {
+          }
+        })
+      }
+      for (const file of state().changes ?? []) {
+        if (items.length >= 150) break
+        if (!(file.path + ' ' + inspectorDesc).toLowerCase().includes(term)) continue
+        items.push({
+          icon: 'file',
+          label: file.path,
+          description: inspectorDesc,
+          badge: changesBadge,
+          run: () => {
             desk.activate('history')
-            const key = JSON.stringify([desk.root(), state().revision?.revision, 'changes'])
+            const key = JSON.stringify([desk.root(), state().revision?.revision, 'changes', state().compareParentIndex])
             desk.revisionSelection.set({ key, paths: [file.path], primary: file.path, anchor: file.path })
             void controller.inspector('changes').then(() => controller.selectFile(file))
-          },
-          t('changes')
-        )
-      for (const path of desk.options().recentRoots)
-        add('boxes', path, word('repositories'), () => void desk.open(path), word('repositories'))
+          }
+        })
+      }
+      for (const path of desk.options().recentRoots) {
+        if (items.length >= 150) break
+        if (!(path + ' ' + repoLabel).toLowerCase().includes(term)) continue
+        items.push({
+          icon: 'boxes',
+          label: path,
+          description: repoLabel,
+          badge: repoLabel,
+          run: () => void desk.open(path)
+        })
+      }
     }
     return items
   })
@@ -441,12 +482,15 @@ function Body(p: { ui: UI; panel: Popup }) {
     return (
       <View class="gap-3 flex-1">
         <Scroll style={{ flex: 1 }}>
-          {detailRow(p.ui.t('tags'), tag.name)}
-          {detailRow('ID', tag.id, true)}
+          {detailRow(p.ui.word('tag'), tag.name)}
+          {detailRow(p.ui.field('id'), tag.id, true)}
           {detailRow(p.ui.t('branch'), tag.branch)}
           {detailRow(p.ui.t('revision'), tag.revision, true)}
           {detailRow(p.ui.t('description'), tag.message || p.ui.t('noTagDescription'))}
-          {detailRow(p.ui.t('updated'), tag.updatedAt != null ? new Date(tag.updatedAt).toLocaleString() : '—')}
+          {detailRow(
+            p.ui.t('updated'),
+            tag.updatedAt != null ? new Date(tag.updatedAt).toLocaleString(p.ui.language()) : '—'
+          )}
         </Scroll>
         <View
           class="gap-2 pt-3 flex-row items-center justify-end"
@@ -458,13 +502,16 @@ function Body(p: { ui: UI; panel: Popup }) {
             label={p.ui.t('copyTagInformation')}
             onPress={() =>
               void Clipboard.writeText(
-                [`Tag: ${tag.name}`, `ID: ${tag.id}`, `Branch: ${tag.branch}`, `Revision: ${tag.revision}`, tag.message]
-                  .filter(Boolean)
-                  .join('\n')
+                p.ui.fmt('status.tagClipboardInfo', {
+                  name: tag.name,
+                  branch: tag.branch,
+                  revision: tag.revision,
+                  message: tag.message || p.ui.t('noTagDescription')
+                })
               )
             }
           />
-          <Action id="tag-details-close" primary label={p.ui.t('close')} onPress={desk.closePanel} />
+          <Action id="tag-details-close" primary label={p.ui.t('close')} onPress={() => desk.closePanel(panel)} />
         </View>
       </View>
     )
@@ -504,7 +551,7 @@ function Body(p: { ui: UI; panel: Popup }) {
                       <Text class="text-foreground text-xs font-semibold flex-1">{command(item().command)}</Text>
                       <Text class="text-muted-foreground text-xs">{word(item().phase)}</Text>
                       <Text style={{ fontSize: 10, color: token('faint'), fontFamily: 'monospace' }}>
-                        {new Date(item().start).toLocaleTimeString()}
+                        {new Date(item().start).toLocaleTimeString(p.ui.language())}
                       </Text>
                     </View>
                     <Text class="text-muted-foreground text-xs">{item().root}</Text>
@@ -573,7 +620,7 @@ function Body(p: { ui: UI; panel: Popup }) {
         </Scroll>
         <View class="gap-2 pt-3 flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('border') }}>
           <View class="flex-1" />
-          <Action id="cancel" label={word('cancel')} onPress={desk.closePanel} />
+          <Action id="cancel" label={word('cancel')} onPress={() => desk.closePanel(panel)} />
           <Action
             id="confirm"
             primary={!destructive}
@@ -649,9 +696,9 @@ export function Panels(p: { ui: UI }) {
                 animation={reduceMotion() ? 'none' : 'fade'}
                 closeOnEscape
                 closeOnBackdropPress
-                onCancel={desk.closePanel}
+                onCancel={() => desk.closePanel(panel())}
                 onOpenChange={(event) => {
-                  if (!event.open) desk.closePanel()
+                  if (!event.open) desk.closePanel(panel())
                 }}
                 backdropTestID="dialog-backdrop"
                 accessibilityLabel={title(panel())}
@@ -662,7 +709,7 @@ export function Panels(p: { ui: UI }) {
                   <View
                     testID="dialog-dismiss-surface"
                     style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
-                    onPress={desk.closePanel}
+                    onPress={() => desk.closePanel(panel())}
                   />
                   <View
                     testID="dialog-body"
@@ -762,7 +809,7 @@ export function Panels(p: { ui: UI }) {
                           <If when={wide(panel())}>
                             <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
                               {serverPanel(panel())
-                                ? 'LORE REMOTE'
+                                ? p.ui.word('remoteMark')
                                 : panel().kind === 'settings'
                                   ? p.ui.word('clientMark')
                                   : panel().kind === 'tools'
@@ -778,7 +825,12 @@ export function Panels(p: { ui: UI }) {
                             {title(panel())}
                           </Text>
                         </View>
-                        <Tool id="close-panel" icon="x" label={p.ui.t('close')} onPress={desk.closePanel} />
+                        <Tool
+                          id="close-panel"
+                          icon="x"
+                          label={p.ui.t('close')}
+                          onPress={() => desk.closePanel(panel())}
+                        />
                       </View>
                     </If>
                     <View
@@ -858,7 +910,6 @@ function About(p: { ui: UI }) {
       logs: await gateway.device<{ directoryPath?: string; directory?: string }>('application_log_info')
     })
   )
-  const failed = signal(false)
   async function link(
     action:
       'application_log_open_directory' | 'application_open_project_repository' | 'application_open_project_releases'
@@ -964,9 +1015,6 @@ function About(p: { ui: UI }) {
           }}
         />
       </View>
-      <If when={failed()}>
-        <Note text={word('noFeed')} />
-      </If>
     </Scroll>
   )
 }

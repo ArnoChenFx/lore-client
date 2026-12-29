@@ -170,11 +170,12 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
   }
 
   return (
-    <View>
+    <View onFocusOut={() => visible.set(false)}>
       <Tool
         id="diff-options"
         icon="sliders-horizontal"
         outline
+        popoverTrigger
         size={13}
         label={t('diffOptions')}
         selected={visible() || hasNonDefault()}
@@ -197,7 +198,6 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
             testID="diff-menu"
             role="dialog"
             accessibilityLabel={t('diffOptions')}
-            onFocusOut={() => visible.set(false)}
             style={{
               width: 276,
               padding: 10,

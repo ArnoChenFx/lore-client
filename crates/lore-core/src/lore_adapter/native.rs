@@ -256,7 +256,14 @@ async fn execute(request: Envelope) -> Result<String, LoreCommandError> {
         .await?;
         context.workspace_key = Some(display_path_without_windows_verbatim_prefix(&path));
     }
-    let _guard = if policy == Policy::Read {
+    let needs_write_lock = policy != Policy::Read
+        && !matches!(
+            request.action,
+            Action::lore_open_workspace { .. }
+                | Action::lore_reveal_workspace_file { .. }
+                | Action::lore_open_workspace_file { .. }
+        );
+    let _guard = if !needs_write_lock {
         None
     } else {
         Some(writer(context.workspace_key.as_deref()).lock_owned().await)
@@ -295,7 +302,7 @@ pub fn execute_json(
 /// 文件内容也不收集命令参数。消费时整体取走，满队列优先淘汰中间进度。
 static EVENTS: OnceLock<Mutex<VecDeque<Value>>> = OnceLock::new();
 pub(super) fn emit(name: &str, event: &impl Serialize) {
-    let Some(queue) = EVENTS.get() else { return };
+    let queue = EVENTS.get_or_init(Default::default);
     let Ok(payload) = serde_json::to_value(event) else {
         return;
     };

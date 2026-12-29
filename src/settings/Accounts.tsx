@@ -1,4 +1,4 @@
-import { View, Text, Scroll, signal, computed, token, cleanup } from 'nsh'
+import { View, Text, Scroll, signal, computed, token, cleanup, type ViewRef } from 'nsh'
 
 import { pathName, nativeTimestamp } from '../features/native-reader/layout'
 import { authIdentityKey, sortRepositoriesForAccountBinding } from '../shared/portable'
@@ -127,6 +127,14 @@ export function Accounts(p: { ui: UI }) {
         ]
       : []
   })
+  const detailTabRefs = new Map<'account' | 'repositories', ViewRef>()
+  function moveDetailTab(key: string) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+    const next: 'account' | 'repositories' =
+      key === 'Home' ? 'account' : key === 'End' ? 'repositories' : repositories() ? 'account' : 'repositories'
+    repositories.set(next === 'repositories')
+    detailTabRefs.get(next)?.focus()
+  }
   return (
     <View testID="account-center" class="gap-3">
       <Banner icon="shield-alert" title={t('credentialBoundary')} detail={t('credentialBoundaryHint')} />
@@ -267,11 +275,10 @@ export function Accounts(p: { ui: UI }) {
                 </View>
                 <Caption text={t('accountRemoteServerHint')} muted />
                 <View
-                  class="flex-row items-center"
+                  class="gap-2 flex-row items-center"
                   style={{ marginTop: 7, paddingTop: 11, borderTopWidth: 1, borderColor: token('border') }}
                 >
                   <Icon name="key-round" size={14} />
-                  <View class="flex-1" />
                   <Caption text={t('oneTimeTokenLogin')} strong />
                 </View>
                 <View class="gap-2 flex-row">
@@ -316,12 +323,20 @@ export function Accounts(p: { ui: UI }) {
             }
           >
             <View
+              role="tablist"
+              accessibilityLabel={t('accounts')}
+              captureKeys={['ArrowLeft', 'ArrowRight', 'Home', 'End']}
+              onKeyDown={(e) => moveDetailTab(e.key)}
               class="gap-2 px-3 flex-row"
               style={{ height: 36, borderBottomWidth: 1, borderColor: token('border') }}
             >
               <Each of={['account', 'repositories'] as const}>
                 {(tab) => (
                   <View
+                    ref={(node) => {
+                      if (node) detailTabRefs.set(tab(), node)
+                      else detailTabRefs.delete(tab())
+                    }}
                     testID={'detail-' + tab()}
                     role="tab"
                     focusable

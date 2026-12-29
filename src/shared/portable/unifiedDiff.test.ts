@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'bun:test'
 
-import { combineUnifiedPatches, countUnifiedDiffLines, parseUnifiedDiff } from './unifiedDiff'
+import {
+  combineUnifiedPatches,
+  countUnifiedDiffLines,
+  countUnifiedDiffPatchLines,
+  parseUnifiedDiff
+} from './unifiedDiff'
 
 describe('unified diff parsing', () => {
   it('advances old and new line numbers independently while parsing a hunk', () => {
@@ -23,8 +28,13 @@ describe('unified diff parsing', () => {
   })
 
   it('counts only actual added and deleted content lines', () => {
-    const lines = parseUnifiedDiff('--- a/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n-old\n+new\n+extra')
+    const patch = '--- a/file.txt\n+++ b/file.txt\n@@ -1 +1,2 @@\n-old\n+new\n+extra'
+    const lines = parseUnifiedDiff(patch)
     expect(countUnifiedDiffLines(lines)).toEqual({
+      additions: 2,
+      deletions: 1
+    })
+    expect(countUnifiedDiffPatchLines(patch)).toEqual({
       additions: 2,
       deletions: 1
     })

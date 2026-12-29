@@ -78,9 +78,13 @@ impl Materials {
 
 struct Scene {
     faces: Vec<Triangle>,
-    materials: Materials,
+    /// 连续数组存储已解码纹理，渲染循环直接下标寻址，消除每三角形两次 HashMap 查找。
+    textures: Vec<RgbaImage>,
+    /// 与 `faces` 等长平行数组，记录对应面的 `(texture_slot, uv_triplet)`。
+    face_textures: Vec<Option<(usize, [[f32; 2]; 3])>>,
 }
 type Cache = Mutex<VecDeque<(String, Arc<Scene>)>>;
+const MAX_CACHED_SCENES: usize = 8;
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -89,12 +93,32 @@ fn cache() -> &'static Cache {
 pub fn store(faces: Vec<Triangle>, materials: Materials) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let key = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
+    let mut texture_slots = HashMap::with_capacity(materials.textures.len());
+    let mut textures = Vec::with_capacity(materials.textures.len());
+    for (tex_key, img) in materials.textures {
+        let slot = textures.len();
+        texture_slots.insert(tex_key, slot);
+        textures.push(img);
+    }
+    let mut face_textures = vec![None; faces.len()];
+    for (face_idx, (tex_key, uv)) in materials.coords {
+        if let (Some(target), Some(&slot)) =
+            (face_textures.get_mut(face_idx), texture_slots.get(&tex_key))
+        {
+            *target = Some((slot, uv));
+        }
+    }
+    let scene = Arc::new(Scene {
+        faces,
+        textures,
+        face_textures,
+    });
     let mut models = cache().lock().unwrap_or_else(|e| e.into_inner());
-    // 左右比较各持有一个句柄。快速切换时可能有旧请求刚结束，还没有挂载对应的视图。
-    if models.len() >= 4 {
+    // 采用 LRU 队列管理模型缓存，活跃渲染中的模型在 `frame()` 命中时会移到队尾，避免被淘汰。
+    while models.len() >= MAX_CACHED_SCENES {
         models.pop_front();
     }
-    models.push_back((key.clone(), Arc::new(Scene { faces, materials })));
+    models.push_back((key.clone(), scene));
     key
 }
 
@@ -174,56 +198,81 @@ fn pixels(
         };
         let rgb = base.map(|c| (255. * (c * light).clamp(0., 1.).powf(1. / 2.2)).round() as u8);
         let texture = scene
-            .materials
-            .coords
-            .get(&index)
-            .and_then(|(key, coords)| scene.materials.textures.get(key).map(|img| (img, coords)));
-        let margin = |m: Point, n: Point| 0.9 * (m.x - n.x).hypot(m.y - n.y) / area.abs();
+            .face_textures
+            .get(index)
+            .and_then(|entry| *entry)
+            .and_then(|(slot, coords)| scene.textures.get(slot).map(|img| (img, coords)));
+        let inv_area = 1.0 / area;
+        let abs_inv_area = inv_area.abs();
+        let margin = |m: Point, n: Point| 0.9 * (m.x - n.x).hypot(m.y - n.y) * abs_inv_area;
         let line = if wire {
             [margin(b, c), margin(c, a), margin(a, b)]
         } else {
             [0.; 3]
         };
+        // 预计算重心坐标线性增量，内层逐像素循环零除法。
+        let dl_dx = -(c.y - b.y) * inv_area;
+        let dl_dy = (c.x - b.x) * inv_area;
+        let dm_dx = -(a.y - c.y) * inv_area;
+        let dm_dy = (a.x - c.x) * inv_area;
+        let start_x = x0 as f32 + 0.5;
+        let start_y = y0 as f32 + 0.5;
+        let mut row_l = edge(b, c, start_x, start_y) * inv_area;
+        let mut row_m = edge(c, a, start_x, start_y) * inv_area;
+        // 若该面带贴图，预乘透视校正 UV（uv * inv），每像素仅做一次 `1.0 / z`。
+        let tex_prep = texture.map(|(img, uv)| {
+            let u0 = a.inv * uv[0][0];
+            let v0 = a.inv * uv[0][1];
+            let u1 = b.inv * uv[1][0];
+            let v1 = b.inv * uv[1][1];
+            let u2 = c.inv * uv[2][0];
+            let v2 = c.inv * uv[2][1];
+            (img, img.width(), img.height(), u0, v0, u1, v1, u2, v2)
+        });
         for y in y0..y1 {
+            let mut l = row_l;
+            let mut m = row_m;
+            let row_offset = y * size;
             for x in x0..x1 {
-                let px = x as f32 + 0.5;
-                let py = y as f32 + 0.5;
-                let l = edge(b, c, px, py) / area;
-                let m = edge(c, a, px, py) / area;
                 let n = 1. - l - m;
-                if l < -1e-6 || m < -1e-6 || n < -1e-6 {
-                    continue;
-                }
-                if wire && l > line[0] && m > line[1] && n > line[2] {
-                    continue;
-                }
-                // 倒数深度在投影平面上线性插值。每个采样点单独比较，交叠关系与面提交顺序无关。
-                let z = l * a.inv + m * b.inv + n * c.inv;
-                let i = y * size + x;
-                if z <= depth[i] {
-                    continue;
-                }
-                let mut color = rgb;
-                if let Some((image, uv)) = texture {
-                    let coord = |j: usize, dim: u32| {
-                        let f =
-                            (l * a.inv * uv[0][j] + m * b.inv * uv[1][j] + n * c.inv * uv[2][j])
-                                / z;
-                        ((f.rem_euclid(1.) * dim as f32) as u32).min(dim - 1)
-                    };
-                    let pixel = image
-                        .get_pixel(coord(0, image.width()), coord(1, image.height()))
-                        .0;
-                    if pixel[3] < 128 {
-                        continue;
+                if l >= -1e-6 && m >= -1e-6 && n >= -1e-6 {
+                    if !wire || l <= line[0] || m <= line[1] || n <= line[2] {
+                        // 倒数深度在投影平面上线性插值。每个采样点单独比较，交叠关系与面提交顺序无关。
+                        let z = l * a.inv + m * b.inv + n * c.inv;
+                        let i = row_offset + x;
+                        if z > depth[i] {
+                            let mut color = rgb;
+                            let mut opaque = true;
+                            if let Some((image, img_w, img_h, u0, v0, u1, v1, u2, v2)) = tex_prep {
+                                let inv_z = 1.0 / z;
+                                let fu = (l * u0 + m * u1 + n * u2) * inv_z;
+                                let fv = (l * v0 + m * v1 + n * v2) * inv_z;
+                                let tx = ((fu.rem_euclid(1.) * img_w as f32) as u32).min(img_w - 1);
+                                let ty = ((fv.rem_euclid(1.) * img_h as f32) as u32).min(img_h - 1);
+                                let pixel = image.get_pixel(tx, ty).0;
+                                if pixel[3] < 128 {
+                                    opaque = false;
+                                } else {
+                                    color = [
+                                        (u16::from(rgb[0]) * u16::from(pixel[0]) / 255) as u8,
+                                        (u16::from(rgb[1]) * u16::from(pixel[1]) / 255) as u8,
+                                        (u16::from(rgb[2]) * u16::from(pixel[2]) / 255) as u8,
+                                    ];
+                                }
+                            }
+                            if opaque {
+                                depth[i] = z;
+                                rgba[i * 4..i * 4 + 4]
+                                    .copy_from_slice(&[color[0], color[1], color[2], 255]);
+                            }
+                        }
                     }
-                    for j in 0..3 {
-                        color[j] = (u16::from(rgb[j]) * u16::from(pixel[j]) / 255) as u8
-                    }
                 }
-                depth[i] = z;
-                rgba[i * 4..i * 4 + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
+                l += dl_dx;
+                m += dm_dx;
             }
+            row_l += dl_dy;
+            row_m += dm_dy;
         }
     }
     Ok(rgba)
@@ -237,13 +286,17 @@ pub fn frame(
     side: u32,
     wire: bool,
 ) -> Result<String, String> {
-    let scene = cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.clone())
-        .ok_or("native_asset_missing")?;
+    let scene = {
+        let mut models = cache().lock().unwrap_or_else(|e| e.into_inner());
+        let pos = models
+            .iter()
+            .position(|(k, _)| k == key)
+            .ok_or("native_asset_missing")?;
+        let entry = models.remove(pos).expect("index exists");
+        let scene = Arc::clone(&entry.1);
+        models.push_back(entry);
+        scene
+    };
     if !yaw.is_finite() || !pitch.is_finite() || !(0.15..=8.).contains(&zoom) {
         return Err("native_asset_invalid".into());
     }
@@ -256,7 +309,7 @@ pub fn frame(
         size as usize,
         wire,
     )?;
-    let mut data = vec![];
+    let mut data = Vec::with_capacity((size as usize) * (size as usize));
     PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::Sub)
         .write_image(&pixels, size, size, image::ExtendedColorType::Rgba8)
         .map_err(|_| "native_asset_invalid")?;
@@ -271,10 +324,12 @@ mod tests {
         let a = [-0.5, -0.4, -0.4, 0.5, -0.4, 0.4, 0., 0.5, 0., 1., 0., 0.];
         let b = [-0.5, -0.4, 0.4, 0.5, -0.4, -0.4, 0., 0.5, 0., 0., 1., 0.];
         for faces in [vec![a, b], vec![b, a]] {
+            let face_textures = vec![None; faces.len()];
             let out = pixels(
                 &Scene {
                     faces,
-                    materials: Materials::default(),
+                    textures: Vec::new(),
+                    face_textures,
                 },
                 0.,
                 0.,

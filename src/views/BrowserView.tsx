@@ -158,44 +158,78 @@ export function BrowserView(p: { ui: UI }) {
   effect(() => {
     desk.epoch()
     const version = ++generation
+    const root = desk.root()
+    if (!root) return
     void Promise.resolve().then(async () => {
       if (version !== generation) return
-      // 按深度依次加载，已不存在的目录和全部收起的子树不产生磁盘请求。
-      const open = [...expanded()].sort((a, b) => a.length - b.length)
+      // 按深度分层并发加载，已不存在的目录和收起子树不产生磁盘请求，且不逐目录抖动 loading/errors 信号。
+      const openByDepth = new Map<number, string[]>()
+      for (const p of expanded()) {
+        const depth = p.split('/').length
+        const bucket = openByDepth.get(depth) ?? []
+        bucket.push(p)
+        openByDepth.set(depth, bucket)
+      }
+      const depths = [...openByDepth.keys()].sort((a, b) => a - b)
       const old = directories()
-      loading.set(new Set())
-      errors.set(new Set())
-      const rootEntries = await read('', version, false)
-      if (version !== generation || !rootEntries || errors().has('')) return
+      const nextErrors = new Set<string>()
+      const readBatch = async (path: string): Promise<WorkspaceDirectoryEntry[] | null> => {
+        try {
+          return await gateway.directory(root, path)
+        } catch {
+          nextErrors.add(path)
+          return null
+        }
+      }
+      loading.set(new Set(['']))
+      const rootEntries = await readBatch('')
+      if (version !== generation) return
+      if (!rootEntries || nextErrors.has('')) {
+        errors.set(nextErrors)
+        loading.set(new Set())
+        return
+      }
       const kept = new Map<string, WorkspaceDirectoryEntry[]>([['', rootEntries]])
-      for (const path of open) {
+      for (const depth of depths) {
         if (version !== generation) return
-        const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
-        if (!kept.get(parent)?.some((child) => child.kind === 'directory' && child.path === path)) continue
-        const entries = await read(path, version, false)
+        const validPaths = (openByDepth.get(depth) ?? []).filter((path) => {
+          const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+          return kept.get(parent)?.some((child) => child.kind === 'directory' && child.path === path)
+        })
+        if (!validPaths.length) continue
+        const results = await Promise.all(validPaths.map(async (path) => [path, await readBatch(path)] as const))
         if (version !== generation) return
-        if (entries && !errors().has(path)) kept.set(path, entries)
+        for (const [path, entries] of results) {
+          if (entries && !nextErrors.has(path)) kept.set(path, entries)
+        }
       }
       // 刷新时仍被选中的文件即使位于折叠目录，也要重新获取其父目录的数据。
       const current = selectedPath()
       const parent = current.includes('/') ? current.slice(0, current.lastIndexOf('/')) : ''
       if (current && old.has(parent) && !kept.has(parent)) {
-        const entries = await read(parent, version, false)
+        const entries = await readBatch(parent)
         if (version !== generation) return
-        if (entries && !errors().has(parent)) kept.set(parent, entries)
+        if (entries && !nextErrors.has(parent)) kept.set(parent, entries)
       }
       if (version === generation) {
         // 展开请求可能发生在刷新期间，保留这次刷新开始后用户打开的新目录。
         for (const [path, entries] of directories()) if (!old.has(path) && !kept.has(path)) kept.set(path, entries)
+        errors.set(nextErrors)
+        loading.set(new Set())
         if (!sameDirectoryMap(directories(), kept)) directories.set(kept)
       }
     })
+  })
+  const matchedPaths = computed(() => {
+    const term = filter().trim()
+    if (!term) return null
+    return matchingWorkspacePaths(term, Object.fromEntries(directories()), index())
   })
   const rows = computed(() => {
     const out: Row[] = []
     const seen = new Set<string>()
     const loaded = directories()
-    const matched = matchingWorkspacePaths(filter(), Object.fromEntries(loaded), index())
+    const matched = matchedPaths()
     const open = expanded()
     function append(parent: string, depth: number) {
       if (seen.has(parent)) return
@@ -353,7 +387,7 @@ export function BrowserView(p: { ui: UI }) {
             each={rows()}
             estimatedItemSize={26}
             keyExtractor={(item) => item.entry.path}
-            captureKeys={['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']}
+            captureKeys={['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter']}
             focusable
             onKeyDown={(e) => keypress(e.key)}
           >
@@ -441,7 +475,7 @@ export function BrowserView(p: { ui: UI }) {
                         paddingVertical: 1,
                         borderRadius: 3,
                         backgroundColor: token('badge'),
-                        color: token('muted-foreground')
+                        color: token('badgeInk')
                       }}
                     >
                       {t('workspaceStateLocal')}
@@ -513,7 +547,7 @@ export function BrowserView(p: { ui: UI }) {
                             paddingVertical: 1,
                             borderRadius: 3,
                             backgroundColor: token(rowTracking(file()) === 'tracked' ? 'secondary' : 'badge'),
-                            color: token(rowTracking(file()) === 'tracked' ? 'soft' : 'muted-foreground')
+                            color: token(rowTracking(file()) === 'tracked' ? 'soft' : 'badgeInk')
                           }}
                         >
                           {t(rowTracking(file()) === 'tracked' ? 'workspaceStateTracked' : 'workspaceStateLocal')}

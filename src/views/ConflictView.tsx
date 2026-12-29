@@ -19,6 +19,7 @@ import {
   type PortableConflictChoice
 } from '../shared/portable'
 import { Action, Note, type UI } from '../ui/ui'
+import { textSignature } from './Preview'
 
 export interface ConflictResolutionPayload {
   expectedContent: string
@@ -52,8 +53,7 @@ export function ConflictView(p: {
       p.ui.colorSchemes.activeSchemeId(),
       p.ui.colorSchemes.resolvedAppearance(),
       p.ui.colorSchemes.revision(),
-      text.length,
-      text.slice(0, 64)
+      textSignature(text)
     ])
   })
 
@@ -66,10 +66,14 @@ export function ConflictView(p: {
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
+    let disposed = false
     const currentTicket = ++ticket
     void p.ui.gateway.highlightCode(path, schemeId, appearance, text).then((output) => {
-      if (currentTicket === ticket) highlight.set({ key, output })
+      if (!disposed && currentTicket === ticket) highlight.set({ key, output })
     })
+    return () => {
+      disposed = true
+    }
   })
 
   const activeHighlight = computed(() => {

@@ -13,15 +13,15 @@ import {
   selectChangeContext,
   selectChangeFile,
   type SidebarPathTreeNode,
-  countUnifiedDiffLines,
-  parseUnifiedDiff
+  countUnifiedDiffPatchLines,
+  parseCommitIdentity,
+  shouldDisplayRevisionAuthorEmail
 } from '../shared/portable'
-import { parseCommitIdentity } from '../shared/portable'
 import type { NativeReaderChange, NativeReaderFile, NativeReaderPreferences } from '../types'
 import { Author } from '../ui/Author'
 import { DiffControls } from '../ui/controls'
 import { Badge, Count, Icon, Filter, Tool } from '../ui/Surface'
-import { Action, Hint, Note, type UI, type Label } from '../ui/ui'
+import { Action, Hint, Note, reason, type UI, type Label } from '../ui/ui'
 import { AssetComparison, TextPatch, type FullFileDiffSource } from './Preview'
 
 const tabs = {
@@ -34,6 +34,14 @@ function Overview(props: { ui: UI }) {
   const ui = props.ui
   const { state, controller, t } = ui
   const entry = computed(() => state().revision)
+  const authorParts = computed(() => {
+    const identity = entry()?.authorIdentity ?? ''
+    const parsed = parseCommitIdentity(identity)
+    const name = ui.desk.authorNames().get(identity) ?? parsed.name
+    const displayName = name || parsed.email || identity || t('unknownAuthor')
+    const displayEmail = shouldDisplayRevisionAuthorEmail(displayName, parsed.email) ? parsed.email : undefined
+    return { name: displayName, email: displayEmail }
+  })
   const date = () =>
     entry()?.committedAt == null ? '—' : new Date(entry()!.committedAt!).toLocaleString(ui.language())
   const tags = () =>
@@ -59,9 +67,18 @@ function Overview(props: { ui: UI }) {
       <Text class="text-muted-foreground text-xs">{t('author')}</Text>
       <View class="gap-2 flex-row items-center">
         <Author detail identity={entry()?.authorIdentity ?? ''} online={state().workspace?.remoteState === 'online'} />
-        <Text class="text-foreground text-sm" style={{ userSelect: 'text', flex: 1 }}>
-          {ui.desk.authorNames().get(entry()?.authorIdentity ?? '') ?? (entry()?.authorIdentity || t('unknownAuthor'))}
-        </Text>
+        <View class="flex-1" style={{ minWidth: 0, gap: 1 }}>
+          <Text class="text-foreground text-sm" style={{ userSelect: 'text' }}>
+            {authorParts().name}
+          </Text>
+          <If when={authorParts().email}>
+            {(email) => (
+              <Text class="text-muted-foreground text-xs" style={{ userSelect: 'text' }}>
+                {email()}
+              </Text>
+            )}
+          </If>
+        </View>
       </View>
       <Text class="text-muted-foreground text-xs">{date()}</Text>
       <If when={pointers()}>
@@ -97,7 +114,11 @@ function Overview(props: { ui: UI }) {
  */
 function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   const { desk, state, t, controller } = p.ui
-  const tree = () => !p.changes || state().prefs.tree
+  const tree = computed(() => !p.changes || state().prefs.tree)
+  const revId = computed(() => state().revision?.revision)
+  const compareParentIndex = computed(() => state().compareParentIndex)
+  const selectedChangePath = computed(() => state().selection?.path)
+  const changesByPath = computed(() => new Map((state().changes ?? []).map((c) => [c.path, c])))
   const collapsed = signal(new Set<string>())
   const filter = signal('')
   const visibleFiles = computed(() => {
@@ -120,11 +141,15 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   // 鼠标点击/右击当前可见项时不自动移动滚动条；仅在跨视图定位或键盘导航时滚入视口。
   let suppressScrollPath = ''
   let lastScrolledId = ''
-  const key = () => JSON.stringify([desk.root(), state().revision?.revision, p.changes ? 'changes' : 'files'])
+  const key = computed(() =>
+    p.changes
+      ? JSON.stringify([desk.root(), revId(), 'changes', compareParentIndex()])
+      : JSON.stringify([desk.root(), revId(), 'files'])
+  )
   const selected = computed(() => {
     const saved = desk.revisionSelection()
     if (saved?.key === key()) return saved
-    const path = p.changes ? state().selection?.path : undefined
+    const path = p.changes ? selectedChangePath() : undefined
     return { key: key(), paths: path ? [path] : [], primary: path ?? '', anchor: path ?? null }
   })
   const chosen = computed(() => new Set(selected().paths))
@@ -373,7 +398,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
               else {
                 pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift, true)
                 if (!p.changes && e.clickCount === 2) {
-                  const changed = state().changes?.find((c) => c.path === row().path)
+                  const changed = changesByPath().get(row().path)
                   if (changed) {
                     void controller.inspector('changes').then(() => controller.selectFile(changed))
                   }
@@ -390,9 +415,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
                   </If>
                   <If when={!p.changes}>
                     <View style={{ width: 14, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                      <If when={state().changes?.find((c) => c.path === row().path)}>
-                        {(change) => <Badge action={change().action} />}
-                      </If>
+                      <If when={changesByPath().get(row().path)}>{(change) => <Badge action={change().action} />}</If>
                     </View>
                   </If>
                   <Icon name="file" size={13} tone="muted-foreground" />
@@ -509,7 +532,7 @@ function Patch(props: { ui: UI }) {
     if (live && live.key === statsKey()) return live.stats
     const data = patch()
     if (!data || data.binary || !data.patch) return null
-    return countUnifiedDiffLines(parseUnifiedDiff(data.patch))
+    return countUnifiedDiffPatchLines(data.patch)
   })
   async function loadFullFiles(): Promise<FullFileDiffSource> {
     const file = selected()
@@ -619,6 +642,12 @@ function Patch(props: { ui: UI }) {
           }
         />
       </If>
+      <If when={state().busy === 'diff' && !patch()}>
+        <Note text={t('nativePendingDiff')} />
+      </If>
+      <If when={!patch() && state().busy !== 'diff' ? state().error : null}>
+        {(err) => <Note text={ui.fmt('status.nativeFailure', { reason: t(reason(err())), code: err() })} />}
+      </If>
       <If when={patch() && !patch()?.binary && !patch()?.patch}>
         <Note text={t('nativeEmptyPatch')} />
       </If>
@@ -687,19 +716,35 @@ function Changes(props: { ui: UI }) {
 export function Inspector(props: { ui: UI }) {
   const ui = props.ui
   const { state, t, controller, desk } = ui
-  const entry = () => state().revision
+  const entry = computed(() => state().revision)
+  const inspectorTab = computed(() => state().prefs.inspector)
   const authorParts = computed(() => {
     const identity = entry()?.authorIdentity ?? ''
     const parsed = parseCommitIdentity(identity)
     const name = desk.authorNames().get(identity) ?? parsed.name
     const displayName = name || parsed.email || identity || t('unknownAuthor')
-    const displayEmail = parsed.email && parsed.email !== displayName ? parsed.email : undefined
+    const displayEmail = shouldDisplayRevisionAuthorEmail(displayName, parsed.email) ? parsed.email : undefined
     return { name: displayName, email: displayEmail }
   })
   const full = signal(false)
   const revisionActionsAnchor = signal<ViewRef | null>(null)
-  const showOverview = () => void controller.inspector(state().prefs.inspector === 'overview' ? 'changes' : 'overview')
-  const revDiffVisible = () => desk.options().revisionChangesDiffVisible !== false
+  const inspectorTabs = ['overview', 'changes', 'files'] as const
+  const tabRefs = new Map<(typeof inspectorTabs)[number], ViewRef>()
+  function moveInspectorTab(key: string) {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+    const current = inspectorTabs.indexOf(inspectorTab())
+    const nextIndex =
+      key === 'Home'
+        ? 0
+        : key === 'End'
+          ? inspectorTabs.length - 1
+          : (current + (key === 'ArrowRight' ? 1 : -1) + inspectorTabs.length) % inspectorTabs.length
+    const next = inspectorTabs[nextIndex]
+    void controller.inspector(next)
+    tabRefs.get(next)?.focus()
+  }
+  const showOverview = () => void controller.inspector(inspectorTab() === 'overview' ? 'changes' : 'overview')
+  const revDiffVisible = computed(() => desk.options().revisionChangesDiffVisible !== false)
   return (
     <View class="flex-1">
       <View
@@ -718,7 +763,6 @@ export function Inspector(props: { ui: UI }) {
           class="flex-1"
           role="button"
           focusable
-          testID="tab-overview"
           accessibilityLabel={t('overview')}
           tooltip={
             <Hint text={authorParts().email ? `${authorParts().name} <${authorParts().email}>` : authorParts().name} />
@@ -819,23 +863,31 @@ export function Inspector(props: { ui: UI }) {
               </If>
             </View>
             <View
+              role="tablist"
+              accessibilityLabel={t('revisionDetailTabs')}
+              captureKeys={['ArrowLeft', 'ArrowRight', 'Home', 'End']}
+              onKeyDown={(e) => moveInspectorTab(e.key)}
               class="flex-row items-center"
               style={{ height: 34, paddingHorizontal: 12, gap: 14, borderBottomWidth: 1, borderColor: token('border') }}
             >
-              <Each of={['changes', 'files'] as const}>
+              <Each of={inspectorTabs}>
                 {(id) => (
                   <View
+                    ref={(node) => {
+                      if (node) tabRefs.set(id(), node)
+                      else tabRefs.delete(id())
+                    }}
                     role="tab"
                     focusable
                     testID={'tab-' + id()}
                     onPress={() => void controller.inspector(id())}
                     accessibilityLabel={t(tabs[id()])}
-                    accessibilityState={{ selected: state().prefs.inspector === id() }}
+                    accessibilityState={{ selected: inspectorTab() === id() }}
                     class="gap-1 px-2 flex-row items-center"
                     style={{
                       height: 34,
                       borderBottomWidth: 2,
-                      borderColor: state().prefs.inspector === id() ? token('primary') : 'transparent'
+                      borderColor: inspectorTab() === id() ? token('primary') : 'transparent'
                     }}
                     hoverStyle={{ backgroundColor: token('hover') }}
                     focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
@@ -843,8 +895,8 @@ export function Inspector(props: { ui: UI }) {
                     <Text
                       style={{
                         fontSize: 11,
-                        fontWeight: state().prefs.inspector === id() ? '600' : '400',
-                        color: token(state().prefs.inspector === id() ? 'foreground' : 'muted-foreground')
+                        fontWeight: inspectorTab() === id() ? '600' : '400',
+                        color: token(inspectorTab() === id() ? 'foreground' : 'muted-foreground')
                       }}
                     >
                       {t(tabs[id()])}
@@ -855,10 +907,6 @@ export function Inspector(props: { ui: UI }) {
                   </View>
                 )}
               </Each>
-              <View class="flex-1" />
-              <If when={state().prefs.inspector === 'overview'}>
-                <Text class="text-muted-foreground text-xs">{t('overview')}</Text>
-              </If>
             </View>
             <If when={revision().parentIds.length > 1 && state().prefs.inspector === 'changes'}>
               <View

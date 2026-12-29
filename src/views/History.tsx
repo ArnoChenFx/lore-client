@@ -26,6 +26,9 @@ export function History(props: { ui: UI }) {
   const { state, controller, t } = ui
   const workspace = computed(() => state().workspace)
   const active = computed(() => state().revision?.revision)
+  const flatHistory = computed(() => Boolean(ui.desk.options().flatHistory))
+  const showAuthor = computed(() => !ui.desk.options().hideAuthor)
+  const showTime = computed(() => !ui.desk.options().hideTime)
   const query = signal('')
   const mergesOnly = signal(false)
   const filterOpen = signal(false)
@@ -90,7 +93,7 @@ export function History(props: { ui: UI }) {
       revision,
       tags: labels.get(revision.id) ?? []
     }))
-    if (!ui.desk.options().flatHistory) return { all, flat: null }
+    if (!flatHistory()) return { all, flat: null }
     const firstParents = new Set(revisionsForLaneMode(revisions, repo, branches, 'flat').map((r) => r.id))
     const flat = all
       .filter((item) => firstParents.has(item.revision.id))
@@ -190,12 +193,10 @@ export function History(props: { ui: UI }) {
           : ui.count('daysAgo', Math.floor(minutes / 1440))
   }
   const width = signal(720)
-  const authorWidth = () => Math.min(168, Math.max(73, Math.round(width() * 0.125)))
-  const timeWidth = () => (width() > 760 ? 97 : 81)
+  const authorWidth = computed(() => Math.min(168, Math.max(73, Math.round(width() * 0.125))))
+  const timeWidth = computed(() => (width() > 760 ? 97 : 81))
   const columns = signal(false)
   const anchor = signal<ViewRef | null>(null)
-  const showAuthor = () => !ui.desk.options().hideAuthor
-  const showTime = () => !ui.desk.options().hideTime
   function badge(
     label: string,
     kind: 'head' | 'local' | 'remote' | 'tag',
@@ -264,10 +265,11 @@ export function History(props: { ui: UI }) {
           value={query()}
           change={(value) => query.set(value)}
         />
-        <View>
+        <View onFocusOut={() => filterOpen.set(false)}>
           <Tool
             id="history-filter-options"
             icon="list-filter"
+            popoverTrigger
             label={t('filterOptions')}
             selected={filterOpen() || hasActiveFilter()}
             expanded={filterOpen()}
@@ -398,10 +400,11 @@ export function History(props: { ui: UI }) {
             </Overlay>
           </If>
         </View>
-        <View>
+        <View onFocusOut={() => columns.set(false)}>
           <Tool
             id="columns"
             icon="columns-3"
+            popoverTrigger
             label={t('historyDisplayOptions')}
             selected={columns() || !showAuthor() || !showTime()}
             expanded={columns()}
@@ -489,7 +492,7 @@ export function History(props: { ui: UI }) {
                     key={(item) => item.id}
                   >
                     {(item) => {
-                      const activeMode = () => Boolean(ui.desk.options().flatHistory) === item().flat
+                      const activeMode = () => flatHistory() === item().flat
                       return (
                         <Button
                           testID={item().id}
@@ -591,163 +594,166 @@ export function History(props: { ui: UI }) {
         onKeyDown={(e) => navigate(e.key)}
         accessibilityLabel={t('revisionHistory')}
       >
-        {(row) => (
-          <View
-            class="flex-row items-center"
-            testID={'revision-' + row().entry.revision}
-            role="button"
-            accessibilityLabel={row().entry.message || row().entry.revision}
-            accessibilityState={{ selected: active() === row().entry.revision }}
-            tooltip={<Hint text={row().entry.message + '\n' + row().entry.authorIdentity} />}
-            style={{
-              height: 50,
-              backgroundColor: token(
-                row().entry.revision === active()
-                  ? 'accent'
-                  : aheadOfHeadIds().has(row().entry.revision)
-                    ? 'subtle'
-                    : 'background'
-              ),
-              opacity: aheadOfHeadIds().has(row().entry.revision) && row().entry.revision !== active() ? 0.68 : 1
-            }}
-            hoverStyle={{ backgroundColor: token('hover') }}
-            onContextMenu={(e) => {
-              suppressScrollRevision = row().entry.revision
-              void controller.selectRevision(row().entry)
-              ui.desk.context({ revision: row().entry }, e.pagePosition)
-            }}
-            onPress={(e) => {
-              const ws = workspace()
-              if (!ws) return
-              if (e.clickCount === 2) {
-                if (ui.desk.status()?.conflict) return
-                const branch = branchFor(row().entry, ws.branches, ws.entries)
-                ui.desk.form(
-                  'lore_revision_checkout',
-                  { revision: row().entry.revision, branch },
-                  branch ? ['revision', 'branch'] : ['revision']
-                )
-              } else {
+        {(row) => {
+          const timestamp = computed(() => nativeTimestamp(row().entry.committedAt))
+          return (
+            <View
+              class="flex-row items-center"
+              testID={'revision-' + row().entry.revision}
+              role="button"
+              accessibilityLabel={row().entry.message || row().entry.revision}
+              accessibilityState={{ selected: active() === row().entry.revision }}
+              tooltip={<Hint text={row().entry.message + '\n' + row().entry.authorIdentity} />}
+              style={{
+                height: 50,
+                backgroundColor: token(
+                  row().entry.revision === active()
+                    ? 'accent'
+                    : aheadOfHeadIds().has(row().entry.revision)
+                      ? 'subtle'
+                      : 'background'
+                ),
+                opacity: aheadOfHeadIds().has(row().entry.revision) && row().entry.revision !== active() ? 0.68 : 1
+              }}
+              hoverStyle={{ backgroundColor: token('hover') }}
+              onContextMenu={(e) => {
                 suppressScrollRevision = row().entry.revision
                 void controller.selectRevision(row().entry)
-              }
-            }}
-          >
-            <Graph
-              row={row().layout}
-              lanes={row().lanes}
-              height={50}
-              head={row().entry.revision === workspace()?.head}
-              selected={row().entry.revision === active()}
-            />
-            <View style={{ flex: 1, minWidth: 0, gap: 3, paddingRight: 6, overflow: 'hidden' }}>
-              <View class="gap-1 flex-row items-center">
-                <If when={row().revision.parentCount > 1}>
-                  <Icon name="git-merge" tone="tag" size={12} />
-                </If>
-                <Text
-                  style={{
-                    numberOfLines: 1,
-                    textOverflow: 'ellipsis',
-                    fontSize: 12,
-                    color: token('foreground'),
-                    flex: 1
-                  }}
-                >
-                  {row().entry.message.split('\n')[0] || t('nativeNoMessage')}
-                </Text>
-              </View>
-              <View class="flex-row items-center" style={{ gap: 5, height: 16 }}>
-                <Text style={{ fontFamily: 'monospace', fontSize: 10, color: token('muted-foreground') }}>
-                  {row().revision.shortId}
-                </Text>
-                <Scroll
-                  horizontal
-                  style={{ flex: 1, height: 16 }}
-                  contentStyle={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}
-                >
-                  <Each of={row().revision.branchPointers} key={(pointer) => pointer.id}>
-                    {(b) =>
-                      badge(b().name, b().kind, 'pointer-' + b().id, (at) => {
-                        // 上下文菜单只绑定精确指针，不能把标签右击冒泡给修订。
-                        const branch = workspace()?.branches.find((item) => item.id === b().id)
-                        ui.desk.context(branch ? { branch } : { revision: row().entry }, at)
-                      })
-                    }
-                  </Each>
-                  <Each of={row().tags} key={(tag) => tag.id}>
-                    {(tag) =>
-                      badge(
-                        tag().name,
-                        'tag',
-                        'tag-' + tag().name,
-                        (at) => ui.desk.context({ tag: tag() }, at),
-                        [tag().name, tag().message, `${tag().branch} · ${tag().revision.slice(0, 8)}`]
-                          .filter(Boolean)
-                          .join('\n'),
-                        () => void controller.selectRevision(row().entry)
-                      )
-                    }
-                  </Each>
-                </Scroll>
-              </View>
-            </View>
-            <If when={showAuthor()}>
-              <View
-                class="gap-1.5 flex-row items-center"
-                style={{ width: authorWidth(), paddingRight: 6 }}
-                tooltip={<Hint text={row().entry.authorIdentity} />}
-              >
-                <Author identity={row().entry.authorIdentity} online={workspace()?.remoteState === 'online'} />
-                <View class="flex-1" style={{ minWidth: 0, gap: 1 }}>
+                ui.desk.context({ revision: row().entry }, e.pagePosition)
+              }}
+              onPress={(e) => {
+                const ws = workspace()
+                if (!ws) return
+                if (e.clickCount === 2) {
+                  if (ui.desk.status()?.conflict) return
+                  const branch = branchFor(row().entry, ws.branches, ws.entries)
+                  ui.desk.form(
+                    'lore_revision_checkout',
+                    { revision: row().entry.revision, branch },
+                    branch ? ['revision', 'branch'] : ['revision']
+                  )
+                } else {
+                  suppressScrollRevision = row().entry.revision
+                  void controller.selectRevision(row().entry)
+                }
+              }}
+            >
+              <Graph
+                row={row().layout}
+                lanes={row().lanes}
+                height={50}
+                head={row().entry.revision === workspace()?.head}
+                selected={row().entry.revision === active()}
+              />
+              <View style={{ flex: 1, minWidth: 0, gap: 3, paddingRight: 6, overflow: 'hidden' }}>
+                <View class="gap-1 flex-row items-center">
+                  <If when={row().revision.parentCount > 1}>
+                    <Icon name="git-merge" tone="tag" size={12} />
+                  </If>
                   <Text
                     style={{
                       numberOfLines: 1,
                       textOverflow: 'ellipsis',
-                      fontSize: 11,
-                      fontWeight: '500',
-                      color: token('foreground')
+                      fontSize: 12,
+                      color: token('foreground'),
+                      flex: 1
                     }}
                   >
-                    {ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author}
+                    {row().entry.message.split('\n')[0] || t('nativeNoMessage')}
                   </Text>
-                  <If
-                    when={shouldDisplayRevisionAuthorEmail(
-                      ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author,
-                      row().revision.authorEmail
-                    )}
-                  >
+                </View>
+                <View class="flex-row items-center" style={{ gap: 5, height: 16 }}>
+                  <Text style={{ fontFamily: 'monospace', fontSize: 10, color: token('muted-foreground') }}>
+                    {row().revision.shortId}
+                  </Text>
+                  <If when={row().revision.branchPointers.length > 0 || row().tags.length > 0}>
+                    <Scroll
+                      horizontal
+                      style={{ flex: 1, height: 16 }}
+                      contentStyle={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}
+                    >
+                      <Each of={row().revision.branchPointers} key={(pointer) => pointer.id}>
+                        {(b) =>
+                          badge(b().name, b().kind, 'pointer-' + b().id, (at) => {
+                            // 上下文菜单只绑定精确指针，不能把标签右击冒泡给修订。
+                            const branch = workspace()?.branches.find((item) => item.id === b().id)
+                            ui.desk.context(branch ? { branch } : { revision: row().entry }, at)
+                          })
+                        }
+                      </Each>
+                      <Each of={row().tags} key={(tag) => tag.id}>
+                        {(tag) =>
+                          badge(
+                            tag().name,
+                            'tag',
+                            'tag-' + tag().name,
+                            (at) => ui.desk.context({ tag: tag() }, at),
+                            [tag().name, tag().message, `${tag().branch} · ${tag().revision.slice(0, 8)}`]
+                              .filter(Boolean)
+                              .join('\n'),
+                            () => void controller.selectRevision(row().entry)
+                          )
+                        }
+                      </Each>
+                    </Scroll>
+                  </If>
+                </View>
+              </View>
+              <If when={showAuthor()}>
+                <View
+                  class="gap-1.5 flex-row items-center"
+                  style={{ width: authorWidth(), paddingRight: 6 }}
+                  tooltip={<Hint text={row().entry.authorIdentity} />}
+                >
+                  <Author identity={row().entry.authorIdentity} online={workspace()?.remoteState === 'online'} />
+                  <View class="flex-1" style={{ minWidth: 0, gap: 1 }}>
                     <Text
                       style={{
                         numberOfLines: 1,
                         textOverflow: 'ellipsis',
-                        fontSize: 10,
-                        color: token('muted-foreground')
+                        fontSize: 11,
+                        fontWeight: '500',
+                        color: token('foreground')
                       }}
                     >
-                      {row().revision.authorEmail}
+                      {ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author}
                     </Text>
+                    <If
+                      when={shouldDisplayRevisionAuthorEmail(
+                        ui.desk.authorNames().get(row().entry.authorIdentity) ?? row().revision.author,
+                        row().revision.authorEmail
+                      )}
+                    >
+                      <Text
+                        style={{
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis',
+                          fontSize: 10,
+                          color: token('muted-foreground')
+                        }}
+                      >
+                        {row().revision.authorEmail}
+                      </Text>
+                    </If>
+                  </View>
+                </View>
+              </If>
+              <If when={showTime()}>
+                <View
+                  style={{ width: timeWidth(), paddingRight: 11, alignItems: 'flex-end' }}
+                  tooltip={<Hint text={timestamp()} />}
+                >
+                  <Text style={{ fontSize: 11, color: token('muted-foreground'), numberOfLines: 1 }}>
+                    {relative(row().entry.committedAt)}
+                  </Text>
+                  <If when={width() > 760}>
+                    <Text style={{ fontSize: 10, color: token('faint') }}>{timestamp().slice(5)}</Text>
                   </If>
                 </View>
-              </View>
-            </If>
-            <If when={showTime()}>
-              <View
-                style={{ width: timeWidth(), paddingRight: 11, alignItems: 'flex-end' }}
-                tooltip={<Hint text={nativeTimestamp(row().entry.committedAt)} />}
-              >
-                <Text style={{ fontSize: 11, color: token('muted-foreground'), numberOfLines: 1 }}>
-                  {relative(row().entry.committedAt)}
-                </Text>
-                <If when={width() > 760}>
-                  <Text style={{ fontSize: 10, color: token('faint') }}>
-                    {nativeTimestamp(row().entry.committedAt).slice(5)}
-                  </Text>
-                </If>
-              </View>
-            </If>
-          </View>
-        )}
+              </If>
+            </View>
+          )
+        }}
       </List>
       <If when={(workspace()?.entries.length ?? 0) === 100 && workspace()?.anchor}>
         <View

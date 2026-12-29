@@ -473,10 +473,15 @@ pub(super) fn launch_external_diff(
     )?;
     let (after_path, after_is_temporary) =
         materialize_external_diff_side(repository_path, &after, "after", &mut temporary_directory)?;
+    let before_cli_path = PathBuf::from(display_path_without_windows_verbatim_prefix(&before_path));
+    let after_cli_path = PathBuf::from(display_path_without_windows_verbatim_prefix(&after_path));
+    let launch_cwd = PathBuf::from(display_path_without_windows_verbatim_prefix(
+        &repository_root,
+    ));
     let arguments = resolve_external_diff_arguments(
         &tool,
-        &before_path,
-        &after_path,
+        &before_cli_path,
+        &after_cli_path,
         &before.label,
         &after.label,
     )?;
@@ -490,7 +495,7 @@ pub(super) fn launch_external_diff(
     })?;
     let mut child = Command::new(&executable)
         .args(arguments)
-        .current_dir(repository_root)
+        .current_dir(launch_cwd)
         .spawn()
         .map_err(|error| {
             LoreCommandError::new(
@@ -736,8 +741,18 @@ pub(super) fn launch_external_merge(
         )?;
         (merged, Some(requested_merged))
     };
-    let arguments =
-        resolve_external_merge_arguments(&tool, [&base, &local, &remote, &merged], &labels)?;
+    let base_cli = PathBuf::from(display_path_without_windows_verbatim_prefix(&base));
+    let local_cli = PathBuf::from(display_path_without_windows_verbatim_prefix(&local));
+    let remote_cli = PathBuf::from(display_path_without_windows_verbatim_prefix(&remote));
+    let merged_cli = PathBuf::from(display_path_without_windows_verbatim_prefix(&merged));
+    let launch_cwd = PathBuf::from(display_path_without_windows_verbatim_prefix(
+        &repository_root,
+    ));
+    let arguments = resolve_external_merge_arguments(
+        &tool,
+        [&base_cli, &local_cli, &remote_cli, &merged_cli],
+        &labels,
+    )?;
     let executable = resolve_external_executable(&tool.executable).ok_or_else(|| {
         LoreCommandError::new(
             "external_merge_executable_missing",
@@ -752,7 +767,7 @@ pub(super) fn launch_external_merge(
     let copy_back_root = repository_root.clone();
     let mut child = Command::new(&executable)
         .args(arguments)
-        .current_dir(&repository_root)
+        .current_dir(&launch_cwd)
         .spawn()
         .map_err(|error| {
             LoreCommandError::new(
