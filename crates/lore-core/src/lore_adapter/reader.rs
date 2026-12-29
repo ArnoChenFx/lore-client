@@ -605,91 +605,19 @@ fn valid_collapsed_directories(items: &[RepositoryCollapsedDirectories]) -> bool
         })
 }
 
-const CURRENT_CONFIG_DIR_NAME: &str = "com.arnochenfx.loreclient";
-const LEGACY_NATIVE_CONFIG_DIR_NAME: &str = "com.arnochenfx.loreclient.native";
-
-static LEGACY_CONFIG_MIGRATED: std::sync::Once = std::sync::Once::new();
-
 fn preferences_path() -> Result<PathBuf, LoreCommandError> {
     Ok(config_directory()?.join("client-preferences.json"))
 }
 
-/// 首次切换到正式 Bundle ID（`com.arnochenfx.loreclient`）时，从旧版原生目录
-/// `com.arnochenfx.loreclient.native` 无损复制缺失的偏好、作者缓存和自定义配色方案。
-/// 已存在的目标文件不会被覆盖，旧目录原样保留以便回退。
-fn migrate_legacy_native_config_in_base(base_config_dir: &Path) {
-    let legacy_dir = base_config_dir.join(LEGACY_NATIVE_CONFIG_DIR_NAME);
-    let target_dir = base_config_dir.join(CURRENT_CONFIG_DIR_NAME);
-    if !legacy_dir.is_dir() {
-        return;
-    }
-
-    let copy_if_missing = |relative: &str, validate_preferences: bool| {
-        let source = legacy_dir.join(relative);
-        let destination = target_dir.join(relative);
-        if destination.exists() {
-            return;
-        }
-        let Ok(meta) = fs::symlink_metadata(&source) else {
-            return;
-        };
-        if !meta.file_type().is_file() {
-            return;
-        }
-        let Ok(bytes) = fs::read(&source) else {
-            return;
-        };
-        if validate_preferences && decode_preferences(&bytes).is_err() {
-            return;
-        }
-        if let Some(parent) = destination.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return;
-            }
-        }
-        let _ = crate::atomic_file::write_file_atomically(&destination, &bytes);
-    };
-
-    copy_if_missing("client-preferences.json", true);
-    copy_if_missing("revision-author-cache.json", false);
-
-    let legacy_schemes = legacy_dir.join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME);
-    if let Ok(entries) = fs::read_dir(&legacy_schemes) {
-        let target_schemes = target_dir.join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME);
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if !meta.file_type().is_file()
-                || path.extension().and_then(|ext| ext.to_str()) != Some("json")
-            {
-                continue;
-            }
-            let destination = target_schemes.join(entry.file_name());
-            if destination.exists() {
-                continue;
-            }
-            if let Ok(bytes) = fs::read(&path) {
-                if fs::create_dir_all(&target_schemes).is_ok() {
-                    let _ = crate::atomic_file::write_file_atomically(&destination, &bytes);
-                }
-            }
-        }
-    }
-}
-
 pub fn config_directory() -> Result<PathBuf, LoreCommandError> {
-    let base = directories::BaseDirs::new()
-        .map(|dirs| dirs.config_dir().to_path_buf())
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.config_dir().join("com.arnochenfx.loreclient"))
         .ok_or_else(|| {
             LoreCommandError::new(
                 "reader_preferences_unavailable",
                 "No application configuration directory",
             )
-        })?;
-    LEGACY_CONFIG_MIGRATED.call_once(|| migrate_legacy_native_config_in_base(&base));
-    Ok(base.join(CURRENT_CONFIG_DIR_NAME))
+        })
 }
 
 fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
@@ -893,9 +821,11 @@ mod tests {
         );
         value["desktop"]["primaryWidth"] = serde_json::json!(504);
         value["desktop"]["hideAuthor"] = serde_json::json!(true);
+        value["desktop"]["autoCheckUpdates"] = serde_json::json!(false);
         let saved = read(&value).unwrap().desktop.unwrap();
         assert_eq!(saved.primary_width, Some(504.));
         assert!(saved.hide_author);
+        assert_eq!(saved.auto_check_updates, Some(false));
         value["desktop"]["primaryWidth"] = serde_json::json!(-1);
         assert!(read(&value).is_err());
     }
@@ -940,86 +870,6 @@ mod tests {
         ] {
             assert_eq!(check_status(status, &[]).unwrap_err().code, code);
         }
-    }
-
-    #[test]
-    fn migrates_legacy_native_config_without_overwriting_existing_files() {
-        let base = tempfile::tempdir().unwrap();
-        let legacy = base.path().join(LEGACY_NATIVE_CONFIG_DIR_NAME);
-        let target = base.path().join(CURRENT_CONFIG_DIR_NAME);
-        fs::create_dir_all(legacy.join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME)).unwrap();
-
-        let prefs = serde_json::json!({
-            "language": "zh-CN",
-            "theme": "dark",
-            "sidebar": true,
-            "split": true,
-            "inspector": "changes",
-            "tree": true,
-            "lastRoot": null,
-            "sidebarWidth": 224.0,
-            "inspectorWidth": 620.0,
-            "filesWidth": 220.0,
-            "desktop": {
-                "openRoots": [],
-                "recentRoots": [],
-                "view": "history",
-                "identity": "Studio <studio@example.com>",
-                "server": "lore://127.0.0.1:41337",
-                "stageSplit": 0.56,
-                "changesWidth": 385.0,
-                "browserWidth": 345.0,
-                "contextLines": 3,
-                "ignoreWhitespace": false,
-                "binaryDiff": true,
-                "binaryLimit": 20.0,
-                "autoCheckUpdates": false,
-                "watch": true,
-                "diffTool": "",
-                "mergeTool": "",
-                "flatHistory": true
-            }
-        });
-        fs::write(
-            legacy.join("client-preferences.json"),
-            serde_json::to_vec_pretty(&prefs).unwrap(),
-        )
-        .unwrap();
-        fs::write(legacy.join("revision-author-cache.json"), b"{\"cached\":1}").unwrap();
-        fs::write(
-            legacy
-                .join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME)
-                .join("custom-theme.json"),
-            b"{\"name\":\"Custom\"}",
-        )
-        .unwrap();
-
-        migrate_legacy_native_config_in_base(base.path());
-
-        let migrated_bytes = fs::read(target.join("client-preferences.json")).unwrap();
-        let migrated = decode_preferences(&migrated_bytes).unwrap();
-        assert_eq!(migrated.desktop.unwrap().auto_check_updates, Some(false));
-        assert_eq!(
-            fs::read_to_string(target.join("revision-author-cache.json")).unwrap(),
-            "{\"cached\":1}"
-        );
-        assert_eq!(
-            fs::read_to_string(
-                target
-                    .join(crate::color_schemes::COLOR_SCHEMES_DIR_NAME)
-                    .join("custom-theme.json")
-            )
-            .unwrap(),
-            "{\"name\":\"Custom\"}"
-        );
-
-        // 已有目标文件不能被后续迁移覆盖。
-        fs::write(target.join("revision-author-cache.json"), b"{\"cached\":2}").unwrap();
-        migrate_legacy_native_config_in_base(base.path());
-        assert_eq!(
-            fs::read_to_string(target.join("revision-author-cache.json")).unwrap(),
-            "{\"cached\":2}"
-        );
     }
 }
 
