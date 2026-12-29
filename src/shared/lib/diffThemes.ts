@@ -7,7 +7,7 @@
  * 3. 用户导入的自定义 VS Code / TextMate JSON 通过带修订号后缀的注册名注册，绕开库内
  *    registerCustomTheme 禁止同名覆盖的限制，实现磁盘编辑后的即时热重载。
  */
-import { registerCustomTheme } from '@pierre/diffs'
+import { registerCustomTheme, setCustomExtension } from '@pierre/diffs'
 import pierreDark from '@pierre/theme/pierre-dark'
 import pierreLight from '@pierre/theme/pierre-light'
 
@@ -157,13 +157,16 @@ export function ensureCustomColorSchemeRegistered(scheme: CustomColorScheme): st
 let builtinThemesRegistered = false
 
 /**
- * 把内置柔和主题注册到 Diffs 库的全局主题解析器。
+ * 把内置柔和主题与补充扩展名映射注册到 Diffs 库的全局解析器。
  *
  * 模块加载时执行一次（ESM 单例），避免重复注册触发库内错误日志。
+ * `@pierre/diffs` 已内置 `.gd` → `gdscript` 与 `.gdshader` → `gdshader`，这里补充
+ * Godot 4 着色器头文件 `.gdshaderinc` → `gdshader`。
  */
 export function ensureDiffThemesRegistered(): void {
   if (builtinThemesRegistered) return
   builtinThemesRegistered = true
+  setCustomExtension('gdshaderinc', 'gdshader')
   registerCustomTheme(LORE_DIFF_DARK_THEME, async () =>
     createLoreDiffTheme(pierreDark, LORE_DIFF_DARK_THEME, DARK_ADJUSTMENTS)
   )

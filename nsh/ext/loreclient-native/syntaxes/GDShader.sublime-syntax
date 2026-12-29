@@ -1,0 +1,139 @@
+%YAML 1.2
+---
+# Godot GDShader (Godot 3 / 4) TextMate / Sublime syntax definition for syntect.
+name: GDShader
+file_extensions:
+  - gdshader
+  - gdshaderinc
+scope: source.gdshader
+
+contexts:
+  main:
+    - include: comments
+    - include: preprocessor
+    - include: strings
+    - include: classifiers
+    - include: structs
+    - include: keywords
+    - include: types
+    - include: hints
+    - include: constants
+    - include: numbers
+    - include: functions
+    - include: builtins
+    - include: swizzling
+    - include: operators
+    - include: punctuation
+
+  comments:
+    - match: '//.*$'
+      scope: comment.line.double-slash.gdshader
+    - match: '/\*'
+      scope: punctuation.definition.comment.begin.gdshader
+      push:
+        - meta_scope: comment.block.gdshader
+        - match: '\*/'
+          scope: punctuation.definition.comment.end.gdshader
+          pop: true
+
+  preprocessor:
+    - match: '^\s*(#\s*(?:include|define|undef|ifdef|ifndef|if|elif|else|endif|pragma|error))\b'
+      captures:
+        1: keyword.control.directive.gdshader
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.gdshader
+      push:
+        - meta_scope: string.quoted.double.gdshader
+        - match: '\\.'
+          scope: constant.character.escape.gdshader
+        - match: '"'
+          scope: punctuation.definition.string.end.gdshader
+          pop: true
+        - match: '$'
+          pop: true
+
+  classifiers:
+    - match: '\b(shader_type)\s+([A-Za-z_][A-Za-z0-9_]*)\b'
+      captures:
+        1: keyword.language.classifier.gdshader
+        2: entity.other.inherited-class.gdshader
+    - match: '\b(render_mode|stencil_mode|group_uniforms)\b'
+      scope: keyword.language.classifier.gdshader
+
+  structs:
+    - match: '\b(struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b'
+      captures:
+        1: storage.type.struct.gdshader
+        2: entity.name.type.struct.gdshader
+
+  keywords:
+    - match: '\b(?:if|else|do|while|for|continue|break|switch|case|default|return|discard)\b'
+      scope: keyword.control.gdshader
+    - match: '\b(?:const|global|instance|uniform|varying|in|out|inout|flat|smooth)\b'
+      scope: storage.modifier.gdshader
+    - match: '\b(?:lowp|mediump|highp)\b'
+      scope: storage.type.precision.gdshader
+    - match: '\bstruct\b'
+      scope: storage.type.struct.gdshader
+
+  types:
+    - match: '\b(?:void|bool|[biu]?vec[234]|u?int|float|mat[234]|[iu]?sampler(?:2D|2DArray|3D)|samplerCube|samplerCubeArray|samplerExternalOES)\b'
+      scope: support.type.gdshader
+
+  hints:
+    - match: '\b(?:source_color|hint_color|hint_range|hint_albedo|hint_black_albedo|hint_normal|hint_roughness_(?:[rgba]|normal|gray)|hint_anisotropy|hint_aniso|hint_default_(?:white|black|transparent)|hint_screen_texture|hint_depth_texture|hint_normal_roughness_texture|filter_(?:nearest|linear)(?:_mipmap(?:_anisotropic)?)?|repeat_(?:en|dis)able)\b'
+      scope: support.type.annotation.gdshader
+
+  constants:
+    - match: '\b(?:true|false)\b'
+      scope: constant.language.boolean.gdshader
+    - match: '\b(?:PI|TAU|E)\b'
+      scope: constant.language.float.gdshader
+
+  numbers:
+    - match: '\b0[xX][0-9a-fA-F]+[uU]?\b'
+      scope: constant.numeric.integer.hexadecimal.gdshader
+    - match: '\b(?:[0-9]+[eE][+-]?[0-9]+|(?:[0-9]*\.[0-9]+|[0-9]+\.)(?:[eE][+-]?[0-9]+)?)[fF]?\b'
+      scope: constant.numeric.float.gdshader
+    - match: '\b[0-9]+[uU]?\b'
+      scope: constant.numeric.integer.gdshader
+
+  functions:
+    # Godot 着色器阶段入口函数
+    - match: '\b(?:vertex|fragment|light|start|process|sky|fog)\b(?=\s*\()'
+      scope: support.function.processor.gdshader
+    # GLSL / GDShader 内置数学与采样函数
+    - match: '\b(?:abs|acos|acosh|all|any|asin|asinh|atan|atanh|bitCount|bitfieldExtract|bitfieldInsert|bitfieldReverse|ceil|clamp|cos|cosh|cross|dFdx|dFdxCoarse|dFdxFine|dFdy|dFdyCoarse|dFdyFine|degrees|determinant|distance|dot|emit_subparticle|equal|exp|exp2|faceforward|findLSB|findMSB|floatBitsToInt|floatBitsToUint|floor|fma|fract|fwidth|fwidthCoarse|fwidthFine|greaterThan|greaterThanEqual|intBitsToFloat|inverse|inversesqrt|isinf|isnan|ldexp|length|lessThan|lessThanEqual|log|log2|matrixCompMult|max|min|mix|mod|modf|normalize|not|notEqual|outerProduct|packHalf2x16|packSnorm2x16|packSnorm4x8|packUnorm2x16|packUnorm4x8|pow|radians|reflect|refract|round|roundEven|sign|sin|sinh|smoothstep|sqrt|step|tan|tanh|texelFetch|texture|textureGather|textureGrad|textureLod|textureProj|textureProjGrad|textureProjLod|textureSize|transpose|trunc|uintBitsToFloat|unpackHalf2x16|unpackSnorm2x16|unpackSnorm4x8|unpackUnorm2x16|unpackUnorm4x8)\b(?=\s*\()'
+      scope: support.function.builtin.gdshader
+    # 其他函数调用或声明
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)\b(?=\s*\()'
+      scope: entity.name.function.gdshader
+
+  builtins:
+    # 全大写着色器内置变量（UV, ALBEDO, COLOR, VERTEX, NORMAL, TIME, SCREEN_UV 等）
+    - match: '\b[A-Z][A-Z0-9_]*\b'
+      scope: variable.language.gdshader
+
+  swizzling:
+    - match: '(\.)\s*([xyzw]{1,4}|[rgba]{1,4}|[stpq]{1,4})\b(?!\s*\()'
+      captures:
+        1: punctuation.accessor.gdshader
+        2: variable.other.property.gdshader
+    - match: '(\.)\s*([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()'
+      captures:
+        1: punctuation.accessor.gdshader
+        2: variable.other.member.gdshader
+
+  operators:
+    - match: '<<=|>>=|[+\-*/%&|\^!=<>]=|&&|\|\||<<|>>|\+\+|--'
+      scope: keyword.operator.gdshader
+    - match: '[+\-*/%&|\^~!=<>?:]'
+      scope: keyword.operator.gdshader
+
+  punctuation:
+    - match: '[()\[\]{}]'
+      scope: punctuation.section.gdshader
+    - match: '[;,.:]'
+      scope: punctuation.separator.gdshader

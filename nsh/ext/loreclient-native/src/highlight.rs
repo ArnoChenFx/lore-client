@@ -14,7 +14,7 @@ use lore_client_lib::color_schemes::{COLOR_SCHEMES_DIR_NAME, list_color_schemes_
 use lore_client_lib::reader;
 use serde::Serialize;
 use serde_json::Value;
-use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxDefinition, SyntaxReference, SyntaxSet};
 
 const MAX_HIGHLIGHT_LINES: usize = 4_000;
 const MAX_HIGHLIGHT_SPANS: usize = 32_000;
@@ -73,7 +73,25 @@ struct CompiledTheme {
 
 fn syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(two_face::syntax::extra_newlines)
+    SET.get_or_init(|| {
+        // two-face 未内置 Godot 的 GDScript / GDShader 语法，在标准语法集基础上追加内置定义。
+        let mut builder = two_face::syntax::extra_newlines().into_builder();
+        for (label, source) in [
+            (
+                "GDScript",
+                include_str!("../syntaxes/GDScript.sublime-syntax"),
+            ),
+            (
+                "GDShader",
+                include_str!("../syntaxes/GDShader.sublime-syntax"),
+            ),
+        ] {
+            let syntax = SyntaxDefinition::load_from_str(source, true, None)
+                .unwrap_or_else(|err| panic!("failed to load bundled {label} syntax: {err}"));
+            builder.add(syntax);
+        }
+        builder.build()
+    })
 }
 
 fn builtin_theme_json(id: &str) -> Option<&'static str> {
@@ -459,6 +477,8 @@ fn find_syntax<'a>(set: &'a SyntaxSet, language_or_path: &str) -> Option<&'a Syn
             "inl" | "ipp" => "cpp",
             "hlsl" | "fx" | "ush" | "usf" => "hlsl",
             "glsl" | "vert" | "frag" | "comp" => "glsl",
+            "gd" | "gdscript" => "gd",
+            "gdshader" | "gdshaderinc" => "gdshader",
             "uproject" | "uplugin" => "json",
             "meta" | "asset" | "prefab" | "unity" | "mat" => "yaml",
             "tscn" | "tres" | "cfg" | "ini" => "ini",
@@ -821,5 +841,70 @@ mod tests {
         // 上下文行第 11 行（0-based = 10）两侧都应有高亮
         assert!(output.spans.iter().any(|s| s[0] == 0 && s[1] == 10));
         assert!(output.spans.iter().any(|s| s[0] == 1 && s[1] == 10));
+    }
+
+    #[test]
+    fn highlights_gdscript_files_and_diffs() {
+        let code = "extends CharacterBody2D\n@export var speed: float = 120.0\nfunc _physics_process(delta: float) -> void:\n\t# Move player\n\tvar name := \"hero\"\n\tmove_and_slide()\n";
+        let output = highlight_code("b/scripts/player.gd@18", "lore-diff-dark", "dark", code);
+        assert!(
+            output.colors.len() >= 4,
+            "expected multi-color GDScript tokens, got {:?}",
+            output.colors
+        );
+        // 第 1 行 `extends` 在 [0..7]，第 2 行 `@export` 在 [0..7]，第 3 行 `func` 在 [0..4]
+        assert!(
+            output
+                .spans
+                .iter()
+                .any(|s| s[1] == 0 && s[2] == 0 && s[3] == 7)
+        );
+        assert!(output.spans.iter().any(|s| s[1] == 1 && s[2] == 0));
+        assert!(
+            output
+                .spans
+                .iter()
+                .any(|s| s[1] == 2 && s[2] == 0 && s[3] == 4)
+        );
+        // 支持直接传语言名
+        let by_name = highlight_code("gdscript", "dark-plus", "dark", code);
+        assert!(!by_name.spans.is_empty());
+    }
+
+    #[test]
+    fn highlights_gdshader_and_gdshaderinc_files_and_diffs() {
+        let shader = "shader_type canvas_item;\nrender_mode unshaded;\nuniform vec4 tint : source_color = vec4(1.0);\nvoid fragment() {\n\t// Apply tint\n\tCOLOR = texture(TEXTURE, UV) * tint;\n}\n";
+        let output = highlight_code("shaders/water.gdshader@7", "lore-diff-dark", "dark", shader);
+        assert!(
+            output.colors.len() >= 4,
+            "expected multi-color GDShader tokens, got {:?}",
+            output.colors
+        );
+        // 第 1 行 `shader_type` 在 [0..11]
+        assert!(
+            output
+                .spans
+                .iter()
+                .any(|s| s[1] == 0 && s[2] == 0 && s[3] == 11)
+        );
+        // Godot 4 的 .gdshaderinc 头文件也应命中 GDShader 语法
+        let include_code = "#include \"res://shaders/common.gdshaderinc\"\nfloat wave(float x) { return sin(x * PI); }\n";
+        let inc_output = highlight_code("shaders/common.gdshaderinc", "dark-plus", "dark", include_code);
+        assert!(
+            !inc_output.spans.is_empty(),
+            "expected syntax tokens for .gdshaderinc"
+        );
+        // Diff 模式同样高亮
+        let patch = "--- a/shaders/water.gdshader@1\n+++ b/shaders/water.gdshader@2\n@@ -3,2 +3,2 @@\n-uniform vec4 tint : source_color = vec4(1.0);\n+uniform vec4 tint : source_color = vec4(0.5);\n void fragment() {\n";
+        let diff_output = highlight_diff(
+            "shaders/water.gdshader@2",
+            "one-dark-pro",
+            "dark",
+            None,
+            None,
+            Some(patch),
+        );
+        assert!(diff_output.spans.iter().any(|s| s[0] == 0 && s[1] == 2));
+        assert!(diff_output.spans.iter().any(|s| s[0] == 1 && s[1] == 2));
     }
 }

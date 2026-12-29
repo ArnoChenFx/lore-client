@@ -21,5 +21,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 ttf-parser = "0.25"
 tiny-skia = "0.12"
 # 与 NSH 宿主共享同一套 syntect / two-face 版本，用于 TextMate 语法作用域分词与 16 套+自定义配色方案高亮。
-syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "dump-load"] }
+# 开启 yaml-load 以装载内置的 GDScript 与 GDShader 语法定义（two-face 未内置这两种 Godot 语法）。
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "dump-load", "yaml-load"] }
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }

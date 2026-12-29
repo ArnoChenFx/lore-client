@@ -1,0 +1,301 @@
+%YAML 1.2
+---
+# Godot GDScript (Godot 3 / 4) TextMate / Sublime syntax definition for syntect.
+name: GDScript
+file_extensions:
+  - gd
+scope: source.gdscript
+
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: annotations
+    - include: declarations
+    - include: nodepaths
+    - include: keywords
+    - include: constants
+    - include: numbers
+    - include: types
+    - include: functions
+    - include: operators
+    - include: identifiers
+    - include: punctuation
+
+  comments:
+    - match: '(#(?:end)?region)\b(.*)$'
+      scope: comment.line.number-sign.gdscript
+      captures:
+        1: keyword.control.directive.region.gdscript
+    - match: '(##?).*$'
+      scope: comment.line.number-sign.gdscript
+      captures:
+        1: punctuation.definition.comment.gdscript
+
+  strings:
+    # 原始多行字符串
+    - match: '(r)(""")'
+      captures:
+        1: storage.type.string.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.double.block.gdscript
+        - match: '"""'
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+    - match: "(r)(''')"
+      captures:
+        1: storage.type.string.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.single.block.gdscript
+        - match: "'''"
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+    # 普通多行字符串
+    - match: '"""'
+      scope: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.double.block.gdscript
+        - include: string-escapes
+        - match: '"""'
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+    - match: "'''"
+      scope: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.single.block.gdscript
+        - include: string-escapes
+        - match: "'''"
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+    # 原始单行字符串
+    - match: '(r)(")'
+      captures:
+        1: storage.type.string.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.double.gdscript
+        - match: '"'
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+    - match: "(r)(')"
+      captures:
+        1: storage.type.string.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.single.gdscript
+        - match: "'"
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+    # StringName (&"...") 与 NodePath (^"...") 字面量
+    - match: '([&\^])(")'
+      captures:
+        1: storage.type.string.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.double.gdscript
+        - include: string-escapes
+        - match: '"'
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+    - match: "([&\\^])(')"
+      captures:
+        1: storage.type.string.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.single.gdscript
+        - include: string-escapes
+        - match: "'"
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+    # 普通单行字符串
+    - match: '"'
+      scope: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.double.gdscript
+        - include: string-escapes
+        - match: '"'
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+    - match: "'"
+      scope: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.single.gdscript
+        - include: string-escapes
+        - match: "'"
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+
+  string-escapes:
+    - match: '\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{6}|x[0-9a-fA-F]{2}|.)'
+      scope: constant.character.escape.gdscript
+    - match: '%(?:[-+#0 ]*\d*(?:\.\d+)?[cdioxXeEfFgGs]|%)'
+      scope: constant.character.format.placeholder.other.gdscript
+    - match: '\{\{|\}\}|\{[A-Za-z0-9_.\[\]]*(?::[^}\n]*)?\}'
+      scope: constant.character.format.placeholder.other.gdscript
+
+  annotations:
+    - match: '(@)([A-Za-z_][A-Za-z0-9_]*)\b'
+      captures:
+        1: punctuation.definition.decorator.gdscript
+        2: entity.name.function.decorator.gdscript
+
+  declarations:
+    - match: '\b(extends)\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)'
+      captures:
+        1: keyword.language.gdscript
+        2: entity.other.inherited-class.gdscript
+    - match: '\b(class_name)\s+([A-Za-z_][A-Za-z0-9_]*)'
+      captures:
+        1: keyword.language.gdscript
+        2: entity.name.type.class.gdscript
+    - match: '\b(class)\s+([A-Za-z_][A-Za-z0-9_]*)'
+      captures:
+        1: storage.type.class.gdscript
+        2: entity.name.type.class.gdscript
+    - match: '\b(func)\s+([A-Za-z_][A-Za-z0-9_]*)'
+      captures:
+        1: storage.type.function.gdscript
+        2: entity.name.function.gdscript
+    - match: '\b(signal)\s+([A-Za-z_][A-Za-z0-9_]*)'
+      captures:
+        1: storage.type.function.gdscript
+        2: entity.name.function.gdscript
+    - match: '\b(enum)\s+([A-Za-z_][A-Za-z0-9_]*)'
+      captures:
+        1: storage.type.enum.gdscript
+        2: entity.name.type.enum.gdscript
+
+  nodepaths:
+    # $"Node/Path" 或 %"UniqueNode"
+    - match: '(\$%|\$|%)(")'
+      captures:
+        1: keyword.control.flow.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.double.gdscript
+        - include: string-escapes
+        - match: '"'
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+    - match: "(\\$%|\\$|%)(')"
+      captures:
+        1: keyword.control.flow.gdscript
+        2: punctuation.definition.string.begin.gdscript
+      push:
+        - meta_scope: string.quoted.single.gdscript
+        - include: string-escapes
+        - match: "'"
+          scope: punctuation.definition.string.end.gdscript
+          pop: true
+        - match: '$'
+          pop: true
+    # $Node/Child 或 %UniqueNode（% 前面不能紧跟数字或标识符，避免误判取模运算符）
+    - match: '(\$%|\$)(/?[A-Za-z_][A-Za-z0-9_]*(?:/%?[A-Za-z_][A-Za-z0-9_]*)*)'
+      captures:
+        1: keyword.control.flow.gdscript
+        2: string.unquoted.nodepath.gdscript
+    - match: '(?<![A-Za-z0-9_\)\]\"''])(%)([A-Za-z_][A-Za-z0-9_]*(?:/%?[A-Za-z_][A-Za-z0-9_]*)*)'
+      captures:
+        1: keyword.control.flow.gdscript
+        2: string.unquoted.nodepath.gdscript
+
+  keywords:
+    - match: '\b(?:if|elif|else|for|while|match|when|break|continue|pass|return|await|yield)\b'
+      scope: keyword.control.flow.gdscript
+    - match: '\b(?:var|const|func|signal|enum|class)\b'
+      scope: storage.type.gdscript
+    - match: '\b(?:static|abstract|export|onready|tool|remote|master|puppet|remotesync|mastersync|puppetsync|sync)\b'
+      scope: storage.modifier.gdscript
+    - match: '\b(?:and|or|not|in|is|as)\b'
+      scope: keyword.operator.wordlike.gdscript
+    - match: '\b(?:extends|class_name|assert|breakpoint|preload|load|setget|trait|namespace)\b'
+      scope: keyword.language.gdscript
+    - match: '\b(?:self|super)\b'
+      scope: variable.language.gdscript
+
+  constants:
+    - match: '\b(?:true|false)\b'
+      scope: constant.language.boolean.gdscript
+    - match: '\b(?:null|PI|TAU|INF|NAN)\b'
+      scope: constant.language.gdscript
+
+  numbers:
+    - match: '\b0[bB][01_]+\b'
+      scope: constant.numeric.integer.binary.gdscript
+    - match: '\b0[xX][0-9a-fA-F_]+\b'
+      scope: constant.numeric.integer.hexadecimal.gdscript
+    - match: '\b[0-9][0-9_]*\.[0-9_]*(?:[eE][+-]?[0-9_]+)?\b'
+      scope: constant.numeric.float.gdscript
+    - match: '\.[0-9][0-9_]*(?:[eE][+-]?[0-9_]+)?\b'
+      scope: constant.numeric.float.gdscript
+    - match: '\b[0-9][0-9_]*[eE][+-]?[0-9_]+\b'
+      scope: constant.numeric.float.gdscript
+    - match: '\b[0-9][0-9_]*\b'
+      scope: constant.numeric.integer.gdscript
+
+  types:
+    - match: '\b(?:void|bool|int|float|String|StringName|NodePath|Variant|Object|Vector2|Vector2i|Vector3|Vector3i|Vector4|Vector4i|Rect2|Rect2i|Transform2D|Transform3D|Plane|Quaternion|Quat|AABB|Basis|Projection|Color|RID|Callable|Signal|Dictionary|Array|PackedByteArray|PackedInt32Array|PackedInt64Array|PackedFloat32Array|PackedFloat64Array|PackedStringArray|PackedVector2Array|PackedVector2iArray|PackedVector3Array|PackedVector3iArray|PackedVector4Array|PackedColorArray|PoolByteArray|PoolIntArray|PoolRealArray|PoolStringArray|PoolVector2Array|PoolVector3Array|PoolColorArray|JSON|OS|IP|UPNP|JSONRPC|XRVRS)\b'
+      scope: support.type.builtin.gdscript
+    # 枚举成员（ClassName.ENUM_VALUE）
+    - match: '\b([A-Z][A-Za-z0-9_]*)(\.)([A-Z_][A-Z0-9_]+)\b'
+      captures:
+        1: entity.name.type.class.gdscript
+        2: punctuation.accessor.gdscript
+        3: variable.other.enummember.gdscript
+    # PascalCase 类/资源名（如 Node2D, CharacterBody3D, PackedScene）
+    - match: '\b[A-Z]+[a-z][A-Za-z0-9_]*\b'
+      scope: entity.name.type.class.gdscript
+
+  functions:
+    # 内置全局函数
+    - match: '\b(?:abs|absf|absi|acos|acosh|angle_difference|asin|asinh|atan|atan2|atanh|bezier_derivative|bezier_interpolate|bytes_to_var|bytes_to_var_with_objects|ceil|ceilf|ceili|clamp|clampf|clampi|cos|cosh|cubic_interpolate|cubic_interpolate_angle|cubic_interpolate_angle_in_time|cubic_interpolate_in_time|db_to_linear|deg_to_rad|ease|error_string|exp|floor|floorf|floori|fmod|fposmod|hash|instance_from_id|inverse_lerp|is_equal_approx|is_finite|is_inf|is_instance_id_valid|is_instance_valid|is_nan|is_same|is_zero_approx|len|lerp|lerp_angle|lerpf|linear_to_db|log|max|maxf|maxi|min|minf|mini|move_toward|nearest_po2|pingpong|posmod|pow|print|print_rich|print_verbose|printerr|printraw|prints|printt|push_error|push_warning|rad_to_deg|rand_from_seed|randf|randf_range|randfn|randi|randi_range|randomize|range|remap|rid_allocate_id|rid_from_int64|rotate_toward|round|roundf|roundi|seed|sign|signf|signi|sin|sinh|smoothstep|snapped|snappedf|snappedi|sqrt|step_decimals|str|str_to_var|tan|tanh|type_convert|type_string|typeof|var_to_bytes|var_to_bytes_with_objects|var_to_str|weakref|wrap|wrapf|wrapi)\b(?=\s*\()'
+      scope: support.function.builtin.gdscript
+    # 普通函数/方法调用
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)\b(?=\s*\()'
+      scope: entity.name.function.gdscript
+
+  operators:
+    - match: '->|:=|\*\*=|<<=|>>=|\+=|-=|\*=|/=|%=|&=|\|=|\^='
+      scope: keyword.operator.assignment.gdscript
+    - match: '==|!=|<=|>=|<|>'
+      scope: keyword.operator.comparison.gdscript
+    - match: '&&|\|\|'
+      scope: keyword.operator.logical.gdscript
+    - match: '<<|>>|[&|\^~]'
+      scope: keyword.operator.bitwise.gdscript
+    - match: '\*\*|[+\-*/%]'
+      scope: keyword.operator.arithmetic.gdscript
+    - match: '='
+      scope: keyword.operator.assignment.gdscript
+
+  identifiers:
+    # 全大写常量
+    - match: '\b[A-Z][A-Z0-9_]+\b'
+      scope: variable.other.constant.gdscript
+    # 成员属性访问
+    - match: '(\.)\s*([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()'
+      captures:
+        1: punctuation.accessor.gdscript
+        2: variable.other.property.gdscript
+
+  punctuation:
+    - match: '[()\[\]{}]'
+      scope: punctuation.section.gdscript
+    - match: '[,:.]'
+      scope: punctuation.separator.gdscript

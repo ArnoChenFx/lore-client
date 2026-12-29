@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
+import { getFiletypeFromFileName } from '@pierre/diffs'
 import pierreDark from '@pierre/theme/pierre-dark'
 import pierreLight from '@pierre/theme/pierre-light'
 
@@ -101,5 +102,11 @@ describe('lore diff themes', () => {
     expect(isValidColorSchemeId('')).toBe(false)
     expect(isValidColorSchemeId('custom:../escape')).toBe(false)
     expect(isValidColorSchemeId('bad/name')).toBe(false)
+  })
+
+  it('resolves GDScript and GDShader extensions including Godot 4 shader includes', () => {
+    expect(getFiletypeFromFileName('scripts/player.gd')).toBe('gdscript')
+    expect(getFiletypeFromFileName('shaders/water.gdshader')).toBe('gdshader')
+    expect(getFiletypeFromFileName('shaders/common.gdshaderinc')).toBe('gdshader')
   })
 })
