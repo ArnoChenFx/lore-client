@@ -17,7 +17,7 @@ Install:
   - Windows (PowerShell): `irm https://nsh.dev/install.ps1 | iex`
 - Git LFS 3.x.
 - On Linux: GTK4 development packages (`libgtk-4-dev`, `libfontconfig1-dev`, `pkg-config`).
-- On Windows: Visual Studio Build Tools (MSVC) and NSIS (for installer packaging).
+- On Windows: Visual Studio Build Tools (MSVC) and Inno Setup 6 (for installer packaging).
 
 Install the locked JS tooling dependencies:
 
@@ -45,7 +45,7 @@ bun run format:check         # Oxfmt formatting check
 Package installable native bundles:
 
 ```powershell
-bun run build:windows        # Windows directory, ZIP, and NSIS setup in artifacts/native-windows/
+bun run build:windows        # Windows directory (lore-client.exe), ZIP, and Inno Setup installer in artifacts/native-windows/
 bun run build:macos          # macOS app archive in artifacts/native-macos/
 bun run build:linux          # Linux bundle in artifacts/native-linux/
 ```

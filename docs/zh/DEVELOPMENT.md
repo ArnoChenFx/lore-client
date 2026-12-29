@@ -17,7 +17,7 @@
   - Windows（PowerShell）：`irm https://nsh.dev/install.ps1 | iex`
 - Git LFS 3.x。
 - Linux 平台额外需要 GTK4 开发依赖（`libgtk-4-dev`、`libfontconfig1-dev`、`pkg-config`）。
-- Windows 平台需要 Visual Studio Build Tools（MSVC）以及 NSIS（用于生成安装程序）。
+- Windows 平台需要 Visual Studio Build Tools（MSVC）以及 Inno Setup 6（用于生成安装程序）。
 
 安装锁定的脚本工具依赖：
 
@@ -45,7 +45,7 @@ bun run format:check         # Oxfmt 代码格式检查
 打包可安装的原生客户端产物：
 
 ```powershell
-bun run build:windows        # 在 artifacts/native-windows/ 生成 Windows 目录、ZIP 与 NSIS 安装程序
+bun run build:windows        # 在 artifacts/native-windows/ 生成 Windows 目录（lore-client.exe）、更新 ZIP 与 Inno Setup 安装程序
 bun run build:macos          # 在 artifacts/native-macos/ 生成 macOS 应用与归档
 bun run build:linux          # 在 artifacts/native-linux/ 生成 Linux 发行包
 ```

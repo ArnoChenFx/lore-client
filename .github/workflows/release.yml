@@ -106,7 +106,7 @@ jobs:
 
       - name: Package Windows native artifacts
         if: matrix.target == 'windows'
-        run: nsh package --target windows -o "${{ matrix.outDir }}"
+        run: bun scripts/package-windows.mjs -o "${{ matrix.outDir }}"
 
       - name: Package Linux native artifacts
         if: matrix.target == 'linux'
@@ -122,13 +122,12 @@ jobs:
         run: |
           $version = "${{ github.ref_name }}".TrimStart('v')
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-          $zip = Get-ChildItem "${{ matrix.outDir }}" -File -Filter "*.zip" | Select-Object -First 1
-          if (-not $zip) { throw "Missing Windows update archive (.zip) in ${{ matrix.outDir }}" }
-          # 按 `nsh update-manifest` 要求的 `<name>-<version>-<os>-<arch>.<ext>` 规范命名更新归档。
-          Copy-Item $zip.FullName "release-assets/Lore-Client-$version-windows-x86_64.zip"
-          $setup = Get-ChildItem "${{ matrix.outDir }}" -File -Filter "*-setup.exe" | Select-Object -First 1
-          if ($setup) {
-            Copy-Item $setup.FullName "release-assets/Lore-Client-$version-windows-x86_64-setup.exe"
+          $zip = Join-Path "${{ matrix.outDir }}" "lore-client-$version-windows-x86_64.zip"
+          if (-not (Test-Path $zip)) { throw "Missing Windows update archive at $zip" }
+          Copy-Item $zip "release-assets/lore-client-$version-windows-x86_64.zip"
+          $setup = Join-Path "${{ matrix.outDir }}" "lore-client-setup.exe"
+          if (Test-Path $setup) {
+            Copy-Item $setup "release-assets/lore-client-$version-windows-x86_64-setup.exe"
           }
 
       - name: Collect release archive assets (Linux)
@@ -145,7 +144,7 @@ jobs:
             echo "Missing Linux update archive (.tar.gz) in ${{ matrix.outDir }}" >&2
             exit 1
           fi
-          cp "$archive" "release-assets/Lore-Client-${version}-linux-${arch}.tar.gz"
+          cp "$archive" "release-assets/lore-client-${version}-linux-${arch}.tar.gz"
           find "${{ matrix.outDir }}" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp {} release-assets/ \;
 
       - name: Collect release archive assets (macOS)
@@ -163,9 +162,9 @@ jobs:
               *.tar.gz) ext="tar.gz" ;;
               *.zip) ext="zip" ;;
             esac
-            cp "$archive" "release-assets/Lore-Client-${version}-macos-${arch}.${ext}"
+            cp "$archive" "release-assets/lore-client-${version}-macos-${arch}.${ext}"
           elif [ -d "${{ matrix.outDir }}/Lore Client.app" ]; then
-            tar -czf "release-assets/Lore-Client-${version}-macos-${arch}.tar.gz" -C "${{ matrix.outDir }}" "Lore Client.app"
+            tar -czf "release-assets/lore-client-${version}-macos-${arch}.tar.gz" -C "${{ matrix.outDir }}" "Lore Client.app"
           else
             echo "Missing macOS app or update archive in ${{ matrix.outDir }}" >&2
             exit 1
@@ -247,10 +246,10 @@ jobs:
 
           shopt -s nullglob
           archives=(
-            release-assets/Lore-Client-"${version}"-windows-*.zip
-            release-assets/Lore-Client-"${version}"-linux-*.tar.gz
-            release-assets/Lore-Client-"${version}"-macos-*.tar.gz
-            release-assets/Lore-Client-"${version}"-macos-*.zip
+            release-assets/lore-client-"${version}"-windows-*.zip
+            release-assets/lore-client-"${version}"-linux-*.tar.gz
+            release-assets/lore-client-"${version}"-macos-*.tar.gz
+            release-assets/lore-client-"${version}"-macos-*.zip
           )
           if [ "${#archives[@]}" -eq 0 ]; then
             echo "No platform update archives found for nsh update-manifest." >&2
