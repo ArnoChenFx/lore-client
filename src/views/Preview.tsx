@@ -1,4 +1,4 @@
-import { AudioPlayer, Canvas, Image, Scroll, Text, View, cleanup, computed, effect, signal, token } from 'nsh'
+import { AudioPlayer, Image, Scroll, Text, View, cleanup, computed, effect, signal, token } from 'nsh'
 import { DataTable, DiffView, Slider, type DataTableColumn, type DiffViewRef } from 'nsh/base'
 
 import { buildDiffViewStyles, spansToDiffDecorations } from '../app/colorSchemes'
@@ -138,31 +138,81 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
   const wire = signal(false)
   const id = p.model
   const side = signal(0)
-  const frame = signal('')
+  const activeSlot = signal<0 | 1>(0)
+  const slotSrc = [signal(''), signal('')] as const
   const unavailable = signal(false)
-  // 原生 Canvas 在收到新的 data URL 后会异步加载图片。先预取再替换当前帧，
-  // 保留上一帧直到新帧可绘制，避免相机拖动时出现空白闪烁。
-  let frameTicket = 0
+  // 使用双缓冲 <Image>（前台顶层 + 后台底层）避免 <Canvas drawImage> 对新 data URL 清屏再异步解码造成的闪烁：
+  // 新帧始终在被前台不透明背景遮挡的后台槽位完成原生解码，待 onLoad 后再原子切换 zIndex 翻页。
   let mounted = true
-  const model = p.ui.gateway.openModel(id, (image) => {
-    const ticket = ++frameTicket
-    if (image === null) {
-      unavailable.set(true)
+  let hasDisplayedFrame = false
+  let pendingSlot: 0 | 1 | null = null
+  let pendingSrc = ''
+  let queuedSrc: string | null = null
+
+  function presentFrame(image: string) {
+    if (!mounted) return
+    const current = activeSlot()
+    if (hasDisplayedFrame && image === slotSrc[current]()) {
+      unavailable.set(false)
       return
     }
-    void Image.prefetch(image)
-      .then(() => {
-        if (!mounted || ticket !== frameTicket) return
-        frame.set(image)
-        unavailable.set(false)
-      })
-      .catch(() => {
-        if (mounted && ticket === frameTicket) unavailable.set(true)
-      })
+    if (pendingSlot !== null) {
+      queuedSrc = image
+      return
+    }
+    const target: 0 | 1 = hasDisplayedFrame ? (current === 0 ? 1 : 0) : 0
+    if (hasDisplayedFrame && image === slotSrc[target]()) {
+      activeSlot.set(target)
+      unavailable.set(false)
+      return
+    }
+    pendingSlot = target
+    pendingSrc = image
+    slotSrc[target].set(image)
+  }
+
+  function flushQueue() {
+    if (!mounted || pendingSlot !== null || queuedSrc === null) return
+    const next = queuedSrc
+    queuedSrc = null
+    presentFrame(next)
+  }
+
+  function onSlotLoad(slot: 0 | 1) {
+    if (!mounted) return
+    if (pendingSlot === slot && slotSrc[slot]() === pendingSrc) {
+      hasDisplayedFrame = true
+      activeSlot.set(slot)
+      unavailable.set(false)
+      pendingSlot = null
+      pendingSrc = ''
+      flushQueue()
+    }
+  }
+
+  function onSlotError(slot: 0 | 1) {
+    if (!mounted) return
+    if (pendingSlot === slot) {
+      pendingSlot = null
+      pendingSrc = ''
+      if (!hasDisplayedFrame) unavailable.set(true)
+      flushQueue()
+    }
+  }
+
+  const model = p.ui.gateway.openModel(id, (image) => {
+    if (!mounted) return
+    if (image === null) {
+      if (!hasDisplayedFrame) unavailable.set(true)
+      return
+    }
+    presentFrame(image)
   })
   cleanup(() => {
     mounted = false
-    ++frameTicket
+    pendingSlot = null
+    pendingSrc = ''
+    queuedSrc = null
     model.close()
   })
   const yaw = signal(0.6)
@@ -176,10 +226,13 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
   const last = signal<{ x: number; y: number } | null>(null)
   return (
     <View class="flex-1">
-      <Canvas
-        style={{ flex: 1 }}
+      <View
+        style={{ flex: 1, position: 'relative', overflow: 'hidden', backgroundColor: token('panel') }}
         testID="model-canvas"
-        onLayout={(e) => side.set(Math.round(Math.min(1280, e.bounds.size.width, e.bounds.size.height)))}
+        onLayout={(e) => {
+          const next = Math.round(Math.min(1280, e.bounds.size.width, e.bounds.size.height))
+          if (next > 0 && next !== side()) side.set(next)
+        }}
         onMouseMove={(e) => {
           if (!e.pressedButton) {
             last.set(null)
@@ -195,13 +248,43 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
         onMouseUp={() => {
           last.set(null)
         }}
-        draw={(ctx, size) => {
-          const data = frame()
-          if (!data) return
-          const edge = Math.min(size.width, size.height)
-          ctx.drawImage(data, (size.width - edge) / 2, (size.height - edge) / 2, edge, edge)
+        onMouseLeave={() => {
+          last.set(null)
         }}
-      />
+        onWheel={(e) => {
+          const step = e.delta.y > 0 ? 1 / 1.12 : e.delta.y < 0 ? 1.12 : 1
+          if (step !== 1) zoom.update((n) => Math.max(0.15, Math.min(8, n * step)))
+        }}
+      >
+        <Each of={[0, 1] as const}>
+          {(slot) => (
+            <View
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                zIndex: activeSlot() === slot() ? 2 : 1,
+                backgroundColor: token('panel'),
+                pointerEvents: 'none'
+              }}
+            >
+              <If when={slotSrc[slot()]()}>
+                {(src) => (
+                  <Image
+                    src={src()}
+                    fadeDuration={0}
+                    style={{ flex: 1, objectFit: 'contain' }}
+                    onLoad={() => onSlotLoad(slot())}
+                    onError={() => onSlotError(slot())}
+                  />
+                )}
+              </If>
+            </View>
+          )}
+        </Each>
+      </View>
       <If when={unavailable()}>
         <Note text={p.ui.word('unavailable')} />
       </If>
