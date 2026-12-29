@@ -82,7 +82,6 @@ export function ChangesView(p: { ui: UI }) {
     })
   }
 
-  const draft = signal({ text: desk.drafts.get(desk.root()) ?? '', version: desk.committed() })
   const selection = signal<Selection>({ staged: false, ids: [], anchor: null, primary: '' })
   const snapshot = computed(() => (desk.status()?.root === desk.root() ? desk.status() : null))
   const session = computed(() => snapshot()?.conflict)
@@ -507,13 +506,9 @@ export function ChangesView(p: { ui: UI }) {
     if (s.kind === 'revert') return refLabel ? `${word('finishRevert')} (${refLabel})` : word('finishRevert')
     return refLabel ? `${word('finishPick')} (${refLabel})` : word('finishPick')
   }
-  const messageOverridden = signal(false)
+  const currentDraft = () => desk.commitDraft()
   const message = () =>
-    draft().version === desk.committed() && (draft().text || messageOverridden())
-      ? draft().text
-      : session()
-        ? sessionMessage()
-        : ''
+    currentDraft().overridden ? currentDraft().message : session() ? sessionMessage() : currentDraft().message
   function submit() {
     const root = desk.root()
     desk.popup.set({
@@ -773,9 +768,8 @@ export function ChangesView(p: { ui: UI }) {
                           height={Math.max(44, commitHeight() - 56)}
                           value={message()}
                           set={(v) => {
-                            messageOverridden.set(true)
-                            draft.set({ version: desk.committed(), text: v })
-                            desk.drafts.set(desk.root(), v)
+                            // 用户一旦编辑（包括主动清空）便不再自动回填，保证默认冲突消息只是建议值。
+                            desk.setCommitDraft({ message: v, overridden: true })
                           }}
                         />
                       </View>

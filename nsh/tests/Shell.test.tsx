@@ -95,6 +95,12 @@ test('expands workspace folders lazily and keeps the preview when a parent is co
   await app.press('id:show-change')
   await app.waitFor('id:commit-message')
   await app.waitFor('id:text-diff')
+  await app.type('id:commit-message', 'keep draft across tabs')
+  await app.press('id:view-history')
+  await app.waitFor('id:history')
+  await app.press('id:view-changes')
+  await app.waitFor('id:commit-message')
+  expect(app.value('id:commit-message')).toBe('keep draft across tabs')
 })
 
 test('closes each picker on a repeated trigger or outside press without changing the workspace', async () => {

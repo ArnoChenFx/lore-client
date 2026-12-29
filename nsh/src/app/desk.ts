@@ -16,7 +16,15 @@ import {
 } from '../../../src/services/lore/nativeGateway'
 import { ReaderError } from '../../../src/services/lore/nativeReader'
 import { readString } from '../../../src/services/lore/utils'
-import { changeFileOperationPaths, changeFilePath } from '../../../src/shared/portable'
+import {
+  changeFileOperationPaths,
+  changeFilePath,
+  EMPTY_COMMIT_MESSAGE_DRAFT,
+  reconcileCommitMessageDrafts,
+  updateCommitMessageDraft,
+  type CommitMessageDraft,
+  type CommitMessageDraftStore
+} from '../../../src/shared/portable'
 import type { AvailableExternalTool } from '../../../src/types'
 import type {
   NativeDesktopOptions as Options,
@@ -246,8 +254,34 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   const fileFocus = signal('')
   const notice = signal<Word | null>(null)
   const showingPicker = signal(false)
-  const drafts = new Map<string, string>()
+  const commitDrafts = signal<CommitMessageDraftStore>(new Map())
+  const conflictByRoot = new Map<string, boolean>()
   const committed = signal(0)
+  function syncCommitDrafts(openRoots = options().openRoots) {
+    const keys = new Set<string>(openRoots)
+    const activeRoot = root()
+    if (activeRoot) keys.add(activeRoot)
+    const sources = [...keys].map((repositoryKey) => ({
+      repositoryKey,
+      conflictActive: conflictByRoot.get(repositoryKey) ?? false
+    }))
+    const next = reconcileCommitMessageDrafts(commitDrafts(), sources)
+    if (next !== commitDrafts()) commitDrafts.set(next)
+  }
+  function commitDraft(repositoryRoot = root()): CommitMessageDraft {
+    if (!repositoryRoot) return EMPTY_COMMIT_MESSAGE_DRAFT
+    return commitDrafts().get(repositoryRoot)?.draft ?? EMPTY_COMMIT_MESSAGE_DRAFT
+  }
+  function setCommitDraft(draft: CommitMessageDraft, repositoryRoot = root()) {
+    if (!repositoryRoot) return
+    const next = updateCommitMessageDraft(
+      commitDrafts(),
+      repositoryRoot,
+      conflictByRoot.get(repositoryRoot) ?? false,
+      draft
+    )
+    if (next !== commitDrafts()) commitDrafts.set(next)
+  }
   let sequence = 0,
     disposed = false
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
@@ -362,6 +396,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       const next = await gateway.status(path)
       if (id !== sequence || path !== root() || disposed) return
       status.set(next)
+      conflictByRoot.set(path, Boolean(next.conflict))
+      syncCommitDrafts()
       if (next.conflict && tab() !== 'changes') activate('changes')
       return next
     } catch (e) {
@@ -408,10 +444,15 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   async function closeTab(path: string) {
     if (busy()) return
     const roots = options().openRoots.filter((item) => item !== path)
+    conflictByRoot.delete(path)
     save({ openRoots: roots })
-    if (root() !== path) return
+    if (root() !== path) {
+      syncCommitDrafts(roots)
+      return
+    }
     controller.close()
     status.set(null)
+    syncCommitDrafts(roots)
     ++sequence
     const next = roots.at(-1)
     controller.configure({ lastRoot: next ?? null })
@@ -420,9 +461,11 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   }
   async function closeAllTabs() {
     if (busy()) return
+    conflictByRoot.clear()
     save({ openRoots: [] })
     controller.close()
     status.set(null)
+    syncCommitDrafts([])
     ++sequence
     controller.configure({ lastRoot: null })
     void watch()
@@ -504,7 +547,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
             ? payload?.destinationPath
             : null
       if (command === 'lore_commit') {
-        drafts.delete(owner)
+        setCommitDraft(EMPTY_COMMIT_MESSAGE_DRAFT, owner)
         committed.update((count) => count + 1)
       }
       if (bindingTarget && 'authUrl' in args && 'userId' in args) {
@@ -729,7 +772,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     authUrl,
     epoch,
     fileFocus,
-    drafts,
+    commitDraft,
+    setCommitDraft,
     showingPicker,
     notify,
     save,
