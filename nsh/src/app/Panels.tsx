@@ -28,6 +28,7 @@ import { useRead } from '../views/Preview'
 import type { Word, Popup } from './desk'
 import { Details, FormPanel, ResultRows } from './Forms'
 import { FileLog, ObjectActions } from './Objects'
+import { ServerDialog } from './ServerDialog'
 
 /** 只列有实际入口的工具。依赖所选对象和工作区快照的操作必须从相应上下文启动。 */
 const groups = [
@@ -413,7 +414,10 @@ function Body(p: { ui: UI; panel: Popup }) {
   if (panel.kind === 'tools') return <RepositorySettings ui={p.ui} initial={panel.initial} />
   if (panel.kind === 'graph') return <DependencyView ui={p.ui} args={panel.args} />
   if (panel.kind === 'about') return <About ui={p.ui} />
-  if (panel.kind === 'form') return <FormPanel ui={p.ui} form={panel.form} />
+  if (panel.kind === 'form') {
+    if (panel.form.command === 'lore_repository_list') return <ServerDialog ui={p.ui} form={panel.form} />
+    return <FormPanel ui={p.ui} form={panel.form} />
+  }
   if (panel.kind === 'references') return <ObjectActions ui={p.ui} target={panel.target} />
   if (panel.kind === 'settings') return <ClientSettings ui={p.ui} initial={panel.page} />
   if (panel.kind === 'log') return <FileLog ui={p.ui} path={panel.path} />
@@ -588,9 +592,14 @@ function Body(p: { ui: UI; panel: Popup }) {
 export function Panels(p: { ui: UI }) {
   const { desk, word, command } = p.ui
   const searchPanel = (panel: Popup) => panel.kind === 'commands' || panel.kind === 'search'
+  const serverPanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_repository_list'
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
-  const wide = (kind: Popup['kind']) =>
-    kind === 'settings' || kind === 'tools' || kind === 'about' || kind === 'activity'
+  const wide = (panel: Popup) =>
+    panel.kind === 'settings' ||
+    panel.kind === 'tools' ||
+    panel.kind === 'about' ||
+    panel.kind === 'activity' ||
+    serverPanel(panel)
   // 原生对话框栈只允许最上方接收输入。保留下层的组件实例，取消确认才不会丢失草稿、选区和滚动位置。
   const panels = computed(() => {
     const top = desk.popup()
@@ -604,7 +613,7 @@ export function Panels(p: { ui: UI }) {
       case 'graph':
         return p.ui.t('dependencyGraphCanvas')
       case 'form':
-        return command(panel.form.command)
+        return serverPanel(panel) ? p.ui.t('serverRepositories') : command(panel.form.command)
       case 'references':
         return word('actions')
       case 'log':
@@ -660,46 +669,57 @@ export function Panels(p: { ui: UI }) {
                       overflow: 'hidden',
                       width: searchPanel(panel())
                         ? 560
-                        : panel().kind === 'settings'
-                          ? 920
-                          : panel().kind === 'tools'
-                            ? Math.min(960, desk.width() - 64)
-                            : panel().kind === 'graph'
-                              ? 948
-                              : panel().kind === 'references'
-                                ? 370
-                                : panel().kind === 'about'
-                                  ? 490
-                                  : panel().kind === 'tagDetails'
-                                    ? 480
-                                    : 630,
+                        : serverPanel(panel())
+                          ? 610
+                          : panel().kind === 'settings'
+                            ? 920
+                            : panel().kind === 'tools'
+                              ? Math.min(960, desk.width() - 64)
+                              : panel().kind === 'graph'
+                                ? 948
+                                : panel().kind === 'references'
+                                  ? 370
+                                  : panel().kind === 'about'
+                                    ? 490
+                                    : panel().kind === 'tagDetails'
+                                      ? 480
+                                      : 630,
                       height: searchPanel(panel())
                         ? 494
-                        : panel().kind === 'settings'
-                          ? 670
+                        : serverPanel(panel())
+                          ? 580
+                          : panel().kind === 'settings'
+                            ? 670
+                            : panel().kind === 'tools'
+                              ? '93.5%'
+                              : panel().kind === 'graph'
+                                ? 608
+                                : panel().kind === 'tagDetails'
+                                  ? 360
+                                  : panel().kind === 'about'
+                                    ? 480
+                                    : 534,
+                      maxHeight:
+                        panel().kind === 'settings'
+                          ? '95%'
                           : panel().kind === 'tools'
-                            ? '93.5%'
-                            : panel().kind === 'graph'
-                              ? 608
-                              : panel().kind === 'tagDetails'
-                                ? 360
-                                : panel().kind === 'about'
-                                  ? 480
-                                  : 534,
-                      maxHeight: panel().kind === 'settings' ? '95%' : panel().kind === 'tools' ? 700 : 800
+                            ? 700
+                            : serverPanel(panel())
+                              ? 680
+                              : 800
                     }}
                   >
                     <If when={!searchPanel(panel())}>
                       <View
                         class="gap-3 flex-row items-center"
                         style={{
-                          height: wide(panel().kind) ? 64 : 48,
+                          height: wide(panel()) ? 64 : 48,
                           paddingHorizontal: 14,
                           borderBottomWidth: 1,
                           borderColor: token('border')
                         }}
                       >
-                        <If when={wide(panel().kind)}>
+                        <If when={wide(panel())}>
                           <View
                             class="items-center justify-center"
                             style={{
@@ -713,28 +733,32 @@ export function Panels(p: { ui: UI }) {
                           >
                             <Icon
                               name={
-                                panel().kind === 'settings'
-                                  ? 'settings-2'
-                                  : panel().kind === 'tools'
-                                    ? 'database'
-                                    : panel().kind === 'activity'
-                                      ? 'activity'
-                                      : 'panels-top-left'
+                                serverPanel(panel())
+                                  ? 'cloud-cog'
+                                  : panel().kind === 'settings'
+                                    ? 'settings-2'
+                                    : panel().kind === 'tools'
+                                      ? 'database'
+                                      : panel().kind === 'activity'
+                                        ? 'activity'
+                                        : 'panels-top-left'
                               }
                               size={18}
                             />
                           </View>
                         </If>
                         <View class="flex-1">
-                          <If when={wide(panel().kind)}>
+                          <If when={wide(panel())}>
                             <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
-                              {panel().kind === 'settings'
-                                ? p.ui.word('clientMark')
-                                : panel().kind === 'tools'
-                                  ? p.ui.word('toolMark')
-                                  : panel().kind === 'activity'
-                                    ? p.ui.t('session').toUpperCase()
-                                    : p.ui.word('about').toUpperCase()}
+                              {serverPanel(panel())
+                                ? 'LORE REMOTE'
+                                : panel().kind === 'settings'
+                                  ? p.ui.word('clientMark')
+                                  : panel().kind === 'tools'
+                                    ? p.ui.word('toolMark')
+                                    : panel().kind === 'activity'
+                                      ? p.ui.t('session').toUpperCase()
+                                      : p.ui.word('about').toUpperCase()}
                             </Text>
                           </If>
                           <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
@@ -748,7 +772,12 @@ export function Panels(p: { ui: UI }) {
                       style={{
                         flex: 1,
                         padding:
-                          panel().kind === 'settings' || panel().kind === 'tools' || searchPanel(panel()) ? 0 : 16
+                          panel().kind === 'settings' ||
+                          panel().kind === 'tools' ||
+                          searchPanel(panel()) ||
+                          serverPanel(panel())
+                            ? 0
+                            : 16
                       }}
                     >
                       <Body ui={p.ui} panel={panel()} />
