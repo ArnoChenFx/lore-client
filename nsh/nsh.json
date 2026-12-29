@@ -3,6 +3,7 @@
   "id": "com.arnochenfx.loreclient.native",
   "version": "0.2.24",
   "build": 1,
+  "icon": "assets/lore.png",
   "dependencies": {
     "loreclient-native": {
       "path": "ext/loreclient-native"
