@@ -206,6 +206,7 @@ function SubmenuOverlay(p: {
   items: MenuItem[]
   id: string
   width: number
+  keyboard: boolean
   closeAll: () => void
   closeSubmenu: () => void
 }) {
@@ -215,12 +216,15 @@ function SubmenuOverlay(p: {
     (i) => !!items()[i]?.disabled
   )
   let mounted = true
-  const later = setTimeout(() => {
-    if (mounted) group.move('Home')
-  }, 16)
+  // 只有键盘展开子菜单时才自动聚焦首项；鼠标悬停不得抢走焦点导致切换菜单项时触发关闭。
+  const later = p.keyboard
+    ? setTimeout(() => {
+        if (mounted) group.move('Home')
+      }, 16)
+    : undefined
   cleanup(() => {
     mounted = false
-    clearTimeout(later)
+    if (later) clearTimeout(later)
   })
   return (
     <Overlay anchor={p.anchor} align="start" placement="right" margin={2} offset={-2} onCancel={p.closeSubmenu}>
@@ -330,6 +334,7 @@ export function Menu(p: {
   const items = computed(() => p.items)
   const rowRefs = new Map<string, ViewRef>()
   const openSubmenuId = signal<string | null>(null)
+  const openSubmenuByKeyboard = signal(false)
   let focusedIndex = -1
   const group = focusGroup(
     () => items().length,
@@ -363,10 +368,6 @@ export function Menu(p: {
       <View
         testID={p.id}
         role="menu"
-        onFocusOut={() => {
-          // 焦点移入级联子菜单时不关闭主菜单；外部点击和 Escape 仍由 Overlay 统一关闭。
-          if (!openSubmenuId()) p.close()
-        }}
         style={{
           width: p.width ?? 224,
           padding: 5,
@@ -381,6 +382,7 @@ export function Menu(p: {
           if (e.key === 'ArrowRight') {
             const current = focusedIndex >= 0 ? items()[focusedIndex] : undefined
             if (current?.submenu?.length && !current.disabled) {
+              openSubmenuByKeyboard.set(true)
               openSubmenuId.set(current.id)
               return
             }
@@ -450,8 +452,12 @@ export function Menu(p: {
                   }}
                   onMouseEnter={() => {
                     const current = item()
-                    if (current.submenu?.length && !current.disabled) openSubmenuId.set(current.id)
-                    else if (openSubmenuId()) openSubmenuId.set(null)
+                    if (current.submenu?.length && !current.disabled) {
+                      openSubmenuByKeyboard.set(false)
+                      openSubmenuId.set(current.id)
+                    } else if (openSubmenuId()) {
+                      openSubmenuId.set(null)
+                    }
                   }}
                   testID={item().id}
                   role={item().checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
@@ -478,6 +484,7 @@ export function Menu(p: {
                     const action = item()
                     if (action.disabled) return
                     if (action.submenu?.length) {
+                      openSubmenuByKeyboard.set(false)
                       openSubmenuId.set(openSubmenuId() === action.id ? null : action.id)
                       return
                     }
@@ -528,6 +535,7 @@ export function Menu(p: {
               items={sub().item.submenu ?? []}
               id={sub().item.id}
               width={p.width ?? 224}
+              keyboard={openSubmenuByKeyboard()}
               closeAll={p.close}
               closeSubmenu={() => openSubmenuId.set(null)}
             />

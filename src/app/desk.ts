@@ -320,6 +320,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     overview.set(null)
     tab.set(view)
     if (options().view !== view) save({ view })
+    if (view === 'changes' && root() && !busy()) void scanQuiet()
   }
   function clearHistory() {
     history.set(history().filter((item) => ['queued', 'running', 'streaming'].includes(item.phase)))
@@ -396,6 +397,44 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   const timer = setInterval(() => {
     if (busy() || watching || subscription) drain()
   }, 180)
+  function statusFingerprint(snapshot: StatusSnapshot | null): string {
+    if (!snapshot) return ''
+    return JSON.stringify([
+      snapshot.root,
+      snapshot.head,
+      snapshot.branch,
+      snapshot.stagedRevision,
+      snapshot.conflict?.kind ?? null,
+      snapshot.changes.map((file) => [file.id, file.status, file.staged, file.conflict, file.previousPath ?? ''])
+    ])
+  }
+  let quietScanInFlight = false
+  /** 后台静默扫描工作区状态：仅在磁盘变更实际变化或窗口重新获得焦点时更新状态与预览 epoch，避免打断当前交互。 */
+  async function scanQuiet(scanOptions?: { forceReloadPreview?: boolean }) {
+    const path = root()
+    if (!path || disposed || busy() || loading() || popup() || quietScanInFlight) return
+    quietScanInFlight = true
+    const ticket = sequence
+    try {
+      const next = await gateway.status(path)
+      if (ticket !== sequence || path !== root() || disposed || busy()) return
+      const changed = statusFingerprint(status()) !== statusFingerprint(next)
+      if (changed) {
+        status.set(next)
+        conflictByRoot.set(path, Boolean(next.conflict))
+        syncCommitDrafts()
+        epoch.update((n) => n + 1)
+        if (next.conflict && tab() !== 'changes') activate('changes')
+      } else if (scanOptions?.forceReloadPreview && (tab() === 'changes' || tab() === 'browse')) {
+        // 已修改文件在外部编辑器中再次保存时，路径与状态不变但正文已变；窗口切回前景时刷新 Diff / 文件预览。
+        epoch.update((n) => n + 1)
+      }
+    } catch {
+      // 后台自动扫描遇到瞬时磁盘占用或仓库关闭时静默忽略，不打断用户当前界面。
+    } finally {
+      quietScanInFlight = false
+    }
+  }
   async function scan() {
     const path = root()
     if (!path) return
@@ -819,6 +858,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     closeTab,
     closeAllTabs,
     scan,
+    scanQuiet,
     refresh,
     form,
     makeForm,

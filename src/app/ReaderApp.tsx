@@ -1,7 +1,7 @@
 import i18next from 'i18next'
 import { Image, Text, View, cleanup, computed, locale, setColorScheme, signal, token } from 'nsh'
 import { Input, ResizablePanel, ResizablePanelGroup } from 'nsh/base'
-import { FileDialog } from 'nsh/desktop'
+import { currentWindow, FileDialog, windowState } from 'nsh/desktop'
 
 import type icon from '../../assets/lore.png'
 import { createReader, initialReaderState } from '../features/native-reader'
@@ -121,8 +121,30 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     }
   }
   let mounted = true
+  let lastFocusScanAt = 0
+  let stopFocusWatch: (() => void) | undefined
+  try {
+    stopFocusWatch = currentWindow().on('focusChange', (event) => {
+      if (!mounted || !event.focused) return
+      const now = Date.now()
+      if (now - lastFocusScanAt < 400) return
+      lastFocusScanAt = now
+      void desk.scanQuiet({ forceReloadPreview: true })
+    })
+  } catch {
+    // 无头测试或非桌面宿主没有原生窗口句柄，跳过窗口焦点监听。
+  }
+  // 前台窗口每隔 2.5 秒做一次轻量工作区状态探测，确保并排编辑硬盘文件时本地更改列表能自动更新。
+  const workspacePoll = setInterval(() => {
+    if (!mounted) return
+    const win = windowState()
+    if (!win || !win.focused) return
+    void desk.scanQuiet()
+  }, 2500)
   cleanup(() => {
     mounted = false
+    clearInterval(workspacePoll)
+    stopFocusWatch?.()
     updaterController.dispose()
     desk.dispose()
     controller.dispose()
