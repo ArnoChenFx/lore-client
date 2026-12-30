@@ -274,7 +274,9 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
           }
         })
       }
-      for (const file of state().changes ?? []) {
+      const currentRevChanges =
+        state().changesRevision?.revision === state().revision?.revision ? (state().changes ?? []) : []
+      for (const file of currentRevChanges) {
         if (items.length >= 150) break
         if (!(file.path + ' ' + inspectorDesc).toLowerCase().includes(term)) continue
         items.push({

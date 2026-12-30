@@ -317,8 +317,9 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
 
     if (fileSource === 'revision-changes' || fileSource === 'revision-files') {
       // 对齐 Tauri `RevisionFileContextMenu`：打开变更/外部 Diff/在文件树中显示/资源管理器 | 文件历史/还原到修订 | 复制路径
-      const changesLoaded = state().changes !== null
-      const revChanges = state().changes ?? []
+      const changesLoaded =
+        state().changes !== null && (!revision || state().changesRevision?.revision === revision.revision)
+      const revChanges = changesLoaded ? (state().changes ?? []) : []
       const primaryPath = directory ? (paths[0] ?? path) : path
       const primaryChange = revChanges.find((item) => item.path === primaryPath)
       const fileCount = paths.length

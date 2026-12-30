@@ -1,7 +1,7 @@
 import { List, Scroll, Text, View, computed, signal, token, effect, cleanup, type ListRef, type ViewRef } from 'nsh'
 import { TextView } from 'nsh/base'
 
-import type { MenuAnchor } from '../app/desk'
+import { failure, type MenuAnchor } from '../app/desk'
 import { Split, Reveal } from '../app/Workspace'
 import {
   collectDirectoriesWithChanges,
@@ -14,12 +14,12 @@ import {
   type WorkspaceFileNode,
   type WorkspaceTrackedIndex
 } from '../features/workspace-files/workspaceFilesModel'
-import { binaryPreviewKind, formatBytes } from '../shared/portable'
+import { SupersededTaskError, binaryPreviewKind, formatBytes } from '../shared/portable'
 import type { ChangeFile, NativeReaderFile, WorkspaceDirectoryEntry } from '../types'
 import { Icon, Tool, Filter, Badge, type Glyph, type Tone } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
 import { CodeView } from './CodeView'
-import { AssetComparison, useRead } from './Preview'
+import { AssetComparison, assetPairEquals, loadAssetPair, useRead, type AssetPairSnapshot } from './Preview'
 
 /** 按文件后缀区分 5 类图标，与 Tauri WorkspaceFilesPanel 保持一致。 */
 function fileIconForPath(path: string): Glyph {
@@ -324,17 +324,69 @@ export function BrowserView(p: { ui: UI }) {
   }
   const path = () => selected()?.entry.path ?? ''
   // 工作区文件浏览器独立预览不受 Diff 的 binaryDiff 开关影响。
-  const asset = () => !!binaryPreviewKind(path())
-  const text = useRead(
-    () =>
-      selected() && !selected()!.deletedOnly && !asset() ? JSON.stringify([desk.root(), path(), desk.epoch()]) : null,
-    () => gateway.content(desk.root(), path()),
+  type BrowserPreviewPayload =
+    | { kind: 'deleted'; file: WorkspaceFileNode }
+    | { kind: 'asset'; file: WorkspaceFileNode; asset: AssetPairSnapshot }
+    | { kind: 'text'; file: WorkspaceFileNode; content: string }
+    | { kind: 'error'; file: WorkspaceFileNode; code: string }
+
+  const previewQuery = useRead<string, BrowserPreviewPayload>(
+    () => {
+      const node = selected()
+      if (!node || !desk.root()) return null
+      const p = node.entry.path
+      const isAsset = !!binaryPreviewKind(p)
+      return JSON.stringify([
+        desk.root(),
+        p,
+        node.deletedOnly,
+        node.entry.size,
+        node.change?.status ?? '',
+        node.change?.staged ?? false,
+        isAsset,
+        desk.options().binaryLimit,
+        desk.epoch()
+      ])
+    },
+    async (_, active) => {
+      const node = selected()!
+      const p = node.entry.path
+      if (node.deletedOnly) return { kind: 'deleted', file: node }
+      if (binaryPreviewKind(p)) {
+        const asset = await loadAssetPair(ui, undefined, { path: p }, true, active)
+        return { kind: 'asset', file: node, asset }
+      }
+      try {
+        const content = await gateway.content(desk.root(), p)
+        return { kind: 'text', file: node, content }
+      } catch (err) {
+        if (err instanceof SupersededTaskError) throw err
+        return { kind: 'error', file: node, code: failure(err) }
+      }
+    },
     {
-      keepPreviousKey: () =>
-        selected() && !selected()!.deletedOnly && !asset() ? JSON.stringify([desk.root(), path()]) : null,
-      equals: (prev, next) => prev === next
+      keepPreviousKey: () => desk.root(),
+      equals: (prev, next) => {
+        if (prev === next) return true
+        if (
+          prev.kind !== next.kind ||
+          prev.file.entry.path !== next.file.entry.path ||
+          prev.file.entry.size !== next.file.entry.size ||
+          prev.file.deletedOnly !== next.file.deletedOnly ||
+          prev.file.change?.status !== next.file.change?.status ||
+          prev.file.change?.staged !== next.file.change?.staged
+        ) {
+          return false
+        }
+        if (prev.kind === 'deleted' && next.kind === 'deleted') return true
+        if (prev.kind === 'text' && next.kind === 'text') return prev.content === next.content
+        if (prev.kind === 'error' && next.kind === 'error') return prev.code === next.code
+        if (prev.kind === 'asset' && next.kind === 'asset') return assetPairEquals(prev.asset, next.asset)
+        return false
+      }
     }
   )
+  const shownPreview = computed(() => previewQuery.value() ?? null)
   return (
     <Split
       ui={ui}
@@ -377,8 +429,8 @@ export function BrowserView(p: { ui: UI }) {
           <If when={errors().size > 0}>
             <Note text={word('unavailable')} />
           </If>
-          <If when={!rows().length}>
-            <Note text={loading().size ? word('loading') : t(filter() ? 'noLoadedFilesMatch' : 'emptyDirectory')} />
+          <If when={!rows().length && !loading().size}>
+            <Note text={t(filter() ? 'noLoadedFilesMatch' : 'emptyDirectory')} />
           </If>
           <List
             testID="directory-rows"
@@ -495,7 +547,7 @@ export function BrowserView(p: { ui: UI }) {
       right={() => (
         <View class="flex-1" style={{ backgroundColor: token('panel') }}>
           <If
-            when={selected()}
+            when={shownPreview()}
             else={
               <View class="flex-1">
                 <View class="px-2 flex-row items-center justify-end" style={{ height: 34 }}>
@@ -509,189 +561,151 @@ export function BrowserView(p: { ui: UI }) {
               </View>
             }
           >
-            {(file) => (
-              <View class="flex-1">
-                <View
-                  class="gap-1 px-3 flex-row items-center"
-                  style={{ height: 48, borderBottomWidth: 1, borderColor: token('border') }}
-                >
-                  <View class="flex-1">
-                    <View class="gap-1.5 flex-row items-center">
-                      <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
-                        {file().entry.name}
-                      </Text>
-                      <If when={file().change}>
-                        {(change) => (
+            {(current) => {
+              const file = () => current().file
+              const filePath = () => file().entry.path
+              return (
+                <View class="flex-1">
+                  <View
+                    class="gap-1 px-3 flex-row items-center"
+                    style={{ height: 48, borderBottomWidth: 1, borderColor: token('border') }}
+                  >
+                    <View class="flex-1">
+                      <View class="gap-1.5 flex-row items-center">
+                        <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
+                          {file().entry.name}
+                        </Text>
+                        <If when={file().change}>
+                          {(change) => (
+                            <Text
+                              testID="preview-tracking-badge"
+                              style={{
+                                fontSize: 10,
+                                fontWeight: '600',
+                                paddingHorizontal: 5,
+                                paddingVertical: 1,
+                                borderRadius: 3,
+                                backgroundColor: token(changeSurface(change())),
+                                color: token(changeTone(change()))
+                              }}
+                            >
+                              {changeStatusLabel(change())}
+                            </Text>
+                          )}
+                        </If>
+                        <If when={!file().change && rowTracking(file()) !== 'unknown'}>
                           <Text
                             testID="preview-tracking-badge"
                             style={{
                               fontSize: 10,
-                              fontWeight: '600',
                               paddingHorizontal: 5,
                               paddingVertical: 1,
                               borderRadius: 3,
-                              backgroundColor: token(changeSurface(change())),
-                              color: token(changeTone(change()))
+                              backgroundColor: token(rowTracking(file()) === 'tracked' ? 'secondary' : 'badge'),
+                              color: token(rowTracking(file()) === 'tracked' ? 'soft' : 'badgeInk')
                             }}
                           >
-                            {changeStatusLabel(change())}
+                            {t(rowTracking(file()) === 'tracked' ? 'workspaceStateTracked' : 'workspaceStateLocal')}
                           </Text>
-                        )}
-                      </If>
-                      <If when={!file().change && rowTracking(file()) !== 'unknown'}>
-                        <Text
-                          testID="preview-tracking-badge"
-                          style={{
-                            fontSize: 10,
-                            paddingHorizontal: 5,
-                            paddingVertical: 1,
-                            borderRadius: 3,
-                            backgroundColor: token(rowTracking(file()) === 'tracked' ? 'secondary' : 'badge'),
-                            color: token(rowTracking(file()) === 'tracked' ? 'soft' : 'badgeInk')
-                          }}
-                        >
-                          {t(rowTracking(file()) === 'tracked' ? 'workspaceStateTracked' : 'workspaceStateLocal')}
-                        </Text>
-                      </If>
+                        </If>
+                      </View>
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          color: token('muted-foreground'),
+                          numberOfLines: 1,
+                          textOverflow: 'ellipsis-start'
+                        }}
+                      >
+                        {file().deletedOnly ? filePath() : `${filePath()} · ${formatBytes(file().entry.size)}`}
+                      </Text>
                     </View>
-                    <Text
-                      style={{
-                        fontSize: 10,
-                        color: token('muted-foreground'),
-                        numberOfLines: 1,
-                        textOverflow: 'ellipsis-start'
-                      }}
-                    >
-                      {file().deletedOnly ? path() : `${path()} · ${formatBytes(file().entry.size)}`}
-                    </Text>
-                  </View>
-                  <View class="gap-1 flex-row items-center">
-                    <If when={isMarkdownFilePath(path()) && !file().deletedOnly && !asset()}>
+                    <View class="gap-1 flex-row items-center">
+                      <If when={isMarkdownFilePath(filePath()) && current().kind === 'text'}>
+                        <Action
+                          id="toggle-markdown-mode"
+                          glyph={markdownRendered() ? 'code' : 'eye'}
+                          label={t(markdownRendered() ? 'markdownSourceMode' : 'markdownPreviewMode')}
+                          hint={t(markdownRendered() ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
+                          active={markdownRendered()}
+                          onPress={() => markdownRendered.set(!markdownRendered())}
+                        />
+                      </If>
+                      <If when={file().change}>
+                        <Action
+                          id="show-change"
+                          glyph="file-diff"
+                          label={t('viewInChanges')}
+                          onPress={() => showChange(file())}
+                        />
+                      </If>
                       <Action
-                        id="toggle-markdown-mode"
-                        glyph={markdownRendered() ? 'code' : 'eye'}
-                        label={t(markdownRendered() ? 'markdownSourceMode' : 'markdownPreviewMode')}
-                        hint={t(markdownRendered() ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
-                        active={markdownRendered()}
-                        onPress={() => markdownRendered.set(!markdownRendered())}
+                        id="open-file"
+                        glyph="external-link"
+                        label={t('open')}
+                        hint={t('openWithDefaultApp')}
+                        disabled={file().deletedOnly}
+                        onPress={() => openFile(file())}
                       />
-                    </If>
-                    <If when={file().change}>
-                      <Action
-                        id="show-change"
-                        glyph="file-diff"
-                        label={t('viewInChanges')}
-                        onPress={() => showChange(file())}
+                      <Tool
+                        id="show-folder"
+                        label={command('lore_reveal_workspace_file')}
+                        icon="folder-open"
+                        disabled={file().deletedOnly}
+                        onPress={() =>
+                          void desk.execute('lore_reveal_workspace_file', {
+                            repositoryPath: desk.root(),
+                            relativePath: filePath()
+                          })
+                        }
                       />
-                    </If>
-                    <Action
-                      id="open-file"
-                      glyph="external-link"
-                      label={t('open')}
-                      hint={t('openWithDefaultApp')}
-                      disabled={file().deletedOnly}
-                      onPress={() => openFile(file())}
-                    />
-                    <Tool
-                      id="show-folder"
-                      label={command('lore_reveal_workspace_file')}
-                      icon="folder-open"
-                      disabled={file().deletedOnly}
-                      onPress={() =>
-                        void desk.execute('lore_reveal_workspace_file', {
-                          repositoryPath: desk.root(),
-                          relativePath: path()
-                        })
-                      }
-                    />
-                    <Tool
-                      id="file-history"
-                      label={t('fileHistory')}
-                      icon="history"
-                      onPress={() => desk.popup.set({ kind: 'log', path: path() })}
-                    />
-                    <Tool
-                      id="file-menu"
-                      label={word('actions')}
-                      icon="ellipsis"
-                      bind={(r) => fileMenuAnchor.set(r)}
-                      onPress={() => menu(file(), fileMenuAnchor() ?? undefined, 'end')}
-                    />
+                      <Tool
+                        id="file-history"
+                        label={t('fileHistory')}
+                        icon="history"
+                        onPress={() => desk.popup.set({ kind: 'log', path: filePath() })}
+                      />
+                      <Tool
+                        id="file-menu"
+                        label={word('actions')}
+                        icon="ellipsis"
+                        bind={(r) => fileMenuAnchor.set(r)}
+                        onPress={() => menu(file(), fileMenuAnchor() ?? undefined, 'end')}
+                      />
+                    </View>
+                    <Reveal ui={ui} />
                   </View>
-                  <Reveal ui={ui} />
-                </View>
-                <If
-                  when={file().deletedOnly}
-                  else={
-                    <If
-                      when={asset()}
-                      else={
+                  <If when={current().kind === 'deleted'}>
+                    <View class="gap-2 p-6 flex-1 items-center justify-center">
+                      <Icon name="triangle-alert" size={24} tone="alert" />
+                      <Text class="text-foreground text-sm font-semibold">{file().entry.name}</Text>
+                      <Text class="text-muted-foreground text-xs">{word('removed')}</Text>
+                    </View>
+                  </If>
+                  <If when={current().kind === 'asset'}>
+                    <AssetComparison
+                      ui={ui}
+                      preloaded={(current() as Extract<BrowserPreviewPayload, { kind: 'asset' }>).asset}
+                      standalone
+                    />
+                  </If>
+                  <If when={current().kind === 'error'}>
+                    {(() => {
+                      const code = () => (current() as Extract<BrowserPreviewPayload, { kind: 'error' }>).code
+                      return (
                         <If
-                          when={text.error() === 'workspace_text_too_large'}
+                          when={code() === 'workspace_text_too_large'}
                           else={
                             <If
-                              when={text.error() === 'workspace_text_decode_failed'}
+                              when={code() === 'workspace_text_decode_failed'}
                               else={
-                                <If
-                                  when={text.error()}
-                                  else={
-                                    <View class="flex-1">
-                                      <If
-                                        when={text.loading()}
-                                        else={
-                                          <If
-                                            when={isMarkdownFilePath(path()) && markdownRendered()}
-                                            else={<CodeView ui={ui} content={text.value() ?? ''} filePath={path()} />}
-                                          >
-                                            <Scroll
-                                              style={{ flex: 1, backgroundColor: token('panel') }}
-                                              contentStyle={{ paddingHorizontal: 24, paddingVertical: 18 }}
-                                            >
-                                              <TextView
-                                                testID="markdown-preview"
-                                                markdown={text.value() ?? ''}
-                                                selectable
-                                                links="report"
-                                                renderImage={(img) => (
-                                                  <Text style={{ fontSize: 12, color: token('muted-foreground') }}>
-                                                    {img.alt ? `[${img.alt}]` : ''}
-                                                  </Text>
-                                                )}
-                                                styles={{
-                                                  root: { fontSize: 13, lineHeight: 22, color: token('foreground') },
-                                                  paragraph: { fontSize: 13, lineHeight: 22, color: token('soft') },
-                                                  heading: { color: token('foreground'), fontWeight: '600' },
-                                                  code: {
-                                                    fontFamily: 'monospace',
-                                                    fontSize: 12,
-                                                    backgroundColor: token('subtle')
-                                                  },
-                                                  codeBlock: {
-                                                    backgroundColor: token('subtle'),
-                                                    borderColor: token('border')
-                                                  },
-                                                  codeBlockCode: { fontFamily: 'monospace', fontSize: 12 },
-                                                  link: { color: token('brand') },
-                                                  blockquote: { borderColor: token('lineStrong') }
-                                                }}
-                                              />
-                                            </Scroll>
-                                          </If>
-                                        }
-                                      >
-                                        <Note text={word('loading')} />
-                                      </If>
-                                    </View>
-                                  }
-                                >
-                                  <View class="gap-2 p-6 flex-1 items-center justify-center">
-                                    <Icon name="triangle-alert" size={24} tone="alert" />
-                                    <Text class="text-foreground text-sm font-semibold">
-                                      {t('unableToLoadFilePreview')}
-                                    </Text>
-                                    <Text class="text-muted-foreground text-xs">{word('unavailable')}</Text>
-                                  </View>
-                                </If>
+                                <View class="gap-2 p-6 flex-1 items-center justify-center">
+                                  <Icon name="triangle-alert" size={24} tone="alert" />
+                                  <Text class="text-foreground text-sm font-semibold">
+                                    {t('unableToLoadFilePreview')}
+                                  </Text>
+                                  <Text class="text-muted-foreground text-xs">{word('unavailable')}</Text>
+                                </View>
                               }
                             >
                               <View class="gap-2 p-6 flex-1 items-center justify-center">
@@ -710,20 +724,60 @@ export function BrowserView(p: { ui: UI }) {
                             <Text class="text-muted-foreground text-xs">{formatBytes(file().entry.size)}</Text>
                           </View>
                         </If>
-                      }
-                    >
-                      <AssetComparison ui={ui} after={{ path: path() }} standalone />
-                    </If>
-                  }
-                >
-                  <View class="gap-2 p-6 flex-1 items-center justify-center">
-                    <Icon name="triangle-alert" size={24} tone="alert" />
-                    <Text class="text-foreground text-sm font-semibold">{file().entry.name}</Text>
-                    <Text class="text-muted-foreground text-xs">{word('removed')}</Text>
-                  </View>
-                </If>
-              </View>
-            )}
+                      )
+                    })()}
+                  </If>
+                  <If when={current().kind === 'text'}>
+                    <View class="flex-1">
+                      <If
+                        when={isMarkdownFilePath(filePath()) && markdownRendered()}
+                        else={
+                          <CodeView
+                            ui={ui}
+                            content={(current() as Extract<BrowserPreviewPayload, { kind: 'text' }>).content}
+                            filePath={filePath()}
+                          />
+                        }
+                      >
+                        <Scroll
+                          style={{ flex: 1, backgroundColor: token('panel') }}
+                          contentStyle={{ paddingHorizontal: 24, paddingVertical: 18 }}
+                        >
+                          <TextView
+                            testID="markdown-preview"
+                            markdown={(current() as Extract<BrowserPreviewPayload, { kind: 'text' }>).content}
+                            selectable
+                            links="report"
+                            renderImage={(img) => (
+                              <Text style={{ fontSize: 12, color: token('muted-foreground') }}>
+                                {img.alt ? `[${img.alt}]` : ''}
+                              </Text>
+                            )}
+                            styles={{
+                              root: { fontSize: 13, lineHeight: 22, color: token('foreground') },
+                              paragraph: { fontSize: 13, lineHeight: 22, color: token('soft') },
+                              heading: { color: token('foreground'), fontWeight: '600' },
+                              code: {
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                                backgroundColor: token('subtle')
+                              },
+                              codeBlock: {
+                                backgroundColor: token('subtle'),
+                                borderColor: token('border')
+                              },
+                              codeBlockCode: { fontFamily: 'monospace', fontSize: 12 },
+                              link: { color: token('brand') },
+                              blockquote: { borderColor: token('lineStrong') }
+                            }}
+                          />
+                        </Scroll>
+                      </If>
+                    </View>
+                  </If>
+                </View>
+              )
+            }}
           </If>
         </View>
       )}

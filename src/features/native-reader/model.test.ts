@@ -233,6 +233,80 @@ describe('native repository reader', () => {
     expect(read().revision?.revision).toBe('older')
   })
 
+  it('retains the previous revision changes and patch while loading another revision, then swaps atomically', async () => {
+    const secondChanges = deferred<NativeReaderChange[]>()
+    const secondDiff = deferred<NativeReaderPatch>()
+    const fileA: NativeReaderChange = { ...text, path: 'alpha.ini' }
+    const fileB: NativeReaderChange = { ...text, path: 'beta.ini' }
+    const { app, read } = await fixture({
+      changes: async (_root, target) => (target === 'second' ? secondChanges.promise : [fileA]),
+      diff: async (_root, target, path) =>
+        target === 'second' ? secondDiff.promise : { path, binary: false, patch: 'patch-first' }
+    })
+    await app.open('project')
+    expect(read().revision?.revision).toBe('first')
+    expect(read().changesRevision?.revision).toBe('first')
+    expect(read().patch?.patch).toBe('patch-first')
+
+    const switching = app.browse('second')
+    // 目标修订在历史中立即选中，但已展示的变更清单与补丁保留上一修订直到新修订就绪。
+    expect(read().revision?.revision).toBe('second')
+    expect(read().busy).toBe('changes')
+    expect(read().changesRevision?.revision).toBe('first')
+    expect(read().changes).toEqual([fileA])
+    expect(read().patch?.patch).toBe('patch-first')
+
+    secondChanges.resolve([fileB])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // 变更清单已返回但首文件 diff 仍在途，仍保持上一修订快照避免左右面板分步闪烁。
+    expect(read().busy).toBe('diff')
+    expect(read().changesRevision?.revision).toBe('first')
+    expect(read().patch?.patch).toBe('patch-first')
+
+    secondDiff.resolve({ path: 'beta.ini', binary: false, patch: 'patch-second' })
+    await switching
+    expect(read().busy).toBeNull()
+    expect(read().changesRevision?.revision).toBe('second')
+    expect(read().changes).toEqual([fileB])
+    expect(read().selection).toEqual(fileB)
+    expect(read().patchSelection).toEqual(fileB)
+    expect(read().patch?.patch).toBe('patch-second')
+  })
+
+  it('retains the previous file patch while loading another file and restores immediately if switched back', async () => {
+    const slowDiff = deferred<NativeReaderPatch>()
+    const fileA: NativeReaderChange = { ...text, path: 'alpha.ini' }
+    const fileB: NativeReaderChange = { ...text, path: 'beta.ini' }
+    const diff = mock(async (_root: string, _target: string, path: string) =>
+      path === 'beta.ini' ? slowDiff.promise : { path, binary: false, patch: 'patch-alpha' }
+    )
+    const { app, read } = await fixture({
+      changes: async () => [fileA, fileB],
+      diff
+    })
+    await app.open('project')
+    expect(read().patch?.patch).toBe('patch-alpha')
+    expect(read().patchSelection?.path).toBe('alpha.ini')
+
+    const selectingB = app.selectFile(fileB)
+    expect(read().selection?.path).toBe('beta.ini')
+    expect(read().busy).toBe('diff')
+    expect(read().patchSelection?.path).toBe('alpha.ini')
+    expect(read().patch?.patch).toBe('patch-alpha')
+
+    // 加载未完成时切回原文件，应直接恢复旧补丁而无需重新请求。
+    await app.selectFile(fileA)
+    expect(read().selection?.path).toBe('alpha.ini')
+    expect(read().busy).toBeNull()
+    expect(read().patch?.patch).toBe('patch-alpha')
+    expect(diff).toHaveBeenCalledTimes(2)
+
+    slowDiff.resolve({ path: 'beta.ini', binary: false, patch: 'stale-beta' })
+    await selectingB
+    expect(read().selection?.path).toBe('alpha.ini')
+    expect(read().patch?.patch).toBe('patch-alpha')
+  })
+
   it('maps native failures to stable codes without returning demo content', async () => {
     const bind = async () => JSON.stringify({ Err: { code: 'reader_permission_denied', message: 'native details' } })
     const api = nativeReader({

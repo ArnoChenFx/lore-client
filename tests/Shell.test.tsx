@@ -276,3 +276,26 @@ test('keeps local diff mounted without flashing loading state on refresh', async
   await app.waitFor('id:unstaged-Config/World/StreamingBudget.ini')
   expect(app.count('id:text-diff')).toBe(1)
 })
+
+test('keeps previous revision inspector and diff mounted while switching revisions and files', async () => {
+  const app = await open('./fixtures/Parity.tsx', { width: 1280, height: 720, platform: 'windows' })
+  await app.waitFor('id:text-diff')
+  expect(app.count('id:changes')).toBe(1)
+  expect(app.count('id:text-diff')).toBe(1)
+
+  // 切换历史修订期间保留上一修订的变更列表与 Diff 视图，不闪出加载占位。
+  await app.press('id:revision-7aa51c94cf7d44e4a461c1a573f3c84d')
+  expect(app.count('id:changes')).toBe(1)
+  expect(app.count('id:text-diff')).toBe(1)
+
+  // 切换修订内文件期间继续保持 DiffView 挂载，加载完毕后再原子替换。
+  await app.press('id:file-Content/World/Meridian/Layers/Meridian_Lighting.layer.json')
+  expect(app.count('id:text-diff')).toBe(1)
+
+  // 切换检查器标签到文件树再切回变更时保持流畅过渡。
+  await app.press('id:tab-files')
+  await app.waitFor('id:files-tree')
+  await app.press('id:tab-changes')
+  await app.waitFor('id:text-diff')
+  expect(app.count('id:changes')).toBe(1)
+})

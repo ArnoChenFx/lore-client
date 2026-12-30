@@ -4,10 +4,11 @@ import { ResizablePanel, ResizablePanelGroup, TextView } from 'nsh/base'
 
 import type { MenuAnchor } from '../app/desk'
 import { Reveal } from '../app/Workspace'
-import { canReadPatch } from '../features/native-reader'
+import { canReadPatch, makeReaderPatchKey } from '../features/native-reader'
 import { nativeTimestamp, pathName } from '../features/native-reader/layout'
 import { Choice } from '../settings/Shared'
 import {
+  SupersededTaskError,
   formatBytes,
   buildSidebarPathTree,
   selectChangeContext,
@@ -17,7 +18,7 @@ import {
   parseCommitIdentity,
   shouldDisplayRevisionAuthorEmail
 } from '../shared/portable'
-import type { NativeReaderChange, NativeReaderFile, NativeReaderPreferences } from '../types'
+import type { LoreRevisionHistoryEntry, NativeReaderChange, NativeReaderFile, NativeReaderPreferences } from '../types'
 import { Author } from '../ui/Author'
 import { DiffControls } from '../ui/controls'
 import { Badge, Count, Icon, Filter, Tool } from '../ui/Surface'
@@ -26,6 +27,12 @@ import {
   AssetComparison,
   DiffHunkNavigator,
   TextPatch,
+  assetPairEquals,
+  formatExpandFullFileError,
+  loadAssetPair,
+  textSignature,
+  useRead,
+  type AssetPairSnapshot,
   type FullFileDiffSource,
   type TextPatchNavigationHandle
 } from './Preview'
@@ -36,10 +43,10 @@ const tabs = {
   files: 'fileTree'
 } as const satisfies Record<NativeReaderPreferences['inspector'], Label>
 
-function Overview(props: { ui: UI }) {
+function Overview(props: { ui: UI; revision: LoreRevisionHistoryEntry }) {
   const ui = props.ui
   const { state, controller, t } = ui
-  const entry = computed(() => state().revision)
+  const entry = () => props.revision
   const authorParts = computed(() => {
     const identity = entry()?.authorIdentity ?? ''
     const parsed = parseCommitIdentity(identity)
@@ -48,8 +55,10 @@ function Overview(props: { ui: UI }) {
     const displayEmail = shouldDisplayRevisionAuthorEmail(displayName, parsed.email) ? parsed.email : undefined
     return { name: displayName, email: displayEmail }
   })
-  const date = () =>
-    entry()?.committedAt == null ? '—' : new Date(entry()!.committedAt!).toLocaleString(ui.language())
+  const date = () => {
+    const stamp = entry().committedAt
+    return stamp == null ? '—' : new Date(stamp).toLocaleString(ui.language())
+  }
   const tags = () =>
     state()
       .workspace?.tags.filter((tag) => tag.revision === entry()?.revision)
@@ -118,13 +127,28 @@ function Overview(props: { ui: UI }) {
 /** 变更与完整文件树共用同一个虚拟列表。多选和主要路径在目录折叠、视图切换时保持独立。
  * 只有可见项参与 Shift 范围选择。进入完整文件树前记录定位目标，不在中间的空列表上做回退。
  */
-function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
+function FileList(p: {
+  ui: UI
+  revision: LoreRevisionHistoryEntry
+  compareParentIndex: number
+  items: NativeReaderFile[]
+  changes?: boolean
+}) {
   const { desk, state, t, controller } = p.ui
   const tree = computed(() => !p.changes || state().prefs.tree)
-  const revId = computed(() => state().revision?.revision)
-  const compareParentIndex = computed(() => state().compareParentIndex)
-  const selectedChangePath = computed(() => state().selection?.path)
-  const changesByPath = computed(() => new Map((state().changes ?? []).map((c) => [c.path, c])))
+  const revId = computed(() => p.revision.revision)
+  const compareParentIndex = computed(() => p.compareParentIndex)
+  const selectedChangePath = computed(() =>
+    state().changesRevision?.revision === p.revision.revision &&
+    state().changesCompareParentIndex === p.compareParentIndex
+      ? state().selection?.path
+      : undefined
+  )
+  const changesByPath = computed(() => {
+    const s = state()
+    if (!s.changes || s.changesRevision?.revision !== p.revision.revision) return new Map<string, NativeReaderChange>()
+    return new Map(s.changes.map((c) => [c.path, c]))
+  })
   const collapsed = signal(new Set<string>())
   const filter = signal('')
   const visibleFiles = computed(() => {
@@ -229,7 +253,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
       {
         path,
         revisionPaths: paths,
-        revision: state().revision ?? undefined,
+        revision: p.revision,
         source: p.changes ? 'revision-changes' : 'revision-files'
       },
       point,
@@ -389,7 +413,7 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
                       path: row().path,
                       directory: true,
                       revisionPaths: descendants,
-                      revision: state().revision ?? undefined,
+                      revision: p.revision,
                       source: p.changes ? 'revision-changes' : 'revision-files'
                     },
                     e.pagePosition
@@ -498,219 +522,424 @@ function FileList(p: { ui: UI; items: NativeReaderFile[]; changes?: boolean }) {
   )
 }
 
-function Files(props: { ui: UI }) {
+function Files(props: { ui: UI; revision: LoreRevisionHistoryEntry }) {
   const { state, t, word } = props.ui
+  const files = computed(() => {
+    const s = state()
+    return s.files !== null && s.filesRevision?.revision === props.revision.revision ? s.files : null
+  })
+  const loading = computed(() => state().busy === 'files' || state().busy === 'history')
   return (
     <If
-      when={state().files}
+      when={files()}
       else={
-        <Note
-          text={state().busy === 'files' ? word('loading') : state().error ? word('unavailable') : t('nativeNoFiles')}
-        />
+        loading() ? <View class="flex-1" /> : <Note text={state().error ? word('unavailable') : t('nativeNoFiles')} />
       }
     >
-      {(files) => (
-        <If when={files().length} else={<Note text={t('nativeNoFiles')} />}>
-          <FileList ui={props.ui} items={files()} />
+      {(list) => (
+        <If when={list().length} else={<Note text={t('nativeNoFiles')} />}>
+          <FileList ui={props.ui} revision={props.revision} compareParentIndex={0} items={list()} />
         </If>
       )}
     </If>
   )
 }
 
-function Patch(props: { ui: UI }) {
+type InspectorPatchPayload =
+  | {
+      kind: 'text'
+      revision: LoreRevisionHistoryEntry
+      compareParent?: string
+      selection: NativeReaderChange
+      patch: string
+      full: { value?: FullFileDiffSource; error?: string } | null
+    }
+  | {
+      kind: 'asset'
+      revision: LoreRevisionHistoryEntry
+      compareParent?: string
+      selection: NativeReaderChange
+      asset: AssetPairSnapshot
+    }
+  | {
+      kind: 'empty'
+      revision: LoreRevisionHistoryEntry
+      compareParent?: string
+      selection: NativeReaderChange
+    }
+  | {
+      kind: 'error'
+      revision: LoreRevisionHistoryEntry
+      compareParent?: string
+      selection: NativeReaderChange
+      error: string
+    }
+
+function inspectorPatchPayloadEquals(prev: InspectorPatchPayload, next: InspectorPatchPayload): boolean {
+  if (prev === next) return true
+  if (
+    prev.kind !== next.kind ||
+    prev.revision.revision !== next.revision.revision ||
+    prev.compareParent !== next.compareParent ||
+    prev.selection.path !== next.selection.path ||
+    prev.selection.action !== next.selection.action ||
+    prev.selection.sourcePath !== next.selection.sourcePath
+  ) {
+    return false
+  }
+  if (prev.kind === 'empty' && next.kind === 'empty') return true
+  if (prev.kind === 'error' && next.kind === 'error') return prev.error === next.error
+  if (prev.kind === 'asset' && next.kind === 'asset') return assetPairEquals(prev.asset, next.asset)
+  if (prev.kind === 'text' && next.kind === 'text') {
+    return (
+      prev.patch === next.patch &&
+      prev.full?.error === next.full?.error &&
+      prev.full?.value?.oldText === next.full?.value?.oldText &&
+      prev.full?.value?.newText === next.full?.value?.newText
+    )
+  }
+  return false
+}
+
+function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParentIndex: number }) {
   const ui = props.ui
   const { state, t, gateway, desk } = ui
-  const selected = computed(() => state().selection)
-  const patch = computed(() => state().patch)
-  const compareParent = computed(() => {
-    const rev = state().revision
-    return rev ? (rev.parentIds[state().compareParentIndex] ?? rev.parentIds[0]) : undefined
-  })
-  const diffFileAnchor = signal<ViewRef | null>(null)
-  const statsKey = computed(() =>
-    JSON.stringify([state().revision?.revision ?? '', compareParent() ?? '', selected()?.path ?? ''])
+  const targetSelection = computed(() =>
+    state().changesRevision?.revision === props.revision.revision &&
+    state().changesCompareParentIndex === props.compareParentIndex
+      ? state().selection
+      : null
   )
+  const targetParent = computed(() => props.revision.parentIds[props.compareParentIndex] ?? props.revision.parentIds[0])
+  const expectedPatchKey = computed(() => {
+    const root = desk.root()
+    const sel = targetSelection()
+    if (!root || !sel) return null
+    return makeReaderPatchKey(root, props.revision.revision, targetParent(), sel.path)
+  })
+  const exactPatch = computed(() => {
+    const key = expectedPatchKey()
+    return key && state().patchKey === key ? state().patch : null
+  })
+  const opts = computed(() => desk.options())
+
+  const patchQuery = useRead<string, InspectorPatchPayload>(
+    () => {
+      const root = desk.root()
+      const sel = targetSelection()
+      if (!root || !sel) return null
+      const rev = props.revision.revision
+      const parent = targetParent() ?? ''
+      const binaryDiff = opts().binaryDiff
+      const expandFull = Boolean(opts().expandFullFile)
+      if (!canReadPatch(sel, binaryDiff)) {
+        return JSON.stringify([
+          'asset',
+          root,
+          rev,
+          parent,
+          sel.path,
+          sel.action,
+          sel.sourcePath ?? '',
+          binaryDiff,
+          opts().binaryLimit
+        ])
+      }
+      const patch = exactPatch()
+      if (!patch && state().busy !== 'diff' && state().error) {
+        return JSON.stringify(['error', root, rev, parent, sel.path, state().error])
+      }
+      if (expandFull && sel.contentClassification.kind === 'text' && !patch?.binary) {
+        return JSON.stringify(['full', root, rev, parent, sel.path, sel.action, sel.sourcePath ?? ''])
+      }
+      if (!patch) {
+        // 文本补丁仍在途时返回占位键，让 useRead 继续保留上一文件（文本或资产）的完整画面。
+        return 'pending'
+      }
+      if (patch.binary) {
+        return JSON.stringify([
+          'asset',
+          root,
+          rev,
+          parent,
+          sel.path,
+          sel.action,
+          sel.sourcePath ?? '',
+          binaryDiff,
+          opts().binaryLimit
+        ])
+      }
+      if (expandFull) {
+        return JSON.stringify(['full', root, rev, parent, sel.path, sel.action, sel.sourcePath ?? ''])
+      }
+      if (!patch.patch) {
+        return JSON.stringify(['empty', root, rev, parent, sel.path])
+      }
+      return JSON.stringify(['patch', root, rev, parent, sel.path, textSignature(patch.patch)])
+    },
+    async (input, active) => {
+      if (input === 'pending') {
+        return new Promise<InspectorPatchPayload>(() => {})
+      }
+      const revision = props.revision
+      const compareParent = targetParent()
+      const selection = targetSelection()!
+      const root = desk.root()
+      const parsed: unknown = JSON.parse(input)
+      const mode = Array.isArray(parsed) && typeof parsed[0] === 'string' ? parsed[0] : ''
+      if (mode === 'error') {
+        return { kind: 'error', revision, compareParent, selection, error: state().error ?? 'reader_unavailable' }
+      }
+      if (mode === 'empty') {
+        return { kind: 'empty', revision, compareParent, selection }
+      }
+      if (mode === 'asset') {
+        const before =
+          selection.action !== 'add' && compareParent
+            ? { path: selection.sourcePath ?? selection.path, revision: compareParent }
+            : undefined
+        const after = selection.action === 'delete' ? undefined : { path: selection.path, revision: revision.revision }
+        const asset = await loadAssetPair(ui, before, after, false, active)
+        return { kind: 'asset', revision, compareParent, selection, asset }
+      }
+      if (mode === 'full') {
+        try {
+          const full = await gateway.contentPair(
+            root,
+            selection.action === 'add' || !compareParent
+              ? null
+              : { path: selection.sourcePath ?? selection.path, revision: compareParent },
+            selection.action === 'delete' ? null : { path: selection.path, revision: revision.revision }
+          )
+          return {
+            kind: 'text',
+            revision,
+            compareParent,
+            selection,
+            patch: exactPatch()?.patch ?? '',
+            full: { value: full }
+          }
+        } catch (err) {
+          if (err instanceof SupersededTaskError) throw err
+          const patch = exactPatch()
+          if (patch?.binary) {
+            const before =
+              selection.action !== 'add' && compareParent
+                ? { path: selection.sourcePath ?? selection.path, revision: compareParent }
+                : undefined
+            const after =
+              selection.action === 'delete' ? undefined : { path: selection.path, revision: revision.revision }
+            const asset = await loadAssetPair(ui, before, after, false, active)
+            return { kind: 'asset', revision, compareParent, selection, asset }
+          }
+          return {
+            kind: 'text',
+            revision,
+            compareParent,
+            selection,
+            patch: patch?.patch ?? '',
+            full: { error: formatExpandFullFileError(ui, err) }
+          }
+        }
+      }
+      const patch = exactPatch()
+      return {
+        kind: 'text',
+        revision,
+        compareParent,
+        selection,
+        patch: patch?.patch ?? '',
+        full: null
+      }
+    },
+    {
+      keepPreviousKey: () => desk.root(),
+      equals: inspectorPatchPayloadEquals
+    }
+  )
+
+  const shown = computed(() => patchQuery.value() ?? null)
+  const diffFileAnchor = signal<ViewRef | null>(null)
   const liveStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
   const navHandle = signal<TextPatchNavigationHandle | null>(null)
-  const parallelExpandText = computed(() =>
-    Boolean(
-      ui.desk.options().expandFullFile &&
-      selected() &&
-      selected()!.contentClassification.kind === 'text' &&
-      canReadPatch(selected()!, ui.desk.options().binaryDiff) &&
-      !patch()?.binary
+  const statsKey = computed(() => {
+    const cur = shown()
+    return cur ? JSON.stringify([cur.revision.revision, cur.compareParent ?? '', cur.selection.path]) : ''
+  })
+  const fallbackPatch = computed(() => {
+    const cur = shown()
+    if (!cur || cur.kind !== 'text') return ''
+    if (cur.patch) return cur.patch
+    if (cur.revision.revision === props.revision.revision && cur.selection.path === targetSelection()?.path) {
+      return exactPatch()?.patch ?? ''
+    }
+    return ''
+  })
+  const fallbackPatchLoading = computed(() => {
+    const cur = shown()
+    if (!cur || cur.kind !== 'text' || cur.full?.value || cur.patch) return false
+    return (
+      cur.revision.revision === props.revision.revision &&
+      cur.selection.path === targetSelection()?.path &&
+      state().busy === 'diff' &&
+      !exactPatch()
     )
-  )
-  const showHunkNav = computed(() =>
-    Boolean(
-      parallelExpandText() ||
-      (selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && !patch()?.binary && patch()?.patch)
-    )
-  )
+  })
+  const showHunkNav = computed(() => {
+    const cur = shown()
+    return Boolean(cur && cur.kind === 'text' && (cur.full?.value || fallbackPatch()))
+  })
+  const showTextLayout = computed(() => {
+    const cur = shown()
+    return Boolean(cur && cur.kind !== 'asset' && canReadPatch(cur.selection, opts().binaryDiff))
+  })
   // 只有正文返回后才计算增删，列表阶段不把未知数字显示成零；切换文件时立即淘汰旧统计。
   const stats = computed(() => {
     const live = liveStats()
     if (live && live.key === statsKey()) return live.stats
-    const data = patch()
-    if (!data || data.binary || !data.patch) return null
-    return countUnifiedDiffPatchLines(data.patch)
+    const text = fallbackPatch()
+    if (!text) return null
+    return countUnifiedDiffPatchLines(text)
   })
-  async function loadFullFiles(): Promise<FullFileDiffSource> {
-    const file = selected()
-    const rev = state().revision
-    const root = desk.root()
-    if (!file || !rev || !root) throw new Error('missing_revision')
-    const parent = compareParent()
-    return gateway.contentPair(
-      root,
-      file.action === 'add' || !parent ? null : { path: file.sourcePath ?? file.path, revision: parent },
-      file.action === 'delete' ? null : { path: file.path, revision: rev.revision }
-    )
-  }
+
   return (
-    <View class="flex-1">
-      <View
-        class="gap-1 flex-row items-center"
-        style={{
-          height: 50,
-          backgroundColor: token('panel'),
-          paddingHorizontal: 7,
-          borderBottomWidth: 1,
-          borderColor: token('border')
-        }}
-      >
-        <View
-          class="items-center justify-center"
-          style={{
-            height: 24,
-            width: 24,
-            borderRadius: 3,
-            borderWidth: 1,
-            borderColor: token('border'),
-            backgroundColor: token('secondary')
-          }}
-        >
-          <Icon name="file" size={14} tone="muted-foreground" />
-        </View>
-        <View
-          ref={(r) => diffFileAnchor.set(r)}
-          class="flex-1"
-          testID="tree-file-actions"
-          role="button"
-          focusable
-          accessibilityLabel={ui.word('actions')}
-          tooltip={<Hint text={selected()?.path ?? ''} />}
-          onPress={() => {
-            const file = selected()
-            if (file)
-              ui.desk.context(
-                {
-                  path: file.path,
-                  revisionPaths:
-                    ui.desk.revisionSelection()?.primary === file.path
-                      ? ui.desk.revisionSelection()?.paths
-                      : [file.path],
-                  revision: state().revision ?? undefined,
-                  source: 'revision-changes'
-                },
-                diffFileAnchor() ?? undefined
-              )
-          }}
-        >
-          <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
-            {pathName(selected()?.path ?? '')}
-          </Text>
-          <Text
-            style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis-start' }}
+    <If when={shown()} else={<View class="flex-1" />}>
+      {(current) => (
+        <View class="flex-1">
+          <View
+            class="gap-1 flex-row items-center"
+            style={{
+              height: 50,
+              backgroundColor: token('panel'),
+              paddingHorizontal: 7,
+              borderBottomWidth: 1,
+              borderColor: token('border')
+            }}
           >
-            {selected()?.path ?? ''}
-          </Text>
-        </View>
-        <If when={showHunkNav()}>
-          <DiffHunkNavigator ui={ui} handle={navHandle()} />
-        </If>
-        <DiffControls
-          ui={ui}
-          showTextLayoutOptions={Boolean(
-            selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && !patch()?.binary
-          )}
-        />
-        <If when={stats()}>
-          {(s) => (
-            <View class="gap-1 flex-row">
-              <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + s().additions}</Text>
-              <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + s().deletions}</Text>
+            <View
+              class="items-center justify-center"
+              style={{
+                height: 24,
+                width: 24,
+                borderRadius: 3,
+                borderWidth: 1,
+                borderColor: token('border'),
+                backgroundColor: token('secondary')
+              }}
+            >
+              <Icon name="file" size={14} tone="muted-foreground" />
             </View>
-          )}
-        </If>
-      </View>
-      <If when={selected()?.sourcePath}>
-        {(path) => (
-          <Text class="text-muted-foreground text-xs px-3 py-1" style={{ userSelect: 'text' }}>
-            {path() + ' → ' + selected()?.path}
-          </Text>
-        )}
-      </If>
-      <If when={selected() && (!canReadPatch(selected()!, ui.desk.options().binaryDiff) || patch()?.binary)}>
-        <AssetComparison
-          ui={ui}
-          before={
-            selected()?.action !== 'add' && compareParent()
-              ? { path: selected()?.sourcePath ?? selected()?.path ?? '', revision: compareParent() }
-              : undefined
-          }
-          after={
-            selected()?.action === 'delete'
-              ? undefined
-              : { path: selected()?.path ?? '', revision: state().revision?.revision }
-          }
-        />
-      </If>
-      <If when={!parallelExpandText() && state().busy === 'diff' && !patch()}>
-        <Note text={t('nativePendingDiff')} />
-      </If>
-      <If when={!parallelExpandText() && !patch() && state().busy !== 'diff' ? state().error : null}>
-        {(err) => <Note text={ui.fmt('status.nativeFailure', { reason: t(reason(err())), code: err() })} />}
-      </If>
-      <If when={!parallelExpandText() && patch() && !patch()?.binary && !patch()?.patch}>
-        <Note text={t('nativeEmptyPatch')} />
-      </If>
-      <If
-        when={
-          parallelExpandText() ||
-          Boolean(selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && patch()?.patch)
-        }
-      >
-        <TextPatch
-          ui={ui}
-          patch={patch()?.patch ?? ''}
-          patchLoading={state().busy === 'diff' && !patch()}
-          path={selected()?.path}
-          contextKey={JSON.stringify([state().revision?.revision ?? '', compareParent() ?? ''])}
-          loadFullFiles={loadFullFiles}
-          onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
-          onNavigationReady={(handle) => navHandle.set(handle)}
-        />
-      </If>
-    </View>
+            <View
+              ref={(r) => diffFileAnchor.set(r)}
+              class="flex-1"
+              testID="tree-file-actions"
+              role="button"
+              focusable
+              accessibilityLabel={ui.word('actions')}
+              tooltip={<Hint text={current().selection.path} />}
+              onPress={() => {
+                const file = current().selection
+                ui.desk.context(
+                  {
+                    path: file.path,
+                    revisionPaths:
+                      ui.desk.revisionSelection()?.primary === file.path
+                        ? ui.desk.revisionSelection()?.paths
+                        : [file.path],
+                    revision: current().revision,
+                    source: 'revision-changes'
+                  },
+                  diffFileAnchor() ?? undefined
+                )
+              }}
+            >
+              <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                {pathName(current().selection.path)}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: token('muted-foreground'),
+                  numberOfLines: 1,
+                  textOverflow: 'ellipsis-start'
+                }}
+              >
+                {current().selection.path}
+              </Text>
+            </View>
+            <If when={showHunkNav()}>
+              <DiffHunkNavigator ui={ui} handle={navHandle()} />
+            </If>
+            <DiffControls ui={ui} showTextLayoutOptions={showTextLayout()} />
+            <If when={stats()}>
+              {(s) => (
+                <View class="gap-1 flex-row">
+                  <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + s().additions}</Text>
+                  <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + s().deletions}</Text>
+                </View>
+              )}
+            </If>
+          </View>
+          <If when={current().selection.sourcePath}>
+            {(path) => (
+              <Text class="text-muted-foreground text-xs px-3 py-1" style={{ userSelect: 'text' }}>
+                {path() + ' → ' + current().selection.path}
+              </Text>
+            )}
+          </If>
+          <If when={current().kind === 'asset'}>
+            <AssetComparison
+              ui={ui}
+              preloaded={(current() as Extract<InspectorPatchPayload, { kind: 'asset' }>).asset}
+            />
+          </If>
+          <If when={current().kind === 'error'}>
+            <Note
+              text={ui.fmt('status.nativeFailure', {
+                reason: t(reason((current() as Extract<InspectorPatchPayload, { kind: 'error' }>).error)),
+                code: (current() as Extract<InspectorPatchPayload, { kind: 'error' }>).error
+              })}
+            />
+          </If>
+          <If when={current().kind === 'empty'}>
+            <Note text={t('nativeEmptyPatch')} />
+          </If>
+          <If when={current().kind === 'text'}>
+            <TextPatch
+              ui={ui}
+              patch={fallbackPatch()}
+              patchLoading={fallbackPatchLoading()}
+              path={current().selection.path}
+              contextKey={JSON.stringify([current().revision.revision, current().compareParent ?? ''])}
+              preloadedFull={(current() as Extract<InspectorPatchPayload, { kind: 'text' }>).full}
+              onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
+              onNavigationReady={(handle) => navHandle.set(handle)}
+            />
+          </If>
+        </View>
+      )}
+    </If>
   )
 }
 
-function Changes(props: { ui: UI }) {
+function Changes(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParentIndex: number }) {
   const ui = props.ui
   const { state, t, controller, desk, word } = ui
-  const files = computed(() => state().changes)
+  const files = computed(() => {
+    const s = state()
+    return s.changes !== null &&
+      s.changesRevision?.revision === props.revision.revision &&
+      s.changesCompareParentIndex === props.compareParentIndex
+      ? s.changes
+      : null
+  })
+  const loading = computed(() => state().busy === 'changes' || state().busy === 'diff' || state().busy === 'history')
   const diffVisible = () => desk.options().revisionChangesDiffVisible !== false
   return (
     <If
       when={files()}
       else={
-        <Note
-          text={
-            state().busy === 'changes' ? word('loading') : state().error ? word('unavailable') : t('nativeNoChanges')
-          }
-        />
+        loading() ? <View class="flex-1" /> : <Note text={state().error ? word('unavailable') : t('nativeNoChanges')} />
       }
     >
       {(changes) => (
@@ -729,11 +958,17 @@ function Changes(props: { ui: UI }) {
                 if (diffVisible()) controller.resize({ filesWidth: e.size })
               }}
             >
-              <FileList ui={ui} items={changes()} changes />
+              <FileList
+                ui={ui}
+                revision={props.revision}
+                compareParentIndex={props.compareParentIndex}
+                items={changes()}
+                changes
+              />
             </ResizablePanel>
             <ResizablePanel minSize={178} visible={diffVisible()}>
               <If when={diffVisible() && state().selection}>
-                <Patch ui={ui} />
+                <Patch ui={ui} revision={props.revision} compareParentIndex={props.compareParentIndex} />
               </If>
             </ResizablePanel>
           </ResizablePanelGroup>
@@ -746,8 +981,71 @@ function Changes(props: { ui: UI }) {
 export function Inspector(props: { ui: UI }) {
   const ui = props.ui
   const { state, t, controller, desk } = ui
-  const entry = computed(() => state().revision)
   const inspectorTab = computed(() => state().prefs.inspector)
+  // 切换修订、合并父基线或检查器标签时，在目标数据加载完成前继续渲染上一份完整页面，加载完毕后再原子切换。
+  const display = computed<{
+    tab: NativeReaderPreferences['inspector']
+    revision: LoreRevisionHistoryEntry | null
+    compareParentIndex: number
+  }>(() => {
+    const s = state()
+    const tab = s.prefs.inspector
+    const target = s.revision
+    if (!target) return { tab, revision: null, compareParentIndex: 0 }
+    if (tab === 'overview') return { tab: 'overview', revision: target, compareParentIndex: s.compareParentIndex }
+    if (tab === 'changes') {
+      if (
+        s.changes !== null &&
+        s.changesRevision?.revision === target.revision &&
+        s.changesCompareParentIndex === s.compareParentIndex
+      ) {
+        return { tab: 'changes', revision: target, compareParentIndex: s.compareParentIndex }
+      }
+      if (!s.error && (s.busy === 'changes' || s.busy === 'diff' || s.busy === 'history')) {
+        if (s.changes !== null && s.changesRevision !== null) {
+          return { tab: 'changes', revision: s.changesRevision, compareParentIndex: s.changesCompareParentIndex }
+        }
+        if (s.files !== null && s.filesRevision !== null) {
+          return { tab: 'files', revision: s.filesRevision, compareParentIndex: 0 }
+        }
+        if (s.previousInspector === 'overview') {
+          return { tab: 'overview', revision: target, compareParentIndex: s.compareParentIndex }
+        }
+      }
+      return { tab: 'changes', revision: target, compareParentIndex: s.compareParentIndex }
+    }
+    if (s.files !== null && s.filesRevision?.revision === target.revision) {
+      return { tab: 'files', revision: target, compareParentIndex: 0 }
+    }
+    if (!s.error && (s.busy === 'files' || s.busy === 'history')) {
+      if (s.files !== null && s.filesRevision !== null) {
+        return { tab: 'files', revision: s.filesRevision, compareParentIndex: 0 }
+      }
+      if (s.changes !== null && s.changesRevision !== null) {
+        return { tab: 'changes', revision: s.changesRevision, compareParentIndex: s.changesCompareParentIndex }
+      }
+      if (s.previousInspector === 'overview') {
+        return { tab: 'overview', revision: target, compareParentIndex: s.compareParentIndex }
+      }
+    }
+    return { tab: 'files', revision: target, compareParentIndex: 0 }
+  })
+  const entry = computed(() => display().revision)
+  const shownTab = computed(() => display().tab)
+  const shownCompareParentIndex = computed(() => display().compareParentIndex)
+  const changesCount = computed(() => {
+    const s = state()
+    const rev = entry()
+    if (
+      !rev ||
+      s.changes === null ||
+      s.changesRevision?.revision !== rev.revision ||
+      s.changesCompareParentIndex !== shownCompareParentIndex()
+    ) {
+      return null
+    }
+    return s.changes.length
+  })
   const authorParts = computed(() => {
     const identity = entry()?.authorIdentity ?? ''
     const parsed = parseCommitIdentity(identity)
@@ -826,7 +1124,7 @@ export function Inspector(props: { ui: UI }) {
         <If when={entry()}>
           {(row) => (
             <View class="flex-row items-center">
-              <If when={state().prefs.inspector === 'changes'}>
+              <If when={shownTab() === 'changes'}>
                 <Tool
                   id="toggle-revision-diff"
                   label={t(revDiffVisible() ? 'hideDiffView' : 'showDiffView')}
@@ -931,14 +1229,14 @@ export function Inspector(props: { ui: UI }) {
                     >
                       {t(tabs[id()])}
                     </Text>
-                    <If when={id() === 'changes' && state().changes}>
-                      <Count value={state().changes?.length ?? 0} />
+                    <If when={id() === 'changes' && changesCount() !== null}>
+                      <Count value={changesCount() ?? 0} />
                     </If>
                   </View>
                 )}
               </Each>
             </View>
-            <If when={revision().parentIds.length > 1 && state().prefs.inspector === 'changes'}>
+            <If when={revision().parentIds.length > 1 && shownTab() === 'changes'}>
               <View
                 class="gap-2 px-3 flex-row items-center"
                 style={{
@@ -953,7 +1251,11 @@ export function Inspector(props: { ui: UI }) {
                   <Choice
                     id="compare-parent-select"
                     label={t('compareAgainstParent')}
-                    value={String(state().compareParentIndex)}
+                    value={String(
+                      revision().revision === state().revision?.revision
+                        ? state().compareParentIndex
+                        : shownCompareParentIndex()
+                    )}
                     options={revision().parentIds.map((pid, idx) => ({
                       value: String(idx),
                       title: ui.fmt('status.parentRevisionOption', { index: idx + 1, id: pid.slice(0, 8) })
@@ -966,14 +1268,14 @@ export function Inspector(props: { ui: UI }) {
                 </View>
               </View>
             </If>
-            <If when={state().prefs.inspector === 'overview'}>
-              <Overview ui={ui} />
+            <If when={shownTab() === 'overview'}>
+              <Overview ui={ui} revision={revision()} />
             </If>
-            <If when={state().prefs.inspector === 'changes'}>
-              <Changes ui={ui} />
+            <If when={shownTab() === 'changes'}>
+              <Changes ui={ui} revision={revision()} compareParentIndex={shownCompareParentIndex()} />
             </If>
-            <If when={state().prefs.inspector === 'files'}>
-              <Files ui={ui} />
+            <If when={shownTab() === 'files'}>
+              <Files ui={ui} revision={revision()} />
             </If>
           </View>
         )}

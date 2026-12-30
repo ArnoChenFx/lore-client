@@ -6,6 +6,7 @@ import type { MenuAnchor } from '../app/desk'
 import { Reveal, Split } from '../app/Workspace'
 import { pathName } from '../features/native-reader/layout'
 import {
+  SupersededTaskError,
   buildChangeTreeRows,
   changeDirectoryPathFromObjectId,
   changeFileObjectId,
@@ -30,7 +31,11 @@ import {
   AssetComparison,
   DiffHunkNavigator,
   TextPatch,
+  assetPairEquals,
+  formatExpandFullFileError,
+  loadAssetPair,
   useRead,
+  type AssetPairSnapshot,
   type FullFileDiffSource,
   type TextPatchNavigationHandle
 } from './Preview'
@@ -984,16 +989,16 @@ export function ChangesView(p: { ui: UI }) {
           <If
             when={Boolean(primaryDirectory())}
             else={
-              <If when={primary()} else={<Note text={word(desk.loading() ? 'loading' : 'noLocal')} />}>
+              <If when={primary()} else={desk.loading() ? <View class="flex-1" /> : <Note text={word('noLocal')} />}>
                 {(file) => (
                   <LocalDiff
                     ui={ui}
                     file={file()}
                     session={session() ?? null}
                     selectedCount={files().length}
-                    menu={(anchor, align) =>
+                    menu={(anchor, align, targetFile) =>
                       desk.context(
-                        { files: files(), path: changeFilePath(file()), source: 'local-changes' },
+                        { files: files(), path: changeFilePath(targetFile ?? file()), source: 'local-changes' },
                         anchor,
                         align
                       )
@@ -1017,12 +1022,66 @@ export function ChangesView(p: { ui: UI }) {
   )
 }
 
+type LocalDiffPayload =
+  | {
+      kind: 'conflict'
+      file: ChangeFile
+      path: string
+      content: string
+    }
+  | {
+      kind: 'asset'
+      file: ChangeFile
+      path: string
+      asset: AssetPairSnapshot
+    }
+  | {
+      kind: 'text'
+      file: ChangeFile
+      path: string
+      patch: string
+      full: { value?: FullFileDiffSource; error?: string } | null
+      head: string
+    }
+  | {
+      kind: 'error'
+      file: ChangeFile
+      path: string
+      inlineConflict: boolean
+    }
+
+function localDiffPayloadEquals(prev: LocalDiffPayload, next: LocalDiffPayload): boolean {
+  if (prev === next) return true
+  if (
+    prev.kind !== next.kind ||
+    prev.path !== next.path ||
+    prev.file.staged !== next.file.staged ||
+    prev.file.status !== next.file.status ||
+    prev.file.previousPath !== next.file.previousPath
+  ) {
+    return false
+  }
+  if (prev.kind === 'conflict' && next.kind === 'conflict') return prev.content === next.content
+  if (prev.kind === 'asset' && next.kind === 'asset') return assetPairEquals(prev.asset, next.asset)
+  if (prev.kind === 'error' && next.kind === 'error') return prev.inlineConflict === next.inlineConflict
+  if (prev.kind === 'text' && next.kind === 'text') {
+    return (
+      prev.head === next.head &&
+      prev.patch === next.patch &&
+      prev.full?.error === next.full?.error &&
+      prev.full?.value?.oldText === next.full?.value?.oldText &&
+      prev.full?.value?.newText === next.full?.value?.newText
+    )
+  }
+  return false
+}
+
 function LocalDiff(p: {
   ui: UI
   file: ChangeFile
   session: ConflictSession | null
   selectedCount: number
-  menu: (anchor?: MenuAnchor, align?: 'start' | 'end') => void
+  menu: (anchor?: MenuAnchor, align?: 'start' | 'end', targetFile?: ChangeFile) => void
 }) {
   const { desk, gateway, word, t } = p.ui
   const changeMenuAnchor = signal<ViewRef | null>(null)
@@ -1037,186 +1096,252 @@ function LocalDiff(p: {
     )
   const binary = () => !inlineConflict() && !shouldLoadRepositoryTextDiff(p.file, path(), opts().binaryDiff)
 
-  const conflictText = useRead(
-    () => (inlineConflict() ? JSON.stringify([desk.root(), path(), desk.epoch(), 'conflict']) : null),
-    () => gateway.content(desk.root(), path()),
+  // 将工作区文本、全文展开、二进制资产与冲突内容统一为一次原子快照加载；
+  // 切换文件或刷新期间按仓库根保活上一份完整画面（标题、统计与内容同步），加载完成后再整体切换。
+  const query = useRead<string, LocalDiffPayload>(
+    () => {
+      const isConflict = inlineConflict()
+      const isBinary = binary()
+      const o = opts()
+      return JSON.stringify([
+        desk.root(),
+        path(),
+        p.file.staged,
+        p.file.status,
+        p.file.previousPath ?? '',
+        desk.status()?.head ?? '',
+        desk.epoch(),
+        isConflict,
+        isBinary,
+        isBinary ? o.binaryDiff : false,
+        isBinary ? o.binaryLimit : 0,
+        !isConflict && !isBinary ? Boolean(o.expandFullFile) : false,
+        !isConflict && !isBinary && !o.expandFullFile ? o.contextLines : 0,
+        !isConflict && !isBinary && !o.expandFullFile ? ignoreEol() : false,
+        !isConflict && !isBinary && !o.expandFullFile ? ignoreInline() : false
+      ])
+    },
+    async (_, active) => {
+      const file = p.file
+      const filePath = path()
+      const root = desk.root()
+      const head = desk.status()?.head ?? ''
+      const o = opts()
+      const isConflict = inlineConflict()
+      const isBinary = binary()
+
+      if (isConflict) {
+        try {
+          const content = await gateway.content(root, filePath)
+          return { kind: 'conflict', file, path: filePath, content }
+        } catch (err) {
+          if (err instanceof SupersededTaskError) throw err
+          return { kind: 'error', file, path: filePath, inlineConflict: true }
+        }
+      }
+
+      const loadAsset = async (): Promise<LocalDiffPayload> => {
+        const before =
+          file.status !== 'added' && head ? { path: file.previousPath ?? filePath, revision: head } : undefined
+        const after = file.status === 'deleted' ? undefined : { path: filePath }
+        const asset = await loadAssetPair(p.ui, before, after, false, active)
+        return { kind: 'asset', file, path: filePath, asset }
+      }
+
+      if (isBinary) return loadAsset()
+
+      const loadFull = async (): Promise<FullFileDiffSource> => {
+        const oldPath = file.previousPath ?? filePath
+        if (file.status !== 'added' && !head) throw new Error('missing_head')
+        return gateway.contentPair(
+          root,
+          file.status === 'added' ? null : { path: oldPath, revision: head },
+          file.status === 'deleted' ? null : { path: filePath }
+        )
+      }
+
+      if (o.expandFullFile && file.contentClassification?.kind === 'text') {
+        try {
+          const full = await loadFull()
+          return { kind: 'text', file, path: filePath, patch: '', full: { value: full }, head }
+        } catch (err) {
+          if (err instanceof SupersededTaskError) throw err
+          try {
+            const patchRes = await gateway.patch(root, file, o.contextLines, ignoreEol(), ignoreInline())
+            if (patchRes?.contentClassification?.kind === 'binary') return loadAsset()
+            return {
+              kind: 'text',
+              file,
+              path: filePath,
+              patch: patchRes?.patch ?? '',
+              full: { error: formatExpandFullFileError(p.ui, err) },
+              head
+            }
+          } catch (patchErr) {
+            if (patchErr instanceof SupersededTaskError) throw patchErr
+            return { kind: 'error', file, path: filePath, inlineConflict: false }
+          }
+        }
+      }
+
+      try {
+        const patchRes = await gateway.patch(root, file, o.contextLines, ignoreEol(), ignoreInline())
+        if (patchRes?.contentClassification?.kind === 'binary') return loadAsset()
+        if (o.expandFullFile) {
+          try {
+            const full = await loadFull()
+            return {
+              kind: 'text',
+              file,
+              path: filePath,
+              patch: patchRes?.patch ?? '',
+              full: { value: full },
+              head
+            }
+          } catch (err) {
+            if (err instanceof SupersededTaskError) throw err
+            return {
+              kind: 'text',
+              file,
+              path: filePath,
+              patch: patchRes?.patch ?? '',
+              full: { error: formatExpandFullFileError(p.ui, err) },
+              head
+            }
+          }
+        }
+        return { kind: 'text', file, path: filePath, patch: patchRes?.patch ?? '', full: null, head }
+      } catch (err) {
+        if (err instanceof SupersededTaskError) throw err
+        return { kind: 'error', file, path: filePath, inlineConflict: false }
+      }
+    },
     {
-      keepPreviousKey: () => (inlineConflict() ? JSON.stringify([desk.root(), path(), 'conflict']) : null),
-      equals: (prev, next) => prev === next
+      keepPreviousKey: () => desk.root(),
+      equals: localDiffPayloadEquals
     }
   )
 
-  const query = useRead(
-    () =>
-      inlineConflict() || binary()
-        ? null
-        : JSON.stringify([
-            desk.root(),
-            path(),
-            p.file.staged,
-            desk.epoch(),
-            opts().contextLines,
-            ignoreEol(),
-            ignoreInline()
-          ]),
-    () => gateway.patch(desk.root(), p.file, opts().contextLines, ignoreEol(), ignoreInline()),
-    {
-      keepPreviousKey: () =>
-        inlineConflict() || binary() ? null : JSON.stringify([desk.root(), path(), p.file.staged]),
-      equals: (prev, next) =>
-        prev === next ||
-        (prev !== null &&
-          next !== null &&
-          prev.patch === next.patch &&
-          prev.contentClassification?.kind === next.contentClassification?.kind &&
-          prev.contentClassification?.source === next.contentClassification?.source)
-    }
-  )
-
-  const statsKey = computed(() => JSON.stringify([desk.root(), path(), p.file.staged]))
+  const shown = computed(() => query.value() ?? null)
+  const statsKey = computed(() => {
+    const cur = shown()
+    return cur ? JSON.stringify([desk.root(), cur.path, cur.file.staged]) : ''
+  })
   const diffStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
   const navHandle = signal<TextPatchNavigationHandle | null>(null)
-  const showHunkNav = computed(
-    () => !inlineConflict() && !binary() && query.value()?.contentClassification?.kind !== 'binary'
-  )
-  // 已知文本文件在展开全文模式下直接挂载 TextPatch 并行读取前后全文，不必串行等待工作区补丁完成。
-  const parallelExpandText = computed(() =>
-    Boolean(opts().expandFullFile && !inlineConflict() && !binary() && p.file.contentClassification?.kind === 'text')
-  )
+  const showHunkNav = computed(() => shown()?.kind === 'text')
   const counts = computed(() => {
+    const cur = shown()
+    if (!cur || cur.kind !== 'text') return null
     const live = diffStats()
     if (live && live.key === statsKey()) return live.stats
-    const d = query.value()
-    return d?.patch ? countUnifiedDiffPatchLines(d.patch) : null
+    return cur.patch ? countUnifiedDiffPatchLines(cur.patch) : null
   })
 
-  async function loadFullFiles(): Promise<FullFileDiffSource> {
-    const root = desk.root()
-    const head = desk.status()?.head ?? ''
-    const currentPath = path()
-    const oldPath = p.file.previousPath ?? currentPath
-    if (p.file.status !== 'added' && !head) throw new Error('missing_head')
-    return gateway.contentPair(
-      root,
-      p.file.status === 'added' ? null : { path: oldPath, revision: head },
-      p.file.status === 'deleted' ? null : { path: currentPath }
-    )
-  }
-
   return (
-    <View class="flex-1">
-      <View
-        class="gap-2 px-3 flex-row items-center"
-        style={{ height: 52, backgroundColor: token('panel'), borderBottomWidth: 1, borderColor: token('border') }}
-      >
-        <Tool
-          id="change-actions"
-          label={word('actions')}
-          icon="file"
-          outline
-          bind={(r) => changeMenuAnchor.set(r)}
-          onPress={() => p.menu(changeMenuAnchor() ?? undefined)}
-        />
-        <View class="flex-1" onContextMenu={(e) => p.menu(e.pagePosition)}>
-          <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
-            {pathName(path())}
-          </Text>
-          <Text
-            style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1, textOverflow: 'ellipsis-start' }}
+    <If when={shown()} else={<View class="flex-1" />}>
+      {(current) => (
+        <View class="flex-1">
+          <View
+            class="gap-2 px-3 flex-row items-center"
+            style={{ height: 52, backgroundColor: token('panel'), borderBottomWidth: 1, borderColor: token('border') }}
           >
-            {path() +
-              ' · ' +
-              t(label[p.file.status]) +
-              (p.selectedCount > 1 ? ` · ${p.ui.fmt('status.selectedObjectCount', { count: p.selectedCount })}` : '')}
-          </Text>
-        </View>
-        <If when={!inlineConflict() ? counts() : null}>
-          {(v) => (
-            <View class="gap-1 flex-row">
-              <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + v().additions}</Text>
-              <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + v().deletions}</Text>
+            <Tool
+              id="change-actions"
+              label={word('actions')}
+              icon="file"
+              outline
+              bind={(r) => changeMenuAnchor.set(r)}
+              onPress={() => p.menu(changeMenuAnchor() ?? undefined, undefined, current().file)}
+            />
+            <View class="flex-1" onContextMenu={(e) => p.menu(e.pagePosition, undefined, current().file)}>
+              <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                {pathName(current().path)}
+              </Text>
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: token('muted-foreground'),
+                  numberOfLines: 1,
+                  textOverflow: 'ellipsis-start'
+                }}
+              >
+                {current().path +
+                  ' · ' +
+                  t(label[current().file.status]) +
+                  (p.selectedCount > 1
+                    ? ` · ${p.ui.fmt('status.selectedObjectCount', { count: p.selectedCount })}`
+                    : '')}
+              </Text>
             </View>
-          )}
-        </If>
-        <If when={showHunkNav()}>
-          <DiffHunkNavigator ui={p.ui} handle={navHandle()} />
-        </If>
-        <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{word('workspaceDiff')}</Text>
-        <If when={!inlineConflict()}>
-          <DiffControls ui={p.ui} workspace showTextLayoutOptions={!binary()} />
-        </If>
-        <Reveal ui={p.ui} />
-      </View>
-
-      <If when={inlineConflict()}>
-        <If when={conflictText.loading()}>
-          <Note text={t('conflictContentChecking')} />
-        </If>
-        <If when={conflictText.error()}>
-          <Note text={word('unavailable')} />
-        </If>
-        <If when={!conflictText.loading() && !conflictText.error() && conflictText.value() !== undefined}>
-          <ConflictView
-            ui={p.ui}
-            content={conflictText.value() ?? ''}
-            filePath={path()}
-            disabled={!!desk.busy() || conflictText.fetching()}
-            onResolved={({ expectedContent, resolvedContent }) => {
-              if (!p.session) return
-              void desk.run(
-                {
-                  command: 'lore_write_conflict_resolution',
-                  args: {
-                    repositoryPath: desk.root(),
-                    path: path(),
-                    expectedSession: p.session,
-                    expectedContent,
-                    content: resolvedContent
-                  }
-                },
-                true
-              )
-            }}
-          />
-        </If>
-      </If>
-
-      <If when={!inlineConflict()}>
-        <If when={!parallelExpandText() && query.loading()}>
-          <Note text={word('loading')} />
-        </If>
-        <If when={!parallelExpandText() && query.error()}>
-          <Note text={word('unavailable')} />
-        </If>
-        <If
-          when={binary() || query.value()?.contentClassification?.kind === 'binary'}
-          else={
-            <If when={parallelExpandText() || (!query.loading() && !query.error())}>
-              <TextPatch
-                ui={p.ui}
-                path={path()}
-                contextKey={JSON.stringify([desk.status()?.head ?? '', p.file.staged, p.file.status])}
-                patch={query.value()?.patch ?? ''}
-                patchLoading={query.loading()}
-                watchEpoch
-                loadFullFiles={loadFullFiles}
-                onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
-                onNavigationReady={(handle) => navHandle.set(handle)}
-              />
+            <If when={counts()}>
+              {(v) => (
+                <View class="gap-1 flex-row">
+                  <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + v().additions}</Text>
+                  <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + v().deletions}</Text>
+                </View>
+              )}
             </If>
-          }
-        >
-          <AssetComparison
-            ui={p.ui}
-            before={
-              p.file.status !== 'added' && desk.status()?.head
-                ? { path: p.file.previousPath ?? path(), revision: desk.status()?.head }
-                : undefined
-            }
-            after={p.file.status === 'deleted' ? undefined : { path: path() }}
-          />
-        </If>
-      </If>
-    </View>
+            <If when={showHunkNav()}>
+              <DiffHunkNavigator ui={p.ui} handle={navHandle()} />
+            </If>
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{word('workspaceDiff')}</Text>
+            <If when={current().kind !== 'conflict'}>
+              <DiffControls ui={p.ui} workspace showTextLayoutOptions={current().kind === 'text'} />
+            </If>
+            <Reveal ui={p.ui} />
+          </View>
+
+          <If when={current().kind === 'conflict'}>
+            <ConflictView
+              ui={p.ui}
+              content={(current() as Extract<LocalDiffPayload, { kind: 'conflict' }>).content}
+              filePath={current().path}
+              disabled={!!desk.busy() || query.fetching()}
+              onResolved={({ expectedContent, resolvedContent }) => {
+                if (!p.session) return
+                void desk.run(
+                  {
+                    command: 'lore_write_conflict_resolution',
+                    args: {
+                      repositoryPath: desk.root(),
+                      path: current().path,
+                      expectedSession: p.session,
+                      expectedContent,
+                      content: resolvedContent
+                    }
+                  },
+                  true
+                )
+              }}
+            />
+          </If>
+
+          <If when={current().kind === 'error'}>
+            <Note text={word('unavailable')} />
+          </If>
+
+          <If when={current().kind === 'asset'}>
+            <AssetComparison ui={p.ui} preloaded={(current() as Extract<LocalDiffPayload, { kind: 'asset' }>).asset} />
+          </If>
+
+          <If when={current().kind === 'text'}>
+            <TextPatch
+              ui={p.ui}
+              path={current().path}
+              contextKey={JSON.stringify([
+                (current() as Extract<LocalDiffPayload, { kind: 'text' }>).head,
+                current().file.staged,
+                current().file.status
+              ])}
+              patch={(current() as Extract<LocalDiffPayload, { kind: 'text' }>).patch}
+              preloadedFull={(current() as Extract<LocalDiffPayload, { kind: 'text' }>).full}
+              onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
+              onNavigationReady={(handle) => navHandle.set(handle)}
+            />
+          </If>
+        </View>
+      )}
+    </If>
   )
 }

@@ -64,9 +64,14 @@ export function useRead<K, T>(
   effect(() => {
     const input = active()
     if (input === null) {
-      // 离开文本/冲突预览时立刻释放旧结果引用，避免多 MB 字符串永久滞留内存。
-      if (result() !== null) result.set(null)
-      return
+      // 离开文本/冲突预览时异步释放旧结果引用，避免多 MB 字符串滞留内存，同时不在 effect 内同步写信号。
+      let disposed = false
+      queueMicrotask(() => {
+        if (!disposed && active() === null && result() !== null) result.set(null)
+      })
+      return () => {
+        disposed = true
+      }
     }
     const identity = keepKey ? keepKey() : undefined
     let disposed = false
@@ -716,125 +721,162 @@ export interface Side {
   revision?: string
 }
 
-interface PaneSummary {
-  size: number
-  state: AssetData['state']
-  hasBody: boolean
+export interface AssetSideResult {
+  side: Side
+  data?: AssetData
+  error?: string
 }
 
-function Pane(p: {
+export interface AssetPairSnapshot {
+  key: string
+  before?: AssetSideResult
+  after?: AssetSideResult
+  standalone?: boolean
+}
+
+export function assetDataEquals(a?: AssetData, b?: AssetData): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.state === b.state &&
+    a.size === b.size &&
+    a.mime === b.mime &&
+    a.pages === b.pages &&
+    a.image === b.image &&
+    a.audio === b.audio &&
+    a.model === b.model &&
+    a.csv === b.csv &&
+    a.truncated === b.truncated &&
+    a.details === b.details
+  )
+}
+
+export function assetPairEquals(a?: AssetPairSnapshot, b?: AssetPairSnapshot): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.key === b.key &&
+    a.standalone === b.standalone &&
+    a.before?.error === b.before?.error &&
+    a.after?.error === b.after?.error &&
+    assetDataEquals(a.before?.data, b.before?.data) &&
+    assetDataEquals(a.after?.data, b.after?.data)
+  )
+}
+
+export async function loadAssetSide(
+  ui: UI,
+  side: Side,
+  standalone: boolean,
+  page: number,
+  active: () => boolean
+): Promise<AssetSideResult> {
+  const o = ui.desk.options()
+  const metadataOnly = standalone ? false : !o.binaryDiff
+  try {
+    const data = await ui.gateway.preview(
+      ui.desk.root(),
+      side.path,
+      side.revision,
+      metadataOnly,
+      o.binaryLimit,
+      page,
+      active
+    )
+    return { side, data }
+  } catch (err) {
+    if (err instanceof SupersededTaskError) throw err
+    return { side, error: failure(err) }
+  }
+}
+
+export async function loadAssetPair(
+  ui: UI,
+  before: Side | undefined,
+  after: Side | undefined,
+  standalone: boolean,
+  active: () => boolean
+): Promise<AssetPairSnapshot> {
+  const o = ui.desk.options()
+  const metadataOnly = standalone ? false : !o.binaryDiff
+  const key = JSON.stringify([ui.desk.root(), before ?? null, after ?? null, standalone, metadataOnly, o.binaryLimit])
+  const [beforeRes, afterRes] = await Promise.all([
+    before ? loadAssetSide(ui, before, standalone, 0, active) : Promise.resolve(undefined),
+    after ? loadAssetSide(ui, after, standalone, 0, active) : Promise.resolve(undefined)
+  ])
+  return { key, before: beforeRes, after: afterRes, standalone }
+}
+
+function AssetSidePane(p: {
   ui: UI
-  side: Side
+  pairKey: string
+  base: AssetSideResult
   label?: string
   standalone?: boolean
   noRightBorder?: boolean
-  report: (summary: PaneSummary | undefined) => void
 }) {
-  const page = signal(0)
-  const displayed = signal<AssetData | null>(null)
-  const source = computed(() => {
-    const { root, options, epoch } = p.ui.desk
-    const o = options()
-    const metadataOnly = p.standalone ? false : !o.binaryDiff
-    // 不可变历史修订（p.side.revision 存在）不随工作区 epoch 重读，避免 Alt-Tab 或轮询重复解码大资产。
-    const revisionVersion = p.side.revision ? 0 : epoch()
-    return JSON.stringify([root(), p.side.path, p.side.revision, metadataOnly, o.binaryLimit, revisionVersion])
+  const sideKey = computed(() => JSON.stringify([p.pairKey, p.base.side.path, p.base.side.revision ?? '']))
+  const pageState = signal<{ key: string; page: number } | null>(null)
+  const page = computed(() => {
+    const state = pageState()
+    return state && state.key === sideKey() ? state.page : 0
   })
-  const request = useRead(
-    () => source() + '|' + page(),
-    async (_, active) => {
-      const o = p.ui.desk.options()
-      const metadataOnly = p.standalone ? false : !o.binaryDiff
-      // 仅在首次加载（尚无已展示内容）时清空摘要，同文件刷新保留现有大小摘要避免闪烁。
-      if (active() && !displayed()) p.report(undefined)
-      const value = await p.ui.gateway.preview(
-        p.ui.desk.root(),
-        p.side.path,
-        p.side.revision,
-        metadataOnly,
-        o.binaryLimit,
-        page(),
-        active
-      )
-      if (active()) {
-        p.report({
-          size: value.size,
-          state: value.state,
-          hasBody: Boolean(value.audio || value.image || value.model || value.csv !== undefined || value.details)
-        })
-      }
-      return value
+  // 首页直接复用已预加载的 base，仅在 PDF 翻到后续页时按需请求，翻页期间保留上一页画面。
+  const pagedRequest = useRead(
+    () => (page() > 0 ? `${sideKey()}|${page()}` : null),
+    (_, active) => loadAssetSide(p.ui, p.base.side, Boolean(p.standalone), page(), active),
+    {
+      keepPreviousKey: () => sideKey(),
+      equals: (prev, next) => prev.error === next.error && assetDataEquals(prev.data, next.data)
     }
   )
-  // 刷新或翻页期间继续保留上一份已完成内容，避免文件状态变化让预览区域整块闪烁。
-  effect(() => {
-    const value = request.value()
-    if (!value) return
-    if (value.pages !== undefined && value.pages > 0 && page() >= value.pages) {
-      page.set(value.pages - 1)
-    }
-    const prev = displayed()
-    if (
-      prev &&
-      prev.state === value.state &&
-      prev.size === value.size &&
-      prev.mime === value.mime &&
-      prev.pages === value.pages &&
-      prev.image === value.image &&
-      prev.audio === value.audio &&
-      prev.model === value.model &&
-      prev.csv === value.csv &&
-      prev.truncated === value.truncated &&
-      prev.details === value.details
-    ) {
-      return
-    }
-    displayed.set(value)
-  })
-  const data = () => displayed()
-  const fileName = () => p.side.path.split('/').at(-1) ?? p.side.path
+  const activeResult = computed(() => (page() === 0 ? p.base : (pagedRequest.value() ?? p.base)))
+  const data = () => activeResult().data
+  const error = () => activeResult().error
+  const fileName = () => p.base.side.path.split('/').at(-1) ?? p.base.side.path
+  const totalPages = () => data()?.pages ?? p.base.data?.pages ?? 1
+  const currentPage = () => Math.min(page(), Math.max(0, totalPages() - 1))
   return (
     <View class={p.noRightBorder ? 'flex-1' : 'border-border flex-1 border-r'}>
       <If when={!p.standalone}>
         <View class="bg-card gap-1 px-2 flex-row items-center" style={{ height: 34 }}>
           <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1 }}>
-            {p.label ?? data()?.mime ?? p.ui.word('loading')}
+            {p.label ?? data()?.mime ?? ''}
           </Text>
           <If when={data()}>{(d) => <Text class="text-muted-foreground text-xs">{formatBytes(d().size)}</Text>}</If>
         </View>
       </If>
-      <If when={request.loading() && !data()}>
-        <Note text={p.ui.t('loading')} />
+      <If when={error()}>
+        {(code) => (
+          <Note
+            text={
+              code() === 'pdf_password_protected'
+                ? p.ui.t('pdfPasswordProtectedInlinePreview_0be1')
+                : p.ui.word('unavailable')
+            }
+          />
+        )}
       </If>
-      <If when={request.error()}>
-        <Note
-          text={
-            request.error() === 'pdf_password_protected'
-              ? p.ui.t('pdfPasswordProtectedInlinePreview_0be1')
-              : p.ui.word('unavailable')
-          }
-        />
-      </If>
-      <If when={!request.error() ? data() : null}>
+      <If when={!error() ? data() : null}>
         {(value) => (
           <View class="flex-1">
             <AssetBody ui={p.ui} data={value()} fileName={fileName()} />
-            <If when={(value().pages ?? 1) > 1}>
+            <If when={totalPages() > 1}>
               <View class="gap-1 px-2 py-1 flex-row items-center">
                 <Action
                   id="previous-page"
                   label="‹"
                   hint={p.ui.word('previous')}
-                  disabled={page() === 0}
-                  onPress={() => page.update((n) => Math.max(0, n - 1))}
+                  disabled={currentPage() === 0}
+                  onPress={() => pageState.set({ key: sideKey(), page: Math.max(0, currentPage() - 1) })}
                 />
-                <Text class="text-foreground text-xs">{page() + 1 + ' / ' + value().pages}</Text>
+                <Text class="text-foreground text-xs">{currentPage() + 1 + ' / ' + totalPages()}</Text>
                 <Action
                   id="next-page"
                   label="›"
                   hint={p.ui.word('next')}
-                  disabled={page() + 1 >= (value().pages ?? 1)}
-                  onPress={() => page.update((n) => n + 1)}
+                  disabled={currentPage() + 1 >= totalPages()}
+                  onPress={() => pageState.set({ key: sideKey(), page: Math.min(totalPages() - 1, currentPage() + 1) })}
                 />
               </View>
             </If>
@@ -929,80 +971,123 @@ function SizeOnlyCard(p: {
   )
 }
 
-export function AssetComparison(p: { ui: UI; before?: Side; after?: Side; standalone?: boolean }) {
-  const id = computed(() => JSON.stringify([p.ui.desk.root(), p.before, p.after]))
+export function AssetComparison(p: {
+  ui: UI
+  before?: Side
+  after?: Side
+  standalone?: boolean
+  /** 若外层已与文件标题一起原子预加载，直接复用首帧快照避免重复读取。 */
+  preloaded?: AssetPairSnapshot | null
+}) {
+  // 不可变历史修订（两边均带 revision 或仅单侧带 revision）不随工作区 epoch 重复解码。
+  const request = useRead(
+    () => {
+      if (p.preloaded !== undefined) return null
+      if (!p.before && !p.after) return null
+      const o = p.ui.desk.options()
+      const metadataOnly = p.standalone ? false : !o.binaryDiff
+      const watchEpoch = (p.before && !p.before.revision) || (p.after && !p.after.revision)
+      return JSON.stringify([
+        p.ui.desk.root(),
+        p.before ?? null,
+        p.after ?? null,
+        Boolean(p.standalone),
+        metadataOnly,
+        o.binaryLimit,
+        watchEpoch ? p.ui.desk.epoch() : 0
+      ])
+    },
+    (_, active) => loadAssetPair(p.ui, p.before, p.after, Boolean(p.standalone), active),
+    {
+      keepPreviousKey: () => p.ui.desk.root(),
+      equals: assetPairEquals
+    }
+  )
+
+  const snapshot = computed(() => (p.preloaded !== undefined ? p.preloaded : (request.value() ?? null)))
+
+  const summarize = (res?: AssetSideResult) => {
+    const d = res?.data
+    if (!d) return undefined
+    return {
+      size: d.size,
+      state: d.state,
+      hasBody: Boolean(d.audio || d.image || d.model || d.csv !== undefined || d.details)
+    }
+  }
+
+  const fallbackReason = computed<'tooLarge' | 'unsupported' | 'metadataOnly' | null>(() => {
+    const current = snapshot()
+    if (!current) return null
+    const items = [summarize(current.before), summarize(current.after)].filter(
+      (x): x is { size: number; state: AssetData['state']; hasBody: boolean } => x !== undefined
+    )
+    if (!items.length) return null
+    // 若任一侧已有可展示内容（如缩略图或结构化详情），保留完整双栏对比；否则使用居中摘要卡。
+    if (items.some((item) => item.hasBody)) return null
+    if (items.some((item) => item.state === 'metadataOnly')) return 'metadataOnly'
+    if (items.some((item) => item.state === 'tooLarge')) return 'tooLarge'
+    if (items.some((item) => item.state === 'unsupported')) return 'unsupported'
+    return null
+  })
+
+  const delta = computed(() => {
+    const current = snapshot()
+    if (!current) return ''
+    const a = current.before ? current.before.data?.size : 0
+    const b = current.after ? current.after.data?.size : 0
+    if (a === undefined || b === undefined) return ''
+    return (b > a ? '+' : b < a ? '−' : '') + formatBytes(Math.abs(b - a))
+  })
+
   return (
-    <Each of={[id()]}>
-      {() => {
-        const before = signal<PaneSummary | undefined>(
-          p.before ? undefined : { size: 0, state: 'available', hasBody: false }
-        )
-        const after = signal<PaneSummary | undefined>(
-          p.after ? undefined : { size: 0, state: 'available', hasBody: false }
-        )
-        const fallbackReason = computed<'tooLarge' | 'unsupported' | 'metadataOnly' | null>(() => {
-          const items = [p.before ? before() : undefined, p.after ? after() : undefined].filter(
-            (x): x is PaneSummary => x !== undefined
-          )
-          if (!items.length) return null
-          // 若任一侧已有可展示内容（如缩略图或结构化详情），保留完整双栏对比；否则使用居中摘要卡。
-          if (items.some((item) => item.hasBody)) return null
-          if (items.some((item) => item.state === 'metadataOnly')) return 'metadataOnly'
-          if (items.some((item) => item.state === 'tooLarge')) return 'tooLarge'
-          if (items.some((item) => item.state === 'unsupported')) return 'unsupported'
-          return null
-        })
-        const delta = computed(() => {
-          const a = before()?.size
-          const b = after()?.size
-          if (a === undefined || b === undefined) return ''
-          return (b > a ? '+' : b < a ? '−' : '') + formatBytes(Math.abs(b - a))
-        })
-        return (
-          <View class="flex-1">
-            <If when={fallbackReason()}>
-              {(reason) => (
-                <SizeOnlyCard
-                  ui={p.ui}
-                  reason={reason()}
-                  beforeSize={p.before ? before()?.size : undefined}
-                  afterSize={p.after ? after()?.size : undefined}
-                  standalone={p.standalone}
-                />
-              )}
-            </If>
-            <View class="flex-1 flex-row" style={fallbackReason() ? { display: 'none' } : undefined}>
-              <If when={p.before}>
-                {(side) => (
-                  <Pane
+    <If when={snapshot()} else={<View class="flex-1" />}>
+      {(current) => (
+        <View class="flex-1">
+          <If when={fallbackReason()}>
+            {(reason) => (
+              <SizeOnlyCard
+                ui={p.ui}
+                reason={reason()}
+                beforeSize={current().before?.data?.size}
+                afterSize={current().after?.data?.size}
+                standalone={current().standalone}
+              />
+            )}
+          </If>
+          <If when={!fallbackReason()}>
+            <View class="flex-1 flex-row">
+              <If when={current().before}>
+                {(before) => (
+                  <AssetSidePane
                     ui={p.ui}
-                    report={(summary) => before.set(summary)}
+                    pairKey={current().key}
+                    base={before()}
                     label={p.ui.word('before')}
-                    noRightBorder={!p.after}
-                    side={side()}
+                    noRightBorder={!current().after}
                   />
                 )}
               </If>
-              <If when={p.after}>
-                {(side) => (
-                  <Pane
+              <If when={current().after}>
+                {(after) => (
+                  <AssetSidePane
                     ui={p.ui}
-                    report={(summary) => after.set(summary)}
-                    label={p.standalone ? undefined : p.ui.word('after')}
-                    standalone={p.standalone}
+                    pairKey={current().key}
+                    base={after()}
+                    label={current().standalone ? undefined : p.ui.word('after')}
+                    standalone={current().standalone}
                     noRightBorder
-                    side={side()}
                   />
                 )}
               </If>
             </View>
-            <If when={!p.standalone && !fallbackReason() && delta()}>
-              <Text class="text-muted-foreground text-xs px-2 py-1">{'Δ ' + delta()}</Text>
-            </If>
-          </View>
-        )
-      }}
-    </Each>
+          </If>
+          <If when={!current().standalone && !fallbackReason() && delta()}>
+            <Text class="text-muted-foreground text-xs px-2 py-1">{'Δ ' + delta()}</Text>
+          </If>
+        </View>
+      )}
+    </If>
   )
 }
 
@@ -1096,6 +1181,14 @@ function extractPatchHeaderFile(patch: string): string | null {
   return null
 }
 
+export function formatExpandFullFileError(ui: UI, err: unknown): string {
+  const code = failure(err)
+  if (code === 'revision_text_file_missing') return ui.t('revisionTextFileMissing')
+  if (code === 'revision_text_too_large') return ui.t('revisionTextTooLarge')
+  if (code === 'revision_text_decode_failed') return ui.t('revisionTextDecodeFailed')
+  return ui.word('unavailable')
+}
+
 export function TextPatch(p: {
   ui: UI
   patch: string
@@ -1106,6 +1199,8 @@ export function TextPatch(p: {
   /** 仅工作区 Diff 需要随 epoch 刷新展开全文；不可变历史修订设为 false 避免后台轮询重读。 */
   watchEpoch?: boolean
   loadFullFiles?: () => Promise<FullFileDiffSource>
+  /** 若外层已原子加载前后全文（含失败回退信息），直接复用而不在内部重复读取。 */
+  preloadedFull?: { value?: FullFileDiffSource; error?: string } | null
   onStats?: (stats: { additions: number; deletions: number }) => void
   onNavigationReady?: (handle: TextPatchNavigationHandle | null) => void
 }) {
@@ -1136,7 +1231,8 @@ export function TextPatch(p: {
   let dragRafId: number | null = null
 
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
-  const wantExpand = computed(() => !!p.ui.desk.options().expandFullFile && !!p.loadFullFiles)
+  const hasPreloadedFull = computed(() => p.preloadedFull !== undefined)
+  const wantExpand = computed(() => !!p.ui.desk.options().expandFullFile && (hasPreloadedFull() || !!p.loadFullFiles))
   const contextLines = computed(() => p.ui.desk.options().contextLines)
   const layoutMode = computed<'split' | 'unified'>(() => (p.ui.state().prefs.split ? 'split' : 'unified'))
   const fileKey = computed(() => JSON.stringify([cleanPath(), p.contextKey ?? '']))
@@ -1144,21 +1240,19 @@ export function TextPatch(p: {
   // 全文加载仅依赖文件身份与工作区版本，不绑定 patchSig，避免调整上下文行数或补丁晚到时重复读取全文。
   const loadKey = computed(() => JSON.stringify([fileKey(), wantExpand(), p.watchEpoch ? p.ui.desk.epoch() : 0]))
 
-  const formatExpandError = (err: unknown): string => {
-    const code = failure(err)
-    if (code === 'revision_text_file_missing') return p.ui.t('revisionTextFileMissing')
-    if (code === 'revision_text_too_large') return p.ui.t('revisionTextTooLarge')
-    if (code === 'revision_text_decode_failed') return p.ui.t('revisionTextDecodeFailed')
-    return p.ui.word('unavailable')
-  }
-
   let fullTicket = 0
   effect(() => {
+    if (hasPreloadedFull()) return
     const key = loadKey()
     const currentFileKey = fileKey()
     if (!wantExpand() || !p.loadFullFiles) {
-      if (fullFiles() !== null) fullFiles.set(null)
-      return
+      let disposed = false
+      queueMicrotask(() => {
+        if (!disposed && !wantExpand() && fullFiles() !== null) fullFiles.set(null)
+      })
+      return () => {
+        disposed = true
+      }
     }
     let disposed = false
     const current = ++fullTicket
@@ -1182,7 +1276,7 @@ export function TextPatch(p: {
         if (disposed || current !== fullTicket) return
         // 被更新的文件选择或后台文本读取淘汰时属于正常控制流，不应误报“无法展开全文”。
         if (err instanceof SupersededTaskError || failure(err) === 'heavy_read_superseded') return
-        fullFiles.set({ key, fileKey: currentFileKey, error: formatExpandError(err) })
+        fullFiles.set({ key, fileKey: currentFileKey, error: formatExpandFullFileError(p.ui, err) })
       }
     )
     return () => {
@@ -1191,16 +1285,17 @@ export function TextPatch(p: {
   })
 
   const activeFull = computed(() => {
+    if (hasPreloadedFull()) return p.preloadedFull ?? null
     if (!wantExpand()) return null
     const loaded = fullFiles()
     if (!loaded) return null
     if (loaded.key === loadKey()) return loaded
-    // 同文件刷新期间保留上一份已加载的全文对照，避免在读取期间短暂闪退回局部 patch 视图。
-    if (loaded.fileKey === fileKey() && loaded.value && !loaded.error) return loaded
+    // 刷新或切文件加载期间保留上一份全文对照，避免闪烁退回“正在读取...”或折叠补丁。
+    if (loaded.value && !loaded.error) return loaded
     return null
   })
-  /** 展开全文模式下首次加载或切换大文件期间，等待前后全文就绪再挂载 DiffView，避免先闪出折叠补丁再突然展开。 */
-  const waitingForFull = computed(() => wantExpand() && !activeFull())
+  /** 展开全文模式下首次加载期间，等待前后全文就绪再挂载 DiffView，避免先闪出折叠补丁再突然展开。 */
+  const waitingForFull = computed(() => !hasPreloadedFull() && wantExpand() && !activeFull())
 
   const ignoreAnyWhitespace = computed(() => {
     const o = p.ui.desk.options()
@@ -1637,10 +1732,10 @@ export function TextPatch(p: {
           </View>
         )}
       </If>
-      <If when={!waitingForFull()} else={<Note text={p.ui.word('loading')} />}>
+      <If when={!waitingForFull()} else={<View class="flex-1" />}>
         <If
           when={p.patch || activeFull()?.value}
-          else={<Note text={p.patchLoading ? p.ui.word('loading') : p.ui.word('noDiff')} />}
+          else={p.patchLoading ? <View class="flex-1" /> : <Note text={p.ui.word('noDiff')} />}
         >
           <View class="flex-1" style={{ position: 'relative' }}>
             <DiffView
