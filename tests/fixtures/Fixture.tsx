@@ -117,7 +117,8 @@ export function mountSample(
             'lore_link_list',
             'lore_lock_file_query',
             'lore_branch_protection_info',
-            'lore_metadata_list'
+            'lore_metadata_list',
+            'lore_push'
           ].includes(command)
         )
           return result()

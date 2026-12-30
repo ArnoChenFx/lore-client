@@ -270,9 +270,10 @@ function FileList(p: {
   return (
     <View class="flex-1">
       <View
+        testID="inspector-files-header"
         class="flex-row items-center"
         style={{
-          height: 36,
+          height: 44,
           gap: 3,
           paddingHorizontal: 7,
           backgroundColor: token('panel'),
@@ -807,9 +808,10 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
       {(current) => (
         <View class="flex-1">
           <View
+            testID="inspector-patch-header"
             class="gap-1 flex-row items-center"
             style={{
-              height: 50,
+              height: 44,
               backgroundColor: token('panel'),
               paddingHorizontal: 7,
               borderBottomWidth: 1,

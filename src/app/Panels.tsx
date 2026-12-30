@@ -528,9 +528,11 @@ export function Panels(p: { ui: UI }) {
   const { desk, word, command } = p.ui
   const searchPanel = (panel: Popup) => panel.kind === 'commands' || panel.kind === 'search'
   const serverPanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_repository_list'
+  const pushPanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_push'
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
   const hasUpdateNotes = () => Boolean(p.ui.updater.state().update?.notes?.trim())
-  const autoHeightPanel = (panel: Popup) => panel.kind === 'about' || (panel.kind === 'update' && !hasUpdateNotes())
+  const autoHeightPanel = (panel: Popup) =>
+    panel.kind === 'about' || pushPanel(panel) || (panel.kind === 'update' && !hasUpdateNotes())
   const wide = (panel: Popup) =>
     panel.kind === 'settings' ||
     panel.kind === 'tools' ||
@@ -619,13 +621,15 @@ export function Panels(p: { ui: UI }) {
                                 ? 948
                                 : panel().kind === 'references'
                                   ? 370
-                                  : panel().kind === 'about'
-                                    ? 490
-                                    : panel().kind === 'update'
-                                      ? 520
-                                      : panel().kind === 'tagDetails'
-                                        ? 480
-                                        : 630,
+                                  : pushPanel(panel())
+                                    ? 460
+                                    : panel().kind === 'about'
+                                      ? 490
+                                      : panel().kind === 'update'
+                                        ? 520
+                                        : panel().kind === 'tagDetails'
+                                          ? 480
+                                          : 630,
                       height: autoHeightPanel(panel())
                         ? undefined
                         : searchPanel(panel())

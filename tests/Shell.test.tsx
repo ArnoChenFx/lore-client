@@ -289,8 +289,26 @@ test('keeps local diff mounted without flashing loading state on refresh', async
 test('keeps previous revision inspector and diff mounted while switching revisions and files', async () => {
   const app = await open('./fixtures/Parity.tsx', { width: 1280, height: 720, platform: 'windows' })
   await app.waitFor('id:text-diff')
+  const leftHeader = app.layout('id:inspector-files-header')
+  const rightHeader = app.layout('id:inspector-patch-header')
+  expect(leftHeader).not.toBeNull()
+  expect(rightHeader).not.toBeNull()
+  expect(leftHeader!.height).toBe(44)
+  expect(rightHeader!.height).toBe(44)
+  expect(leftHeader!.y).toBe(rightHeader!.y)
   expect(app.count('id:changes')).toBe(1)
   expect(app.count('id:text-diff')).toBe(1)
+
+  // Push 表单必须使用紧凑弹层与分支下拉选择器，并且提交后直接执行推送，不弹出二次确认。
+  await app.press('id:push')
+  await app.waitFor('id:field-branch')
+  const pushDialog = app.layout('id:dialog-body')
+  expect(pushDialog).not.toBeNull()
+  expect(pushDialog!.width).toBe(460)
+  expect(pushDialog!.height).toBeLessThan(260)
+  await app.press('id:submit-form')
+  await app.waitUntil(() => app.count('id:dialog-body') === 0)
+  expect(app.count('id:confirm')).toBe(0)
 
   // 切换历史修订期间保留上一修订的变更列表与 Diff 视图，不闪出加载占位。
   await app.press('id:revision-7aa51c94cf7d44e4a461c1a573f3c84d')

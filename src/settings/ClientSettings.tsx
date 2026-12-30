@@ -217,7 +217,7 @@ function General(p: { ui: UI }) {
     }
   }
 
-  function option(id: string, icon: Glyph, label: string, active: boolean, run: () => void) {
+  function segment(id: string, icon: Glyph, label: string, active: boolean, run: () => void) {
     return (
       <View
         testID={id}
@@ -226,51 +226,106 @@ function General(p: { ui: UI }) {
         accessibilityLabel={label}
         accessibilityState={{ selected: active }}
         onPress={run}
-        class="px-3 gap-2 flex-1 flex-row items-center"
+        class="px-2.5 gap-1.5 flex-1 flex-row items-center justify-center"
         style={{
-          height: 52,
+          height: 28,
           borderWidth: 1,
-          borderColor: token(active ? 'lineStrong' : 'border'),
-          borderRadius: 4,
-          backgroundColor: token(active ? 'accent' : 'background')
+          borderColor: active ? token('lineStrong') : 'transparent',
+          borderRadius: 3,
+          backgroundColor: active ? token('accent') : 'transparent'
         }}
-        hoverStyle={{ backgroundColor: token('hover') }}
+        hoverStyle={{ backgroundColor: token(active ? 'accent' : 'hover') }}
         focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
       >
-        <Icon name={icon} size={16} />
-        <Text class="text-foreground text-xs">{label}</Text>
+        <Icon name={icon} size={13} tone={active ? 'foreground' : 'muted-foreground'} />
+        <Text
+          style={{
+            fontSize: 12,
+            fontWeight: active ? '600' : '400',
+            color: token(active ? 'foreground' : 'soft'),
+            numberOfLines: 1
+          }}
+        >
+          {label}
+        </Text>
       </View>
     )
   }
 
   return (
-    <View style={{ gap: 15 }}>
-      <View class="gap-2">
+    <View style={{ gap: 20 }}>
+      {/* 外观与语言统一为紧凑分段控件行，控制整体垂直密度并与输入框 30px 基线一致。 */}
+      <View style={{ gap: 10 }}>
         <Legend label={t('appearance')} />
-        <View class="gap-2 flex-row">
-          <Each of={['system', 'dark', 'light'] as const}>
-            {(theme) =>
-              option(
-                'appearance-' + theme(),
-                theme() === 'system' ? 'monitor' : theme() === 'dark' ? 'moon' : 'sun',
-                t(theme() === 'system' ? 'useSystemSetting' : theme() === 'dark' ? 'dark' : 'light'),
-                state().prefs.theme === theme(),
-                () => {
-                  setColorScheme(theme())
-                  controller.configure({ theme: theme() })
-                }
-              )
-            }
-          </Each>
+        <View class="gap-3 flex-row items-center">
+          <View style={{ width: 132, flexShrink: 0 }}>
+            <Caption text={t('appearance')} strong />
+          </View>
+          <View
+            class="flex-1 flex-row items-center"
+            style={{
+              height: 34,
+              padding: 2,
+              gap: 2,
+              borderWidth: 1,
+              borderColor: token('border'),
+              borderRadius: 4,
+              backgroundColor: token('subtle')
+            }}
+          >
+            <Each of={['system', 'dark', 'light'] as const}>
+              {(theme) =>
+                segment(
+                  'appearance-' + theme(),
+                  theme() === 'system' ? 'monitor' : theme() === 'dark' ? 'moon' : 'sun',
+                  t(theme() === 'system' ? 'useSystemSetting' : theme() === 'dark' ? 'dark' : 'light'),
+                  state().prefs.theme === theme(),
+                  () => {
+                    setColorScheme(theme())
+                    controller.configure({ theme: theme() })
+                  }
+                )
+              }
+            </Each>
+          </View>
+        </View>
+        <View class="gap-3 flex-row items-center">
+          <View style={{ width: 132, flexShrink: 0 }}>
+            <Caption text={t('interfaceLanguage')} strong />
+          </View>
+          <View
+            class="flex-1 flex-row items-center"
+            style={{
+              height: 34,
+              padding: 2,
+              gap: 2,
+              borderWidth: 1,
+              borderColor: token('border'),
+              borderRadius: 4,
+              backgroundColor: token('subtle')
+            }}
+          >
+            <Each of={['zh-CN', 'en-US'] as const}>
+              {(lang) =>
+                segment(
+                  'language-' + lang(),
+                  'languages',
+                  t(lang() === 'zh-CN' ? 'simplifiedChinese' : 'englishLanguageName'),
+                  p.ui.language() === lang(),
+                  () => controller.configure({ language: lang() })
+                )
+              }
+            </Each>
+          </View>
         </View>
       </View>
 
-      <Legend label={t('codeColorSchemes')} />
-      <View class="gap-3">
+      <View style={{ gap: 10 }}>
+        <Legend label={t('codeColorSchemes')} />
         <Caption text={t('codeColorSchemesDescription')} muted />
         <View class="gap-3 flex-row">
           <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
-            <Caption text={t('darkColorScheme')} strong />
+            <Caption text={t('darkColorScheme')} />
             <Choice
               id="setting-dark-color-scheme"
               label={t('darkColorScheme')}
@@ -280,7 +335,7 @@ function General(p: { ui: UI }) {
             />
           </View>
           <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
-            <Caption text={t('lightColorScheme')} strong />
+            <Caption text={t('lightColorScheme')} />
             <Choice
               id="setting-light-color-scheme"
               label={t('lightColorScheme')}
@@ -290,9 +345,10 @@ function General(p: { ui: UI }) {
             />
           </View>
         </View>
-        <View class="gap-2 flex-row items-center" style={{ flexWrap: 'wrap' }}>
+        <View class="gap-1.5 flex-row items-center" style={{ flexWrap: 'wrap' }}>
           <Action
             id="color-scheme-import"
+            compact
             glyph="upload"
             label={t('importColorScheme')}
             disabled={schemeBusy()}
@@ -300,6 +356,7 @@ function General(p: { ui: UI }) {
           />
           <Action
             id="color-scheme-reload"
+            compact
             glyph="refresh-cw"
             label={t('reloadColorSchemes')}
             disabled={schemeBusy() || colorSchemes.loading()}
@@ -307,6 +364,7 @@ function General(p: { ui: UI }) {
           />
           <Action
             id="color-scheme-open-dir"
+            compact
             glyph="folder-open"
             label={t('openColorSchemesFolder')}
             onPress={() => void colorSchemes.openDirectory()}
@@ -336,7 +394,7 @@ function General(p: { ui: UI }) {
           </View>
         </If>
         <If when={colorSchemes.schemes().length > 0}>
-          <View class="gap-1">
+          <View class="gap-1.5">
             <Each of={colorSchemes.schemes()} key={(item) => item.id}>
               {(item) => (
                 <View
@@ -377,42 +435,33 @@ function General(p: { ui: UI }) {
         </If>
       </View>
 
-      <Legend label={t('interfaceLanguage')} />
-      <View class="gap-2 flex-row" style={{ marginTop: 4 }}>
-        <Each of={['zh-CN', 'en-US'] as const}>
-          {(lang) =>
-            option(
-              'language-' + lang(),
-              'languages',
-              t(lang() === 'zh-CN' ? 'simplifiedChinese' : 'englishLanguageName'),
-              p.ui.language() === lang(),
-              () => controller.configure({ language: lang() })
-            )
-          }
-        </Each>
+      <View style={{ gap: 10 }}>
+        <Legend label={t('optionsCommitIdentity')} />
+        <Identity ui={p.ui} />
       </View>
 
-      <Legend label={t('optionsCommitIdentity')} />
-      <Identity ui={p.ui} />
-
-      <Legend label={t('binaryPreview')} />
-      <View class="gap-2 flex-row items-center" style={{ marginTop: 4 }}>
-        <View class="gap-1 flex-1">
-          <Caption text={t('binaryPreviewLimit')} strong />
-          <Caption text={t('binaryPreviewLimitDescription')} muted />
+      <View style={{ gap: 10 }}>
+        <Legend label={t('binaryPreview')} />
+        <View class="gap-3 flex-row items-center">
+          <View class="flex-1" style={{ gap: 2 }}>
+            <Caption text={t('binaryPreviewLimit')} strong />
+            <Caption text={t('binaryPreviewLimitDescription')} muted />
+          </View>
+          <View class="gap-1.5 flex-row items-center">
+            <View style={{ width: 88 }}>
+              <FieldInput
+                id="setting-limit"
+                label={t('binaryPreviewLimit')}
+                value={limit()}
+                set={(v) => limit.set(v)}
+                mono
+                blur={commit}
+                submit={commit}
+              />
+            </View>
+            <Caption text="MiB" muted />
+          </View>
         </View>
-        <View style={{ width: 88 }}>
-          <FieldInput
-            id="setting-limit"
-            label={t('binaryPreviewLimit')}
-            value={limit()}
-            set={(v) => limit.set(v)}
-            mono
-            blur={commit}
-            submit={commit}
-          />
-        </View>
-        <Caption text="MiB" muted />
       </View>
     </View>
   )
@@ -430,45 +479,39 @@ function Identity(p: { ui: UI }) {
     desk.save({ identity: formatCommitIdentity(name, mail) })
   }
   return (
-    <View class="gap-3 flex-row">
-      <View class="pt-1">
+    <View style={{ gap: 10 }}>
+      <View class="gap-3 flex-row items-center">
         <Author identity={email() || author()} initials={author() || email()} detail />
-      </View>
-      <View class="gap-2 flex-1">
-        <View class="gap-2 flex-row">
-          <View class="flex-1">
-            <Caption text={t('authorAndEmail')} strong />
-            <Caption text={t('encodedLoreIdentityUsedRepository_df34')} muted />
-          </View>
-          <If when={author() || email()}>
-            <Action id="clear-identity" label={t('clear')} onPress={() => update('', '')} />
-          </If>
+        <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
+          <Caption text={t('authorAndEmail')} strong />
+          <Caption text={t('encodedLoreIdentityUsedRepository_df34')} muted />
         </View>
-        <View class="gap-2 flex-row">
-          <View style={{ flex: 2, gap: 4 }}>
-            <Caption text={t('authorName')} />
-            <FieldInput
-              id="setting-identity"
-              label={t('defaultCommitAuthor')}
-              placeholder={t('exampleAuthorName')}
-              value={author()}
-              set={(v) => update(v, email())}
-              maxLength={240}
-              height={36}
-            />
-          </View>
-          <View style={{ flex: 3, gap: 4 }}>
-            <Caption text={t('email')} />
-            <FieldInput
-              id="setting-email"
-              label={t('defaultCommitEmail')}
-              placeholder={t('exampleAuthorEmail')}
-              value={email()}
-              set={(v) => update(author(), v)}
-              maxLength={254}
-              height={36}
-            />
-          </View>
+        <If when={author() || email()}>
+          <Action id="clear-identity" compact label={t('clear')} onPress={() => update('', '')} />
+        </If>
+      </View>
+      <View class="gap-3 flex-row">
+        <View style={{ flex: 2, gap: 4, minWidth: 0 }}>
+          <Caption text={t('authorName')} />
+          <FieldInput
+            id="setting-identity"
+            label={t('defaultCommitAuthor')}
+            placeholder={t('exampleAuthorName')}
+            value={author()}
+            set={(v) => update(v, email())}
+            maxLength={240}
+          />
+        </View>
+        <View style={{ flex: 3, gap: 4, minWidth: 0 }}>
+          <Caption text={t('email')} />
+          <FieldInput
+            id="setting-email"
+            label={t('defaultCommitEmail')}
+            placeholder={t('exampleAuthorEmail')}
+            value={email()}
+            set={(v) => update(author(), v)}
+            maxLength={254}
+          />
         </View>
       </View>
     </View>

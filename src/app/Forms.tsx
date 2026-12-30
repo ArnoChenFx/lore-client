@@ -5,6 +5,7 @@ import { fieldsFor, formAction, publicFields } from '../features/native-reader/f
 import { nativePolicy } from '../services/lore/nativeCalls'
 import { requiresConfirmation, type ActionSpec, type Command, type NativeResult } from '../services/lore/nativeGateway'
 import { readInstanceId, readString, isRecord } from '../services/lore/utils'
+import { Choice } from '../settings/Shared'
 import { FieldInput, Check } from '../ui/controls'
 import { Action, Note, reason, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
@@ -220,6 +221,23 @@ export function FormPanel(p: { ui: UI; form: Form }) {
     }
   )
   const fields = fieldsFor(op)
+  const isPush = op === 'lore_push'
+  const pushBranches = computed(() => {
+    if (!isPush) return []
+    const list = ui.state().workspace?.branches ?? []
+    const seen = new Set<string>()
+    const items: { value: string; title: string }[] = []
+    for (const branch of list) {
+      if (branch.remote || branch.archived || !branch.name || seen.has(branch.name)) continue
+      seen.add(branch.name)
+      items.push({ value: branch.name, title: branch.name })
+    }
+    const current = readString(values().branch).trim()
+    if (current && !seen.has(current)) {
+      items.unshift({ value: current, title: current })
+    }
+    return items
+  })
   const fixed = (name: string) =>
     spec.fixed.includes(name) || (editingView && name === 'revision') || (resetting && name === 'branch')
   function update(name: string, value: unknown) {
@@ -283,7 +301,11 @@ export function FormPanel(p: { ui: UI; form: Form }) {
       return
     let action: ActionSpec
     try {
-      action = formAction(op, values(), ui.state().workspace)
+      const payload =
+        isPush && !readString(values().branch).trim() && pushBranches().length > 0
+          ? { ...values(), branch: pushBranches()[0].value }
+          : values()
+      action = formAction(op, payload, ui.state().workspace)
       if (resetting && !preflight.value()?.includes(String(values().revision))) throw new Error()
     } catch {
       validation.set('native_invalid_request')
@@ -325,6 +347,11 @@ export function FormPanel(p: { ui: UI; form: Form }) {
     // 授权值只在当前输入组件中短暂持有，发起原生调用后立即清空。不得写入弹层历史。
     if (op === 'lore_auth_login_with_token') values.set({ ...values(), token: '' })
     desk.popup.set(null)
+    // Push 表单本身已是显式目标选择与提交动作，直接执行推送，不再弹出二次确认框。
+    if (isPush) {
+      await desk.run(action, true, spec.root)
+      return
+    }
     if (requiresConfirmation(action)) {
       await desk.execute(action.command, action.args, spec.impact)
       return
@@ -347,33 +374,25 @@ export function FormPanel(p: { ui: UI; form: Form }) {
       desk.popup.set({ kind: 'result', command: op, result, server: readString(values().serverUrl) })
     }
   }
-  return (
-    <View class="gap-2 flex-1">
-      <If when={!!spec.root}>
-        <Text class="text-muted-foreground text-xs">{spec.root}</Text>
-      </If>
-      <If when={targetRequired}>
-        <Note text={word('folderChoice')} />
-      </If>
-      <If when={preflight.loading()}>
-        <Note text={word('loading')} />
-      </If>
-      <If when={preflight.error()}>
-        {(code) => <Note text={ui.fmt('status.nativeFailure', { reason: ui.t(reason(code())), code: code() })} />}
-      </If>
-      <Scroll style={{ flex: 1 }} contentStyle={{ gap: 11, paddingBottom: 12 }}>
-        <Each of={fields}>
-          {(item) => (
-            <View class="gap-1">
-              <If
-                when={item().kind === 'flag'}
-                else={
-                  <View class="gap-1">
-                    <Text class="text-foreground text-xs">
-                      {field(item().name as Field) + (item().optional ? ' · ' + word('optional') : '')}
-                    </Text>
+  const formFields = () => (
+    <Each of={fields}>
+      {(item) => (
+        <View class="gap-1">
+          <If
+            when={item().kind === 'flag'}
+            else={
+              <View class="gap-1">
+                <Text class="text-foreground text-xs">
+                  {field(item().name as Field) +
+                    (item().optional && !(isPush && item().name === 'branch' && pushBranches().length > 0)
+                      ? ' · ' + word('optional')
+                      : '')}
+                </Text>
+                <If
+                  when={fixed(item().name)}
+                  else={
                     <If
-                      when={fixed(item().name)}
+                      when={isPush && item().name === 'branch' && pushBranches().length > 0}
                       else={
                         <If
                           when={resetting && item().name === 'revision'}
@@ -442,37 +461,75 @@ export function FormPanel(p: { ui: UI; form: Form }) {
                         </If>
                       }
                     >
-                      <Text style={{ fontSize: 13, color: token('foreground'), userSelect: 'text' }}>
-                        {describeValue(values()[item().name])}
-                      </Text>
+                      <Choice
+                        id="field-branch"
+                        label={field('branch')}
+                        value={readString(values().branch) || pushBranches()[0]?.value || null}
+                        options={pushBranches()}
+                        onChange={(value) => update('branch', value)}
+                      />
                     </If>
-                  </View>
-                }
-              >
-                <Check
-                  id={'field-' + item().name}
-                  label={field(item().name as Field)}
-                  active={values()[item().name] === true}
-                  disabled={fixed(item().name)}
-                  set={(flag) => update(item().name, flag)}
-                />
+                  }
+                >
+                  <Text style={{ fontSize: 13, color: token('foreground'), userSelect: 'text' }}>
+                    {describeValue(values()[item().name])}
+                  </Text>
+                </If>
+              </View>
+            }
+          >
+            <Check
+              id={'field-' + item().name}
+              label={field(item().name as Field)}
+              active={values()[item().name] === true}
+              disabled={fixed(item().name)}
+              set={(flag) => update(item().name, flag)}
+            />
+          </If>
+        </View>
+      )}
+    </Each>
+  )
+  return (
+    <View class={isPush ? undefined : 'gap-2 flex-1'} style={isPush ? { gap: 14 } : undefined}>
+      <If when={!!spec.root}>
+        <Text class="text-muted-foreground text-xs">{spec.root}</Text>
+      </If>
+      <If when={targetRequired}>
+        <Note text={word('folderChoice')} />
+      </If>
+      <If when={preflight.loading()}>
+        <Note text={word('loading')} />
+      </If>
+      <If when={preflight.error()}>
+        {(code) => <Note text={ui.fmt('status.nativeFailure', { reason: ui.t(reason(code())), code: code() })} />}
+      </If>
+      <If
+        when={isPush}
+        else={
+          <Scroll style={{ flex: 1 }} contentStyle={{ gap: 11, paddingBottom: 12 }}>
+            {formFields()}
+            <If when={op === 'lore_repository_list'}>
+              <If when={remoteList.loading()}>
+                <Note text={word('loading')} />
               </If>
-            </View>
-          )}
-        </Each>
-        <If when={op === 'lore_repository_list'}>
-          <If when={remoteList.loading()}>
-            <Note text={word('loading')} />
-          </If>
-          <If when={remoteList.error()}>
-            {(code) => <Note text={ui.fmt('status.nativeFailure', { reason: ui.t(reason(code())), code: code() })} />}
-          </If>
-          <If when={remoteList.value()}>
-            {(result) => <ResultRows ui={ui} result={result()} command={op} server={readString(values().serverUrl)} />}
-          </If>
-        </If>
-        <If when={preview()}>{(result) => <ResultRows ui={ui} result={result()} command={op} />}</If>
-      </Scroll>
+              <If when={remoteList.error()}>
+                {(code) => (
+                  <Note text={ui.fmt('status.nativeFailure', { reason: ui.t(reason(code())), code: code() })} />
+                )}
+              </If>
+              <If when={remoteList.value()}>
+                {(result) => (
+                  <ResultRows ui={ui} result={result()} command={op} server={readString(values().serverUrl)} />
+                )}
+              </If>
+            </If>
+            <If when={preview()}>{(result) => <ResultRows ui={ui} result={result()} command={op} />}</If>
+          </Scroll>
+        }
+      >
+        <View style={{ gap: 11 }}>{formFields()}</View>
+      </If>
       <If when={validation()}>
         <Text style={{ fontSize: 13, color: token('destructive') }}>
           {(validation() === 'native_invalid_request'
@@ -484,7 +541,10 @@ export function FormPanel(p: { ui: UI; form: Form }) {
             validation()}
         </Text>
       </If>
-      <View class="gap-2 flex-row items-center">
+      <View
+        class="gap-2 flex-row items-center"
+        style={isPush ? { paddingTop: 12, borderTopWidth: 1, borderColor: token('border') } : undefined}
+      >
         <View class="flex-1" />
         <Action id="cancel-form" label={word('cancel')} onPress={() => desk.popup.set(null)} />
         <Action
