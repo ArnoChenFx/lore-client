@@ -144,7 +144,10 @@ export function reason(code: string): Label {
       return 'nativeIncompatible'
     case 'reader_unavailable':
     case 'lore_task_join_failed':
+    case 'tag_metadata_read_timeout':
       return 'nativeBackendUnavailable'
+    case 'tag_name_exists':
+      return 'tagNameAlreadyExists'
     case 'reader_missing_object':
     case 'revision_file_missing':
       return 'nativeMissingObject'
