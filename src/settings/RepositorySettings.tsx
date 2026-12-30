@@ -94,7 +94,7 @@ export function RepositorySettings(p: { ui: UI; initial?: number }) {
           <Scroll
             style={{ flex: 1 }}
             testID={'tool-page-' + pages[item().index][0]}
-            contentStyle={{ paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}
+            contentStyle={{ paddingHorizontal: 20, paddingVertical: 18, gap: 16 }}
           >
             <If when={desk.panelError()}>
               <Text style={{ fontSize: 12, color: token('destructive') }}>{p.ui.errorText()}</Text>

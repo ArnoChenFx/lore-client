@@ -136,11 +136,11 @@ export function Accounts(p: { ui: UI }) {
     detailTabRefs.get(next)?.focus()
   }
   return (
-    <View testID="account-center" class="gap-3">
+    <View testID="account-center" style={{ gap: 18 }}>
       <Banner icon="shield-alert" title={t('credentialBoundary')} detail={t('credentialBoundaryHint')} />
       <View
         class="flex-row"
-        style={{ height: 430, borderWidth: 1, borderColor: token('border'), borderRadius: 5, overflow: 'hidden' }}
+        style={{ height: 430, borderWidth: 1, borderColor: token('border'), borderRadius: 6, overflow: 'hidden' }}
       >
         <View
           style={{
@@ -252,7 +252,7 @@ export function Accounts(p: { ui: UI }) {
           <If
             when={selected()}
             else={
-              <Scroll style={{ flex: 1 }} contentStyle={{ padding: 16, gap: 7 }}>
+              <Scroll style={{ flex: 1 }} contentStyle={{ padding: 18, gap: 10 }}>
                 <Caption text={t('remoteServer')} />
                 <View class="gap-2 flex-row items-center">
                   <View class="flex-1">

@@ -14,7 +14,7 @@ import type { ExternalDiffToolPreference } from '../types'
 import { FieldInput } from '../ui/controls'
 import { Icon } from '../ui/Surface'
 import { Action, Hint, type UI } from '../ui/ui'
-import { Caption, Legend, Choice } from './Shared'
+import { Caption, Choice, SectionDivider, SettingSection } from './Shared'
 
 const kinds = ['vscode', 'cursor', 'beyondCompare', 'p4merge', 'meld', 'custom'] as const
 
@@ -82,156 +82,180 @@ function ToolGroup(p: { ui: UI; mode: ToolMode }) {
     }
   }
   return (
-    <View testID={'group-' + mode} class="gap-2">
-      <Legend label={t(merge ? 'externalMergeTools' : 'externalDiffTools')} />
-      <Caption text={t(merge ? 'externalMergeToolDescription' : 'externalDiffToolDescription')} muted />
-      <View class="gap-3 flex-row" style={{ marginTop: 6 }}>
-        <View style={{ width: 168, gap: 8 }}>
-          <If when={group().length}>
-            <Scroll style={{ maxHeight: 285 }} contentStyle={{ gap: 8 }}>
-              <Each of={group()} key={(item) => item.id}>
-                {(tool) => (
-                  <View
-                    role="button"
-                    focusable
-                    testID={'select-' + tool().id}
-                    accessibilityLabel={tool().name || t('unnamedExternalTool')}
-                    accessibilityState={{ selected: current()?.id === tool().id }}
-                    tooltip={<Hint text={tool().executable || t('externalToolConfigurationIncomplete')} />}
-                    style={{
-                      height: 41,
-                      borderRadius: 4,
-                      borderWidth: 1,
-                      paddingHorizontal: 8,
-                      justifyContent: 'center',
-                      borderColor: token(current()?.id === tool().id ? 'lineStrong' : 'border'),
-                      backgroundColor: token(current()?.id === tool().id ? 'accent' : 'secondary')
-                    }}
-                    hoverStyle={{ backgroundColor: token('hover') }}
-                    focusVisibleStyle={{ borderColor: token('focus') }}
-                    onPress={() => select(tool().id)}
-                  >
-                    <Text class="text-foreground" style={{ fontSize: 13, numberOfLines: 1 }}>
-                      {tool().name || t('unnamedExternalTool')}
-                    </Text>
-                    <Text style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1 }}>
-                      {(tool().primary ? t('primaryExternalTool') + ' · ' : '') +
-                        (desk.detecting()
-                          ? t('checking')
-                          : desk.detectionError()
-                            ? p.ui.word('unavailable')
-                            : t(available().has(tool().id) ? 'externalToolAvailable' : 'externalToolUnavailable'))}
-                    </Text>
-                  </View>
-                )}
-              </Each>
-            </Scroll>
-          </If>
-          <Choice
-            id={'add-' + mode}
-            label={t('addExternalTool')}
-            options={labels()}
-            disabled={group().length >= 32}
-            value={null}
-            onChange={add}
-          />
-        </View>
-        <Each of={current() ? [current().id] : []} key={(id) => id}>
-          {(id) => (
-            <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
-              <Caption text={t('externalDiffToolName')} />
-              <FieldInput
-                id={mode + '-name'}
-                label={t('externalDiffToolName')}
-                placeholder=""
-                maxLength={128}
-                height={30}
-                mono
-                value={current()?.name ?? ''}
-                set={(v) => edit(id(), { name: v })}
-              />
-              <Caption text={t('externalDiffExecutable')} />
-              <View class="gap-2 flex-row items-center">
-                <View class="flex-1">
+    <View testID={'group-' + mode}>
+      <SettingSection
+        title={t(merge ? 'externalMergeTools' : 'externalDiffTools')}
+        description={t(merge ? 'externalMergeToolDescription' : 'externalDiffToolDescription')}
+      >
+        <View class="flex-row" style={{ gap: 16 }}>
+          <View style={{ width: 172, gap: 8, flexShrink: 0 }}>
+            <If when={group().length}>
+              <Scroll style={{ maxHeight: 285 }} contentStyle={{ gap: 8 }}>
+                <Each of={group()} key={(item) => item.id}>
+                  {(tool) => (
+                    <View
+                      role="button"
+                      focusable
+                      testID={'select-' + tool().id}
+                      accessibilityLabel={tool().name || t('unnamedExternalTool')}
+                      accessibilityState={{ selected: current()?.id === tool().id }}
+                      tooltip={<Hint text={tool().executable || t('externalToolConfigurationIncomplete')} />}
+                      style={{
+                        height: 44,
+                        borderRadius: 5,
+                        borderWidth: 1,
+                        paddingHorizontal: 10,
+                        justifyContent: 'center',
+                        borderColor: token(current()?.id === tool().id ? 'brandBorder' : 'border'),
+                        backgroundColor: token(current()?.id === tool().id ? 'brandSurface' : 'panel')
+                      }}
+                      hoverStyle={{ backgroundColor: token(current()?.id === tool().id ? 'brandSurface' : 'hover') }}
+                      focusVisibleStyle={{ borderColor: token('focus') }}
+                      onPress={() => select(tool().id)}
+                    >
+                      <Text class="text-foreground" style={{ fontSize: 12, fontWeight: '600', numberOfLines: 1 }}>
+                        {tool().name || t('unnamedExternalTool')}
+                      </Text>
+                      <Text style={{ fontSize: 10, color: token('muted-foreground'), numberOfLines: 1 }}>
+                        {(tool().primary ? t('primaryExternalTool') + ' · ' : '') +
+                          (desk.detecting()
+                            ? t('checking')
+                            : desk.detectionError()
+                              ? p.ui.word('unavailable')
+                              : t(available().has(tool().id) ? 'externalToolAvailable' : 'externalToolUnavailable'))}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </Scroll>
+            </If>
+            <Choice
+              id={'add-' + mode}
+              label={t('addExternalTool')}
+              options={labels()}
+              disabled={group().length >= 32}
+              value={null}
+              onChange={add}
+            />
+          </View>
+          <Each of={current() ? [current().id] : []} key={(id) => id}>
+            {(id) => (
+              <View
+                class="flex-1"
+                style={{
+                  gap: 10,
+                  minWidth: 0,
+                  borderLeftWidth: 1,
+                  borderColor: token('lineSoft'),
+                  paddingLeft: 16
+                }}
+              >
+                <View style={{ gap: 5 }}>
+                  <Caption text={t('externalDiffToolName')} />
                   <FieldInput
-                    id={mode + '-executable'}
-                    label={t('externalDiffExecutable')}
+                    id={mode + '-name'}
+                    label={t('externalDiffToolName')}
                     placeholder=""
-                    maxLength={4096}
+                    maxLength={128}
                     height={30}
                     mono
-                    value={current()?.executable ?? ''}
-                    set={(v) => edit(id(), { executable: v })}
+                    value={current()?.name ?? ''}
+                    set={(v) => edit(id(), { name: v })}
                   />
                 </View>
-                <Action id={mode + '-choose'} glyph="folder-open" label={t('choose')} onPress={() => void pick(id())} />
-              </View>
-              <Caption text={t('externalToolPathHint')} muted />
-              <Caption text={t('externalDiffArgumentTemplate')} />
-              <FieldInput
-                id={mode + '-arguments'}
-                label={t('externalDiffArgumentTemplate')}
-                placeholder=""
-                multi
-                height={merge ? 114 : 98}
-                mono
-                value={current()?.arguments.join('\n') ?? ''}
-                set={(v) => {
-                  const args = v.replaceAll('\r', '').split('\n')
-                  edit(id(), { arguments: args })
-                }}
-              />
-              <If when={!merge}>
-                <Caption text={t('externalDiffArgumentTemplateHint')} muted />
-              </If>
-              <Caption text={t(merge ? 'externalMergePlaceholderHint' : 'externalDiffPlaceholderHint')} muted />
-              <View class="gap-2 flex-row items-center justify-end">
-                <Action
-                  id={'primary-' + mode}
-                  label={t('setPrimaryExternalTool')}
-                  disabled={!!current()?.primary}
-                  onPress={() => edit(id(), { primary: true })}
-                />
-                <Action id={'remove-' + mode} label={t('removeExternalTool')} onPress={() => remove(id())} />
-              </View>
-              <If when={current() && !isExternalToolConfigured(current(), mode)}>
-                <View
-                  testID={mode + '-incomplete'}
-                  class="gap-2 p-2 flex-row items-center"
-                  style={{
-                    borderWidth: 1,
-                    borderColor: token('alert'),
-                    borderRadius: 4,
-                    backgroundColor: token('orange')
-                  }}
-                >
-                  <Icon name="triangle-alert" size={14} tone="alert" />
-                  <Text style={{ flex: 1, fontSize: 11, color: token('alert') }}>
-                    {t('externalToolConfigurationIncomplete')}
-                  </Text>
+                <View style={{ gap: 5 }}>
+                  <Caption text={t('externalDiffExecutable')} />
+                  <View class="gap-2 flex-row items-center">
+                    <View class="flex-1" style={{ minWidth: 0 }}>
+                      <FieldInput
+                        id={mode + '-executable'}
+                        label={t('externalDiffExecutable')}
+                        placeholder=""
+                        maxLength={4096}
+                        height={30}
+                        mono
+                        value={current()?.executable ?? ''}
+                        set={(v) => edit(id(), { executable: v })}
+                      />
+                    </View>
+                    <Action
+                      id={mode + '-choose'}
+                      glyph="folder-open"
+                      label={t('choose')}
+                      onPress={() => void pick(id())}
+                    />
+                  </View>
+                  <Caption text={t('externalToolPathHint')} muted />
                 </View>
-              </If>
-              <If when={invalid()}>
-                {(reason) => (
-                  <Text testID={mode + '-input-error'} style={{ fontSize: 12, color: token('alert') }}>
-                    {p.ui.word(reason())}
-                  </Text>
-                )}
-              </If>
-              <If when={failed()}>
-                <Caption text={t('nativeChooseFailed')} />
-              </If>
-            </View>
-          )}
-        </Each>
-      </View>
+                <View style={{ gap: 5 }}>
+                  <Caption text={t('externalDiffArgumentTemplate')} />
+                  <FieldInput
+                    id={mode + '-arguments'}
+                    label={t('externalDiffArgumentTemplate')}
+                    placeholder=""
+                    multi
+                    height={merge ? 108 : 94}
+                    mono
+                    value={current()?.arguments.join('\n') ?? ''}
+                    set={(v) => {
+                      const args = v.replaceAll('\r', '').split('\n')
+                      edit(id(), { arguments: args })
+                    }}
+                  />
+                  <If when={!merge}>
+                    <Caption text={t('externalDiffArgumentTemplateHint')} muted />
+                  </If>
+                  <Caption text={t(merge ? 'externalMergePlaceholderHint' : 'externalDiffPlaceholderHint')} muted />
+                </View>
+                <SectionDivider />
+                <View class="gap-2 flex-row items-center justify-end">
+                  <Action
+                    id={'primary-' + mode}
+                    label={t('setPrimaryExternalTool')}
+                    disabled={!!current()?.primary}
+                    onPress={() => edit(id(), { primary: true })}
+                  />
+                  <Action id={'remove-' + mode} label={t('removeExternalTool')} onPress={() => remove(id())} />
+                </View>
+                <If when={current() && !isExternalToolConfigured(current(), mode)}>
+                  <View
+                    testID={mode + '-incomplete'}
+                    class="gap-2 p-2.5 flex-row items-center"
+                    style={{
+                      borderWidth: 1,
+                      borderColor: token('alert'),
+                      borderRadius: 4,
+                      backgroundColor: token('orange')
+                    }}
+                  >
+                    <Icon name="triangle-alert" size={14} tone="alert" />
+                    <Text style={{ flex: 1, fontSize: 11, color: token('alert') }}>
+                      {t('externalToolConfigurationIncomplete')}
+                    </Text>
+                  </View>
+                </If>
+                <If when={invalid()}>
+                  {(reason) => (
+                    <Text testID={mode + '-input-error'} style={{ fontSize: 12, color: token('alert') }}>
+                      {p.ui.word(reason())}
+                    </Text>
+                  )}
+                </If>
+                <If when={failed()}>
+                  <Caption text={t('nativeChooseFailed')} />
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </SettingSection>
     </View>
   )
 }
 
 export function Integrations(p: { ui: UI }) {
   return (
-    <View style={{ gap: 18 }}>
+    <View style={{ gap: 24 }}>
       <ToolGroup ui={p.ui} mode="merge" />
       <ToolGroup ui={p.ui} mode="diff" />
       <View class="flex-row justify-end">

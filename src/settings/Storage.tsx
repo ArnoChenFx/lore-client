@@ -7,7 +7,7 @@ import { Check, FieldInput } from '../ui/controls'
 import { Icon } from '../ui/Glyph'
 import { Action, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
-import { Caption, Legend } from './Shared'
+import { Caption, SectionDivider, SettingSection } from './Shared'
 
 /** 配置占用与注册表来自两条不同的真实读取。只有点击“读取注册表”才会触发昂贵的实例枚举。 */
 export function Storage(p: { ui: UI }) {
@@ -75,21 +75,11 @@ export function Storage(p: { ui: UI }) {
     })
   }
   return (
-    <View style={{ gap: 20 }}>
-      {/* 第一组：自动策略与当前已配置存储优先置顶展示，摘要保持透明，仅独立存储项使用卡片边界。 */}
-      <View style={{ gap: 10 }}>
-        <Legend label={t('sharedStore')} />
-        <View class="gap-3 flex-row items-center">
-          <View class="flex-1" style={{ minWidth: 0 }}>
-            <Check
-              id="store-auto"
-              label={t('useSharedStoreAutomatically')}
-              hint={t('sharedStoreAutomaticDescription')}
-              active={!!info.value()?.useAutomatically}
-              disabled={busy() || !info.value()}
-              set={policy}
-            />
-          </View>
+    <View style={{ gap: 24 }}>
+      {/* 分区 1：自动策略与当前已配置存储置顶展示。 */}
+      <SettingSection
+        title={t('sharedStore')}
+        trailing={() => (
           <Action
             id="store-refresh"
             compact
@@ -98,7 +88,16 @@ export function Storage(p: { ui: UI }) {
             onPress={() => version.update((v) => v + 1)}
             disabled={busy()}
           />
-        </View>
+        )}
+      >
+        <Check
+          id="store-auto"
+          label={t('useSharedStoreAutomatically')}
+          hint={t('sharedStoreAutomaticDescription')}
+          active={!!info.value()?.useAutomatically}
+          disabled={busy() || !info.value()}
+          set={policy}
+        />
         <If when={info.loading()}>
           <Caption text={t('loading')} muted />
         </If>
@@ -107,8 +106,9 @@ export function Storage(p: { ui: UI }) {
         </If>
         <If when={info.value()}>
           {(summary) => (
-            <View style={{ gap: 8 }}>
-              <View class="gap-2 flex-row items-start" style={{ paddingTop: 2 }}>
+            <View style={{ gap: 12 }}>
+              <SectionDivider />
+              <View class="gap-2.5 flex-row items-start">
                 <View style={{ paddingTop: 2 }}>
                   <Icon name="database" size={14} tone="muted-foreground" />
                 </View>
@@ -136,13 +136,13 @@ export function Storage(p: { ui: UI }) {
                   return (
                     <View
                       style={{
-                        gap: 4,
-                        paddingHorizontal: 12,
-                        paddingVertical: 10,
+                        gap: 5,
+                        paddingHorizontal: 13,
+                        paddingVertical: 11,
                         borderWidth: 1,
                         borderColor: token('border'),
                         borderRadius: 5,
-                        backgroundColor: token('card')
+                        backgroundColor: token('panel')
                       }}
                     >
                       <View class="gap-2 flex-row items-center">
@@ -188,12 +188,11 @@ export function Storage(p: { ui: UI }) {
             </View>
           )}
         </If>
-      </View>
+      </SettingSection>
 
-      {/* 第二组：新建共享存储表单独立分组，统一字段标签层级与 30px 控件高度。 */}
-      <View style={{ gap: 10 }}>
-        <Legend label={t('createSharedStore')} />
-        <View class="gap-1">
+      {/* 分区 2：新建共享存储独立成卡，字段层级与输入高度统一。 */}
+      <SettingSection title={t('createSharedStore')}>
+        <View style={{ gap: 5 }}>
           <Caption text={t('sharedStoreTargetServer')} />
           <FieldInput
             id="store-remote"
@@ -204,7 +203,7 @@ export function Storage(p: { ui: UI }) {
           />
           <Caption text={t('sharedStoreTargetServerHint')} muted />
         </View>
-        <View class="gap-1">
+        <View style={{ gap: 5 }}>
           <Caption text={t('sharedStoreParentDirectoryOptional')} />
           <View class="gap-2 flex-row items-center">
             <View class="flex-1" style={{ minWidth: 0 }}>
@@ -226,8 +225,8 @@ export function Storage(p: { ui: UI }) {
             <Caption text={t('nativeChooseFailed')} />
           </If>
         </View>
-        <View class="gap-3 flex-row">
-          <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+        <View class="gap-4 flex-row">
+          <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
             <Caption text={t('storeSizeMib')} />
             <FieldInput
               id="store-size"
@@ -238,7 +237,7 @@ export function Storage(p: { ui: UI }) {
               mono
             />
           </View>
-          <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+          <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
             <Caption text={t('storeCapacity')} />
             <FieldInput
               id="store-capacity"
@@ -250,10 +249,15 @@ export function Storage(p: { ui: UI }) {
             />
           </View>
         </View>
-        <View class="gap-3 flex-row items-center" style={{ paddingTop: 2 }}>
+        <SectionDivider />
+        <View class="gap-3 flex-row items-center">
           <View class="flex-1" style={{ minWidth: 0 }}>
             <Text
-              style={{ fontSize: 11, lineHeight: 16, color: token(limitsValid() ? 'muted-foreground' : 'destructive') }}
+              style={{
+                fontSize: 11,
+                lineHeight: 16,
+                color: token(limitsValid() ? 'muted-foreground' : 'destructive')
+              }}
             >
               {t(limitsValid() ? 'storeLimitHint' : 'storeLimitInvalid')}
             </Text>
@@ -267,11 +271,10 @@ export function Storage(p: { ui: UI }) {
             onPress={create}
           />
         </View>
-      </View>
+      </SettingSection>
 
-      {/* 第三组：按需读取底层注册表与仓库实例清单。 */}
-      <View style={{ gap: 10 }}>
-        <Legend label={p.ui.command('lore_shared_store_list')} />
+      {/* 分区 3：按需读取底层注册表与仓库实例清单。 */}
+      <SettingSection title={p.ui.command('lore_shared_store_list')}>
         <View class="gap-3 flex-row items-center">
           <View class="flex-1" style={{ minWidth: 0 }}>
             <Check
@@ -299,7 +302,8 @@ export function Storage(p: { ui: UI }) {
         </If>
         <If when={registry.value()}>
           {(items) => (
-            <View style={{ gap: 8 }}>
+            <View style={{ gap: 10 }}>
+              <SectionDivider />
               <If when={!items().stores.length}>
                 <Caption text={t('noSharedStoresConfigured')} muted />
               </If>
@@ -307,13 +311,13 @@ export function Storage(p: { ui: UI }) {
                 {(store) => (
                   <View
                     style={{
-                      gap: 4,
-                      paddingHorizontal: 12,
-                      paddingVertical: 10,
+                      gap: 5,
+                      paddingHorizontal: 13,
+                      paddingVertical: 11,
                       borderWidth: 1,
                       borderColor: token('border'),
                       borderRadius: 5,
-                      backgroundColor: token('card')
+                      backgroundColor: token('panel')
                     }}
                   >
                     <Caption text={store().remoteUrl || t('noSharedStoreRemote')} strong />
@@ -344,7 +348,7 @@ export function Storage(p: { ui: UI }) {
             </View>
           )}
         </If>
-      </View>
+      </SettingSection>
     </View>
   )
 }

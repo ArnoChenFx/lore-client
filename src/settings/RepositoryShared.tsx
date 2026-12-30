@@ -61,12 +61,13 @@ export function Box(p: {
       style={{
         flex: p.grow ? 1 : undefined,
         minWidth: 0,
-        gap: 8,
+        gap: 12,
         borderColor: token('border'),
         backgroundColor: token('background'),
-        borderRadius: 4,
+        borderRadius: 6,
         borderWidth: 1,
-        padding: 10
+        paddingHorizontal: 16,
+        paddingVertical: 14
       }}
     >
       <If when={p.title}>

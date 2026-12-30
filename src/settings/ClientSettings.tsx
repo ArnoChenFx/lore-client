@@ -17,7 +17,7 @@ import { Action, focusGroup, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
 import { Accounts } from './Accounts'
 import { Integrations } from './Integrations'
-import { Caption, Choice, Legend } from './Shared'
+import { Caption, Choice, SectionDivider, SegmentControl, SettingSection } from './Shared'
 import { Storage } from './Storage'
 
 const pages = ['general', 'accounts', 'integrations', 'storage', 'maintenance'] as const
@@ -87,12 +87,12 @@ export function ClientSettings(p: { ui: UI; initial?: SettingsPage }) {
           <Scroll
             testID={'settings-panel-' + page()}
             style={{ flex: 1 }}
-            contentStyle={{ paddingVertical: 20, paddingHorizontal: 22, alignItems: 'center' }}
+            contentStyle={{ paddingVertical: 24, paddingHorizontal: 28, alignItems: 'center' }}
           >
-            <View style={{ width: '100%', maxWidth: page() === 'accounts' ? 9999 : 590, gap: 20 }}>
+            <View style={{ width: '100%', maxWidth: page() === 'accounts' ? 9999 : 640, gap: 24 }}>
               <View
                 class="gap-3 flex-row items-center"
-                style={{ borderBottomWidth: 1, borderColor: token('border'), paddingBottom: 14 }}
+                style={{ borderBottomWidth: 1, borderColor: token('border'), paddingBottom: 16 }}
               >
                 <View
                   class="items-center justify-center"
@@ -217,114 +217,48 @@ function General(p: { ui: UI }) {
     }
   }
 
-  function segment(id: string, icon: Glyph, label: string, active: boolean, run: () => void) {
-    return (
-      <View
-        testID={id}
-        role="button"
-        focusable
-        accessibilityLabel={label}
-        accessibilityState={{ selected: active }}
-        onPress={run}
-        class="px-2.5 gap-1.5 flex-1 flex-row items-center justify-center"
-        style={{
-          height: 28,
-          borderWidth: 1,
-          borderColor: active ? token('lineStrong') : 'transparent',
-          borderRadius: 3,
-          backgroundColor: active ? token('accent') : 'transparent'
-        }}
-        hoverStyle={{ backgroundColor: token(active ? 'accent' : 'hover') }}
-        focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
-      >
-        <Icon name={icon} size={13} tone={active ? 'foreground' : 'muted-foreground'} />
-        <Text
-          style={{
-            fontSize: 12,
-            fontWeight: active ? '600' : '400',
-            color: token(active ? 'foreground' : 'soft'),
-            numberOfLines: 1
-          }}
-        >
-          {label}
-        </Text>
-      </View>
-    )
-  }
+  const themeOptions = () => [
+    { id: 'appearance-system', value: 'system' as const, icon: 'monitor' as const, label: t('useSystemSetting') },
+    { id: 'appearance-dark', value: 'dark' as const, icon: 'moon' as const, label: t('dark') },
+    { id: 'appearance-light', value: 'light' as const, icon: 'sun' as const, label: t('light') }
+  ]
+  const languageOptions = () => [
+    { id: 'language-zh-CN', value: 'zh-CN' as const, icon: 'languages' as const, label: t('simplifiedChinese') },
+    { id: 'language-en-US', value: 'en-US' as const, icon: 'languages' as const, label: t('englishLanguageName') }
+  ]
 
   return (
-    <View style={{ gap: 20 }}>
-      {/* 外观与语言统一为紧凑分段控件行，控制整体垂直密度并与输入框 30px 基线一致。 */}
-      <View style={{ gap: 10 }}>
-        <Legend label={t('appearance')} />
-        <View class="gap-3 flex-row items-center">
+    <View style={{ gap: 24 }}>
+      <SettingSection title={t('appearance')}>
+        <View class="gap-4 flex-row items-center">
           <View style={{ width: 132, flexShrink: 0 }}>
-            <Caption text={t('appearance')} strong />
+            <Caption text={word('theme')} strong />
           </View>
-          <View
-            class="flex-1 flex-row items-center"
-            style={{
-              height: 34,
-              padding: 2,
-              gap: 2,
-              borderWidth: 1,
-              borderColor: token('border'),
-              borderRadius: 4,
-              backgroundColor: token('subtle')
+          <SegmentControl
+            options={themeOptions}
+            value={() => state().prefs.theme}
+            onChange={(theme) => {
+              setColorScheme(theme)
+              controller.configure({ theme })
             }}
-          >
-            <Each of={['system', 'dark', 'light'] as const}>
-              {(theme) =>
-                segment(
-                  'appearance-' + theme(),
-                  theme() === 'system' ? 'monitor' : theme() === 'dark' ? 'moon' : 'sun',
-                  t(theme() === 'system' ? 'useSystemSetting' : theme() === 'dark' ? 'dark' : 'light'),
-                  state().prefs.theme === theme(),
-                  () => {
-                    setColorScheme(theme())
-                    controller.configure({ theme: theme() })
-                  }
-                )
-              }
-            </Each>
-          </View>
+          />
         </View>
-        <View class="gap-3 flex-row items-center">
+        <SectionDivider />
+        <View class="gap-4 flex-row items-center">
           <View style={{ width: 132, flexShrink: 0 }}>
             <Caption text={t('interfaceLanguage')} strong />
           </View>
-          <View
-            class="flex-1 flex-row items-center"
-            style={{
-              height: 34,
-              padding: 2,
-              gap: 2,
-              borderWidth: 1,
-              borderColor: token('border'),
-              borderRadius: 4,
-              backgroundColor: token('subtle')
-            }}
-          >
-            <Each of={['zh-CN', 'en-US'] as const}>
-              {(lang) =>
-                segment(
-                  'language-' + lang(),
-                  'languages',
-                  t(lang() === 'zh-CN' ? 'simplifiedChinese' : 'englishLanguageName'),
-                  p.ui.language() === lang(),
-                  () => controller.configure({ language: lang() })
-                )
-              }
-            </Each>
-          </View>
+          <SegmentControl<'zh-CN' | 'en-US'>
+            options={languageOptions}
+            value={() => (p.ui.language() === 'zh-CN' ? 'zh-CN' : 'en-US')}
+            onChange={(language) => controller.configure({ language })}
+          />
         </View>
-      </View>
+      </SettingSection>
 
-      <View style={{ gap: 10 }}>
-        <Legend label={t('codeColorSchemes')} />
-        <Caption text={t('codeColorSchemesDescription')} muted />
-        <View class="gap-3 flex-row">
-          <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+      <SettingSection title={t('codeColorSchemes')} description={t('codeColorSchemesDescription')}>
+        <View class="gap-4 flex-row">
+          <View class="gap-1.5 flex-1" style={{ minWidth: 0 }}>
             <Caption text={t('darkColorScheme')} />
             <Choice
               id="setting-dark-color-scheme"
@@ -334,7 +268,7 @@ function General(p: { ui: UI }) {
               onChange={(value) => desk.save({ darkColorScheme: value })}
             />
           </View>
-          <View class="gap-1 flex-1" style={{ minWidth: 0 }}>
+          <View class="gap-1.5 flex-1" style={{ minWidth: 0 }}>
             <Caption text={t('lightColorScheme')} />
             <Choice
               id="setting-light-color-scheme"
@@ -345,7 +279,8 @@ function General(p: { ui: UI }) {
             />
           </View>
         </View>
-        <View class="gap-1.5 flex-row items-center" style={{ flexWrap: 'wrap' }}>
+        <SectionDivider />
+        <View class="gap-2 flex-row items-center" style={{ flexWrap: 'wrap' }}>
           <Action
             id="color-scheme-import"
             compact
@@ -394,16 +329,16 @@ function General(p: { ui: UI }) {
           </View>
         </If>
         <If when={colorSchemes.schemes().length > 0}>
-          <View class="gap-1.5">
+          <View class="gap-2">
             <Each of={colorSchemes.schemes()} key={(item) => item.id}>
               {(item) => (
                 <View
-                  class="gap-2 px-2.5 py-1.5 flex-row items-center"
+                  class="gap-2 px-3 py-2 flex-row items-center"
                   style={{
                     borderWidth: 1,
                     borderColor: token('border'),
-                    borderRadius: 4,
-                    backgroundColor: token('card')
+                    borderRadius: 5,
+                    backgroundColor: token('panel')
                   }}
                 >
                   <View class="flex-1" style={{ minWidth: 0 }}>
@@ -433,17 +368,15 @@ function General(p: { ui: UI }) {
             </Each>
           </View>
         </If>
-      </View>
+      </SettingSection>
 
-      <View style={{ gap: 10 }}>
-        <Legend label={t('optionsCommitIdentity')} />
+      <SettingSection title={t('optionsCommitIdentity')} description={t('encodedLoreIdentityUsedRepository_df34')}>
         <Identity ui={p.ui} />
-      </View>
+      </SettingSection>
 
-      <View style={{ gap: 10 }}>
-        <Legend label={t('binaryPreview')} />
-        <View class="gap-3 flex-row items-center">
-          <View class="flex-1" style={{ gap: 2 }}>
+      <SettingSection title={t('binaryPreview')}>
+        <View class="gap-4 flex-row items-center">
+          <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
             <Caption text={t('binaryPreviewLimit')} strong />
             <Caption text={t('binaryPreviewLimitDescription')} muted />
           </View>
@@ -462,7 +395,7 @@ function General(p: { ui: UI }) {
             <Caption text="MiB" muted />
           </View>
         </View>
-      </View>
+      </SettingSection>
     </View>
   )
 }
@@ -479,19 +412,19 @@ function Identity(p: { ui: UI }) {
     desk.save({ identity: formatCommitIdentity(name, mail) })
   }
   return (
-    <View style={{ gap: 10 }}>
+    <View style={{ gap: 14 }}>
       <View class="gap-3 flex-row items-center">
         <Author identity={email() || author()} initials={author() || email()} detail />
         <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
           <Caption text={t('authorAndEmail')} strong />
-          <Caption text={t('encodedLoreIdentityUsedRepository_df34')} muted />
+          <Caption text={formatCommitIdentity(author(), email()) || '—'} muted lines={1} />
         </View>
         <If when={author() || email()}>
           <Action id="clear-identity" compact label={t('clear')} onPress={() => update('', '')} />
         </If>
       </View>
-      <View class="gap-3 flex-row">
-        <View style={{ flex: 2, gap: 4, minWidth: 0 }}>
+      <View class="gap-4 flex-row">
+        <View style={{ flex: 2, gap: 5, minWidth: 0 }}>
           <Caption text={t('authorName')} />
           <FieldInput
             id="setting-identity"
@@ -502,7 +435,7 @@ function Identity(p: { ui: UI }) {
             maxLength={240}
           />
         </View>
-        <View style={{ flex: 3, gap: 4, minWidth: 0 }}>
+        <View style={{ flex: 3, gap: 5, minWidth: 0 }}>
           <Caption text={t('email')} />
           <FieldInput
             id="setting-email"
@@ -577,98 +510,105 @@ function Maintenance(p: { ui: UI }) {
     void updater.check({ quiet: false, openDialogOnAvailable: true })
   }
   return (
-    <View style={{ gap: 16 }}>
-      <Legend label={t('applicationLogs')} />
-      <View class="gap-2">
-        <Caption text={t('logDirectory')} strong />
-        <Caption text={t('applicationLogsDescription')} muted />
-        <View class="gap-2 flex-row items-center">
-          <View
-            class="p-2 flex-1"
-            style={{ borderWidth: 1, borderRadius: 3, borderColor: token('border'), backgroundColor: token('input') }}
-          >
-            <Text
+    <View style={{ gap: 24 }}>
+      <SettingSection title={t('applicationLogs')} description={t('applicationLogsDescription')}>
+        <View style={{ gap: 6 }}>
+          <Caption text={t('logDirectory')} />
+          <View class="gap-2 flex-row items-center">
+            <View
+              class="px-2.5 flex-1 justify-center"
               style={{
-                fontSize: 11,
-                userSelect: 'text',
-                fontFamily: 'monospace',
-                numberOfLines: 1,
-                textOverflow: 'ellipsis-start',
-                color: token('soft')
+                height: 30,
+                borderWidth: 1,
+                borderRadius: 3,
+                borderColor: token('border'),
+                backgroundColor: token('input')
               }}
             >
-              {logs.loading()
-                ? t('loadingLogDirectory')
-                : (logs.value()?.directoryPath ?? logs.value()?.directory ?? t('unableToOpenLogDirectory'))}
-            </Text>
+              <Text
+                style={{
+                  fontSize: 11,
+                  userSelect: 'text',
+                  fontFamily: 'monospace',
+                  numberOfLines: 1,
+                  textOverflow: 'ellipsis-start',
+                  color: token('soft')
+                }}
+              >
+                {logs.loading()
+                  ? t('loadingLogDirectory')
+                  : (logs.value()?.directoryPath ?? logs.value()?.directory ?? t('unableToOpenLogDirectory'))}
+              </Text>
+            </View>
+            <If when={logs.value()}>
+              {(info) => (
+                <Caption
+                  text={
+                    info().maxFileSizeBytes && info().retainedFileCount
+                      ? `${formatBytes(info().maxFileSizeBytes!)} × ${info().retainedFileCount}`
+                      : formatBytes(info().size ?? 0)
+                  }
+                  muted
+                />
+              )}
+            </If>
+            <Action
+              id="open-logs"
+              glyph="folder-open"
+              label={t('openLogDirectory')}
+              disabled={!logs.value()}
+              onPress={() => void openLogs()}
+            />
           </View>
-          <If when={logs.value()}>
-            {(info) => (
-              <Caption
-                text={
-                  info().maxFileSizeBytes && info().retainedFileCount
-                    ? `${formatBytes(info().maxFileSizeBytes!)} × ${info().retainedFileCount}`
-                    : formatBytes(info().size ?? 0)
-                }
-                muted
-              />
-            )}
-          </If>
-          <Action
-            id="open-logs"
-            glyph="folder-open"
-            label={t('openLogDirectory')}
-            disabled={!logs.value()}
-            onPress={() => void openLogs()}
-          />
         </View>
-      </View>
-      <Legend label={t('applicationUpdates')} />
-      <View class="gap-1.5">
+        <If when={failed()}>
+          <Caption text={word('openError')} />
+        </If>
+      </SettingSection>
+
+      <SettingSection title={t('applicationUpdates')}>
         <Check
           id="setting-auto-check-updates"
           label={t('automaticallyCheckForUpdates')}
+          hint={t('automaticUpdateCheckDescription')}
           active={desk.options().autoCheckUpdates !== false}
           set={(checked) => desk.save({ autoCheckUpdates: checked })}
         />
-        <Caption text={t('automaticUpdateCheckDescription')} muted />
-      </View>
-      <View class="pt-1 flex-row items-center" style={{ gap: 8, flexWrap: 'wrap' }}>
-        <View class="flex-1" style={{ minWidth: 180 }}>
-          <Caption text={t('currentVersion')} strong />
-          <Caption text={appInfo().name + ' ' + appInfo().version} muted />
+        <SectionDivider />
+        <View class="flex-row items-center" style={{ gap: 12, flexWrap: 'wrap' }}>
+          <View class="flex-1" style={{ gap: 2, minWidth: 180 }}>
+            <Caption text={t('currentVersion')} strong />
+            <Caption text={appInfo().name + ' ' + appInfo().version} muted />
+          </View>
+          <Action
+            id="check-updates-preferences"
+            glyph="refresh-cw"
+            primary={u().phase === 'available'}
+            disabled={u().phase === 'checking' || u().phase === 'installing'}
+            label={
+              u().phase === 'checking'
+                ? t('checkingForUpdates')
+                : u().phase === 'available'
+                  ? t('applicationUpdateAvailable')
+                  : t('checkForUpdates')
+            }
+            onPress={triggerUpdateAction}
+          />
         </View>
-        <Action
-          id="check-updates-preferences"
-          glyph="refresh-cw"
-          primary={u().phase === 'available'}
-          disabled={u().phase === 'checking' || u().phase === 'installing'}
-          label={
-            u().phase === 'checking'
-              ? t('checkingForUpdates')
-              : u().phase === 'available'
-                ? t('applicationUpdateAvailable')
-                : t('checkForUpdates')
-          }
-          onPress={triggerUpdateAction}
-        />
-      </View>
-      <If when={updateSummary()}>
-        <Text
-          testID="update-status-summary"
-          style={{
-            fontSize: 12,
-            color: token(
-              u().phase === 'error' ? 'destructive' : u().phase === 'available' ? 'primary' : 'muted-foreground'
-            )
-          }}
-        >
-          {updateSummary()}
-        </Text>
-      </If>
-      <If when={failed()}>
-        <Caption text={word('openError')} />
-      </If>
+        <If when={updateSummary()}>
+          <Text
+            testID="update-status-summary"
+            style={{
+              fontSize: 12,
+              color: token(
+                u().phase === 'error' ? 'destructive' : u().phase === 'available' ? 'primary' : 'muted-foreground'
+              )
+            }}
+          >
+            {updateSummary()}
+          </Text>
+        </If>
+      </SettingSection>
     </View>
   )
 }

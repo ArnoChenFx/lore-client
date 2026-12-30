@@ -19,6 +19,13 @@ test('renders populated client settings with aligned controls', async () => {
   aligned('appearance-dark', 'appearance-light')
   aligned('language-zh-CN', 'language-en-US')
   expect(app.layout('id:appearance-dark')?.height).toBe(28)
+  // 切换主题与语言后分段选择条必须同步更新实际状态与可见文本。
+  await press('appearance-light')
+  await press('language-en-US')
+  await app.waitUntil(() => app.texts().includes('Appearance'))
+  await press('language-zh-CN')
+  await app.waitUntil(() => app.texts().includes('界面主题'))
+  await press('appearance-dark')
   await press('settings-integrations')
   await app.waitFor('id:merge-executable')
   aligned('merge-executable', 'merge-choose')
@@ -57,6 +64,12 @@ test('renders populated repository tools and keeps long values inside their colu
   await press('menu-repository')
   await press('repo-settings')
   await app.waitFor('id:config-author')
+  await app.waitFor('id:publish-account')
+  const publishName = app.layout('id:publish-name')!
+  const publishDesc = app.layout('id:publish-description')!
+  const publishAccount = app.layout('id:publish-account')!
+  expect(Math.abs(publishName.x - publishDesc.x)).toBeLessThanOrEqual(1)
+  expect(Math.abs(publishName.x - publishAccount.x)).toBeLessThanOrEqual(1)
   await press('tools-viewRules')
   await app.waitFor('id:view-rules')
   await press('preview-view')

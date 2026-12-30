@@ -96,7 +96,7 @@ export function RepositoryConfig(p: { ui: UI }) {
             validRemoteRepoName(name()) &&
             !desk.busy()
           return (
-            <View class="gap-3">
+            <View style={{ gap: 18 }}>
               <Box>
                 <View class="gap-3 flex-row">
                   <ConfigIcon name="user-round" />
@@ -207,11 +207,11 @@ export function RepositoryConfig(p: { ui: UI }) {
                     <Caption muted text={p.ui.publishHint(branch())} />
                   </View>
                 </View>
-                <View class="gap-3 flex-row items-center" style={{ paddingLeft: 40 }}>
-                  <View style={{ width: 126 }}>
+                <View class="gap-3 flex-row items-center" style={{ paddingLeft: 42 }}>
+                  <View style={{ width: 126, flexShrink: 0 }}>
                     <Caption text={t('remoteRepositoryName')} />
                   </View>
-                  <View class="flex-1">
+                  <View class="flex-1" style={{ minWidth: 0 }}>
                     <FieldInput
                       id="publish-name"
                       label={t('remoteRepositoryName')}
@@ -220,11 +220,11 @@ export function RepositoryConfig(p: { ui: UI }) {
                     />
                   </View>
                 </View>
-                <View class="gap-3 flex-row" style={{ paddingLeft: 40 }}>
-                  <View style={{ width: 126 }}>
+                <View class="gap-3 flex-row" style={{ paddingLeft: 42 }}>
+                  <View style={{ width: 126, flexShrink: 0 }}>
                     <Caption text={t('remoteDescriptionOptional')} />
                   </View>
-                  <View class="flex-1">
+                  <View class="flex-1" style={{ minWidth: 0 }}>
                     <FieldInput
                       id="publish-description"
                       label={t('remoteDescriptionOptional')}
@@ -236,49 +236,51 @@ export function RepositoryConfig(p: { ui: UI }) {
                     />
                   </View>
                 </View>
-                <View class="gap-2 flex-row items-center" style={{ paddingLeft: 40 }}>
-                  <View style={{ width: 90 }}>
+                <View class="gap-3 flex-row items-center" style={{ paddingLeft: 42 }}>
+                  <View style={{ width: 126, flexShrink: 0 }}>
                     <Caption text={t('publishAccountOptional')} />
                   </View>
-                  <View style={{ width: 204, flexShrink: 0 }}>
-                    <Choice
-                      id="publish-account"
-                      label={t('publishAccountOptional')}
-                      value={account()}
-                      options={[
-                        { value: 'auto', title: t('publishWithoutAccount') },
-                        ...(accountList.value() ?? []).map((a) => ({
-                          value: authIdentityKey(a),
-                          title: (a.displayName || a.userId) + ' · ' + a.authUrl
-                        }))
-                      ]}
-                      onChange={(v) => account.set(v)}
-                    />
-                  </View>
-                  <View
-                    class="px-2 gap-2 flex-1 flex-row items-center"
-                    style={{
-                      minWidth: 0,
-                      minHeight: 32,
-                      borderWidth: 1,
-                      borderRadius: 4,
-                      borderColor: token('border')
-                    }}
-                  >
-                    <Caption text={t('publishTarget')} muted lines={1} />
-                    <View class="flex-1 items-end" style={{ minWidth: 0 }}>
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          userSelect: 'text',
-                          numberOfLines: 1,
-                          textOverflow: 'ellipsis-start',
-                          color: token('foreground')
-                        }}
-                      >
-                        {(remote().trim() || t('serverNotConfigured')) + '/' + name()}
-                      </Text>
+                  <View class="gap-2 flex-1 flex-row items-center" style={{ minWidth: 0 }}>
+                    <View style={{ width: 196, flexShrink: 0 }}>
+                      <Choice
+                        id="publish-account"
+                        label={t('publishAccountOptional')}
+                        value={account()}
+                        options={[
+                          { value: 'auto', title: t('publishWithoutAccount') },
+                          ...(accountList.value() ?? []).map((a) => ({
+                            value: authIdentityKey(a),
+                            title: (a.displayName || a.userId) + ' · ' + a.authUrl
+                          }))
+                        ]}
+                        onChange={(v) => account.set(v)}
+                      />
+                    </View>
+                    <View
+                      class="px-2 gap-2 flex-1 flex-row items-center"
+                      style={{
+                        minWidth: 0,
+                        height: 30,
+                        borderWidth: 1,
+                        borderRadius: 4,
+                        borderColor: token('border')
+                      }}
+                    >
+                      <Caption text={t('publishTarget')} muted lines={1} />
+                      <View class="flex-1 items-end" style={{ minWidth: 0 }}>
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            userSelect: 'text',
+                            numberOfLines: 1,
+                            textOverflow: 'ellipsis-start',
+                            color: token('foreground')
+                          }}
+                        >
+                          {(remote().trim() || t('serverNotConfigured')) + '/' + name()}
+                        </Text>
+                      </View>
                     </View>
                   </View>
                 </View>
