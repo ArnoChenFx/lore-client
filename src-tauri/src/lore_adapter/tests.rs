@@ -732,6 +732,10 @@ fn resolve_deleted_ancestor_stage_paths_promotes_only_fully_covered_deleted_dire
         status_event("Parent/Child/a.txt", "file", "delete", false),
         status_event("Parent/Child/b.txt", "file", "delete", false),
     ];
+    let baseline = vec![
+        ("Parent/Child/a.txt".to_owned(), 1u64),
+        ("Parent/Child/b.txt".to_owned(), 1u64),
+    ];
     let promoted = resolve_deleted_ancestor_stage_paths(
         vec![
             "README.md".to_owned(),
@@ -740,6 +744,7 @@ fn resolve_deleted_ancestor_stage_paths_promotes_only_fully_covered_deleted_dire
         ],
         &absent,
         &events,
+        &baseline,
     );
     assert_eq!(promoted, vec!["README.md".to_owned(), "Parent".to_owned()]);
 
@@ -755,8 +760,26 @@ fn resolve_deleted_ancestor_stage_paths_promotes_only_fully_covered_deleted_dire
         vec!["Parent/Child/a.txt".to_owned()],
         &absent,
         &sibling_events,
+        &[("Parent/Child/a.txt".to_owned(), 1u64)],
     );
     assert_eq!(partial, vec!["Parent/Child".to_owned()]);
+
+    // 基线树存在被 View 排除的隐藏文件或 Link 时，不得提升其所在目录。
+    let hidden_baseline = vec![
+        ("Parent/Child/a.txt".to_owned(), 1u64),
+        ("Parent/Child/excluded.target".to_owned(), 1u64),
+    ];
+    let guarded = resolve_deleted_ancestor_stage_paths(
+        vec!["Parent/Child/a.txt".to_owned()],
+        &absent,
+        &[
+            status_event("Parent", "directory", "delete", false),
+            status_event("Parent/Child", "directory", "delete", false),
+            status_event("Parent/Child/a.txt", "file", "delete", false),
+        ],
+        &hidden_baseline,
+    );
+    assert_eq!(guarded, vec!["Parent/Child/a.txt".to_owned()]);
 
     // 子树内存在已暂存 Add（非 Delete）时拒绝提升，避免误清未提交新增。
     let staged_add_events = vec![
@@ -768,6 +791,7 @@ fn resolve_deleted_ancestor_stage_paths_promotes_only_fully_covered_deleted_dire
         vec!["Fresh/Sub/new.txt".to_owned()],
         &fresh_absent,
         &staged_add_events,
+        &[],
     );
     assert_eq!(untouched, vec!["Fresh/Sub/new.txt".to_owned()]);
 
@@ -786,6 +810,7 @@ fn resolve_deleted_ancestor_stage_paths_promotes_only_fully_covered_deleted_dire
         vec!["Parent/Child/a.txt".to_owned()],
         &absent,
         &conflict_events,
+        &[("Parent/Child/a.txt".to_owned(), 1u64)],
     );
     assert_eq!(conflict_result, vec!["Parent/Child/a.txt".to_owned()]);
 }
@@ -1102,6 +1127,174 @@ fn staging_move_out_of_deleted_directory_under_view_deletes_empty_ancestors_in_o
     assert!(
         remaining_changes.is_empty(),
         "Empty deleted source directories should not remain unstaged after committing a move: {remaining_changes:?}"
+    );
+}
+
+#[test]
+fn staging_deleted_files_under_view_preserves_view_excluded_siblings_in_parent_directory() {
+    use tauri::async_runtime::block_on;
+    let _scope = test_operation_scope();
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let path = repo.to_string_lossy().into_owned();
+    initialize_repository(
+        &path,
+        "view-excluded-preserve",
+        "",
+        "tester",
+        None,
+        false,
+        None,
+    )
+    .unwrap();
+
+    std::fs::create_dir_all(repo.join("Parent/Child")).unwrap();
+    std::fs::create_dir_all(repo.join("Parent/Binaries")).unwrap();
+    std::fs::write(repo.join("Parent/Child/visible.txt"), "visible").unwrap();
+    std::fs::write(
+        repo.join("Parent/Binaries/hidden.target"),
+        "excluded-payload",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("Parent/Child/also_hidden.target"),
+        "excluded-child",
+    )
+    .unwrap();
+    assert_eq!(
+        block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Initial".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    // 写入 View 规则排除 *.target 与 **/Binaries/**，随后删除本地可见目录树。
+    std::fs::write(repo.join(".lore/view"), "*.target\n**/Binaries/**\n").unwrap();
+    std::fs::remove_dir_all(repo.join("Parent")).unwrap();
+
+    assert_eq!(
+        block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec!["Parent/Child/visible.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let commit = block_on(lore_commit(
+        test_operation_context(),
+        path.clone(),
+        "Delete visible file under view".into(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(commit.status, 0);
+    let new_rev = committed_revision(&commit);
+    let tree = block_on(lore_revision_files(
+        test_operation_context(),
+        path.clone(),
+        new_rev,
+    ))
+    .unwrap();
+    let committed_paths = tree
+        .into_iter()
+        .map(|file| file.path)
+        .collect::<BTreeSet<_>>();
+    assert!(
+        !committed_paths.contains("Parent/Child/visible.txt"),
+        "Deleted visible file must be removed: {committed_paths:?}"
+    );
+    assert!(
+        committed_paths.contains("Parent/Binaries/hidden.target"),
+        "View-excluded sibling file must NOT be deleted when staging a visible sibling: {committed_paths:?}"
+    );
+    assert!(
+        committed_paths.contains("Parent/Child/also_hidden.target"),
+        "View-excluded file in the same directory must NOT be deleted: {committed_paths:?}"
+    );
+
+    // 同样验证 lore_stage_move：把同目录的可见文件移走并删空本地父目录时，不得误删被 View 排除的同级文件。
+    std::fs::create_dir_all(repo.join("MoveSrc/Inner")).unwrap();
+    std::fs::create_dir_all(repo.join("MoveDst")).unwrap();
+    std::fs::write(repo.join("MoveSrc/Inner/moved.txt"), "payload").unwrap();
+    std::fs::write(repo.join("MoveSrc/Inner/secret.target"), "excluded").unwrap();
+    std::fs::write(repo.join("MoveDst/keep.txt"), "keep").unwrap();
+    std::fs::remove_file(repo.join(".lore/view")).unwrap();
+    assert_eq!(
+        block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Add MoveSrc files".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    std::fs::write(repo.join(".lore/view"), "*.target\n").unwrap();
+    std::fs::rename(
+        repo.join("MoveSrc/Inner/moved.txt"),
+        repo.join("MoveDst/moved.txt"),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(repo.join("MoveSrc")).unwrap();
+
+    assert_eq!(
+        block_on(lore_stage_move(
+            test_operation_context(),
+            path.clone(),
+            "MoveSrc/Inner/moved.txt".to_owned(),
+            "MoveDst/moved.txt".to_owned(),
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let move_commit = block_on(lore_commit(
+        test_operation_context(),
+        path.clone(),
+        "Move visible file under view".into(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(move_commit.status, 0);
+    let move_rev = committed_revision(&move_commit);
+    let move_tree = block_on(lore_revision_files(
+        test_operation_context(),
+        path.clone(),
+        move_rev,
+    ))
+    .unwrap();
+    let move_paths = move_tree
+        .into_iter()
+        .map(|file| file.path)
+        .collect::<BTreeSet<_>>();
+    assert!(
+        move_paths.contains("MoveDst/moved.txt"),
+        "Moved file must exist at destination: {move_paths:?}"
+    );
+    assert!(
+        move_paths.contains("MoveSrc/Inner/secret.target"),
+        "View-excluded file in moved source directory must NOT be deleted: {move_paths:?}"
     );
 }
 

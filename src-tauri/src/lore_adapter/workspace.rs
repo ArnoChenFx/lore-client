@@ -152,16 +152,20 @@ fn topmost_directories(directories: &BTreeSet<String>) -> Vec<String> {
 
 /// 从磁盘已缺失的祖先目录中选出可以一并暂存为删除的最高层目录。
 ///
-/// 开启 Selective Sync View 时，Lore Commit 不会自动清理只因文件删除而变空的目录。
-/// 只有当缺失目录没有任何冲突或非删除项，且其下所有未暂存叶子项都被本次操作覆盖时，
-/// 才把该目录提升为删除目标。
-/// 普通 Stage 要求子树内存在至少一条 Status 变更，避免把未跟踪路径误传给 Lore。
-/// Move 成功后源祖先链必然已被跟踪，即使移空后不再产生子项事件也允许清理。
+/// 开启 Selective Sync View 时，Lore Commit 不会自动清理只因文件删除而变空的目录；
+/// 但 `repository::status` 受 View 规则过滤，不会报告被 View 排除的已提交文件或 Link。
+/// 因此只有当：
+/// 1. 缺失目录在只读 Status 中没有任何冲突或非删除项，且其下所有未暂存叶子项都被本次操作覆盖；
+/// 2. 在未受 View 过滤的不可变基线 Revision Tree 中，该目录下的每一个已提交对象都是普通文件
+///    且已由已暂存删除或本次操作覆盖（绝不含被 View 隐藏的未删除文件或 Link）
+/// 时，才把该目录提升为删除目标。
 fn select_deleted_ancestors_for_stage(
     absent_ancestors: &BTreeSet<String>,
     status_events: &[Value],
+    baseline_subtree_entries: &[(String, u64)],
     require_status_entry: bool,
     is_unstaged_leaf_covered: impl Fn(&str) -> bool,
+    is_baseline_file_covered: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     if absent_ancestors.is_empty() || status_events.iter().any(status_event_has_conflict) {
         return Vec::new();
@@ -182,7 +186,11 @@ fn select_deleted_ancestors_for_stage(
         .collect::<Vec<_>>();
 
     let mut ancestor_dirs = BTreeSet::new();
-    for &(path, _, _, _) in &entries {
+    let mut staged_deleted_paths = Vec::new();
+    for &(path, node_type, action, staged) in &entries {
+        if staged && action == "delete" && (node_type == "file" || node_type == "directory") {
+            staged_deleted_paths.push(path);
+        }
         let mut current = path;
         while let Some((parent, _)) = current.rsplit_once('/') {
             ancestor_dirs.insert(parent);
@@ -211,7 +219,32 @@ fn select_deleted_ancestors_for_stage(
                 break;
             }
         }
-        if eligible && (!require_status_entry || has_tracked_entry) {
+        if !eligible {
+            continue;
+        }
+        // 核对不受 View 过滤的不可变基线树：若目录下存在任何 Link 或未被本次/已暂存覆盖的文件
+        // （例如被 `.lore/view` 排除的 `*.target` 文件），拒绝提升该目录，防止静默误删。
+        let mut has_baseline_entry = false;
+        for (baseline_path, kind) in baseline_subtree_entries {
+            if !is_path_strictly_under(baseline_path, directory) {
+                continue;
+            }
+            has_baseline_entry = true;
+            let covered_by_staged_delete = staged_deleted_paths
+                .iter()
+                .any(|staged_path| is_path_equal_or_under(baseline_path, staged_path));
+            if *kind != 1 || (!covered_by_staged_delete && !is_baseline_file_covered(baseline_path))
+            {
+                eligible = false;
+                break;
+            }
+        }
+        let has_evidence = if require_status_entry {
+            has_tracked_entry
+        } else {
+            has_tracked_entry || has_baseline_entry
+        };
+        if eligible && has_evidence {
             promotable.insert(directory.clone());
         }
     }
@@ -224,13 +257,21 @@ pub(super) fn resolve_deleted_ancestor_stage_paths(
     paths: Vec<String>,
     absent_ancestors: &BTreeSet<String>,
     status_events: &[Value],
+    baseline_subtree_entries: &[(String, u64)],
 ) -> Vec<String> {
-    let promoted =
-        select_deleted_ancestors_for_stage(absent_ancestors, status_events, true, |leaf| {
-            paths
-                .iter()
-                .any(|requested| is_path_equal_or_under(leaf, requested))
-        });
+    let is_requested = |leaf: &str| {
+        paths
+            .iter()
+            .any(|requested| is_path_equal_or_under(leaf, requested))
+    };
+    let promoted = select_deleted_ancestors_for_stage(
+        absent_ancestors,
+        status_events,
+        baseline_subtree_entries,
+        true,
+        is_requested,
+        is_requested,
+    );
     if promoted.is_empty() {
         return paths;
     }
@@ -248,18 +289,20 @@ pub(super) fn resolve_deleted_ancestor_stage_paths(
     resolved
 }
 
-fn read_scoped_status_for_absent_ancestors(
+fn read_scoped_status_and_baseline_for_absent_ancestors(
     repository_path: &str,
     absent_ancestors: &BTreeSet<String>,
-) -> Option<Vec<Value>> {
+) -> Option<(Vec<Value>, Vec<(String, u64)>)> {
     let globals = global_args(repository_path).ok()?;
     let validated_repository_path = lore_revision::util::path::make_absolute_from(
         globals.repository_path.as_str(),
         globals.working_directory().map(Path::new),
     )
     .ok()?;
-    let scope_paths = topmost_directories(absent_ancestors)
-        .into_iter()
+    let topmost = topmost_directories(absent_ancestors);
+    let scope_paths = topmost
+        .iter()
+        .cloned()
         .map(lore_revision::util::path::RelativePath::new_from_initial_path)
         .collect::<Result<Vec<_>, _>>()
         .ok()?;
@@ -275,7 +318,26 @@ fn read_scoped_status_for_absent_ancestors(
         )
     })
     .ok()?;
-    (status.status == 0).then_some(status.events)
+    if status.status != 0 {
+        return None;
+    }
+    let baseline_revision = status
+        .events
+        .iter()
+        .find(|event| {
+            event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusRevision")
+        })
+        .and_then(|event| event.pointer("/data/revision").and_then(Value::as_str))?;
+    if is_zero_hash(baseline_revision) {
+        return None;
+    }
+    let baseline_entries = revision_storage::collect_revision_tree_subtree_entries(
+        repository_path,
+        baseline_revision,
+        &topmost,
+    )
+    .ok()?;
+    Some((status.events, baseline_entries))
 }
 
 fn promote_deleted_ancestor_stage_paths(repository_path: &str, paths: Vec<String>) -> Vec<String> {
@@ -289,12 +351,17 @@ fn promote_deleted_ancestor_stage_paths(repository_path: &str, paths: Vec<String
     if absent_ancestors.is_empty() {
         return paths;
     }
-    let Some(status_events) =
-        read_scoped_status_for_absent_ancestors(repository_path, &absent_ancestors)
+    let Some((status_events, baseline_entries)) =
+        read_scoped_status_and_baseline_for_absent_ancestors(repository_path, &absent_ancestors)
     else {
         return paths;
     };
-    resolve_deleted_ancestor_stage_paths(paths, &absent_ancestors, &status_events)
+    resolve_deleted_ancestor_stage_paths(
+        paths,
+        &absent_ancestors,
+        &status_events,
+        &baseline_entries,
+    )
 }
 
 /// 原生 `stage_move` 只接收单个来源和目标路径，无法在同一次调用里附带删除已空源目录。
@@ -309,15 +376,19 @@ fn stage_empty_deleted_ancestors_after_move(repository_path: &str, source_path: 
     if absent_ancestors.is_empty() {
         return;
     }
-    let Some(status_events) =
-        read_scoped_status_for_absent_ancestors(repository_path, &absent_ancestors)
+    let Some((status_events, baseline_entries)) =
+        read_scoped_status_and_baseline_for_absent_ancestors(repository_path, &absent_ancestors)
     else {
         return;
     };
-    let promoted =
-        select_deleted_ancestors_for_stage(&absent_ancestors, &status_events, false, |leaf| {
-            is_path_strictly_under(source_path, leaf)
-        });
+    let promoted = select_deleted_ancestors_for_stage(
+        &absent_ancestors,
+        &status_events,
+        &baseline_entries,
+        false,
+        |leaf| is_path_strictly_under(source_path, leaf),
+        |baseline_file| baseline_file == source_path,
+    );
     if promoted.is_empty() {
         return;
     }

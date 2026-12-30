@@ -321,6 +321,153 @@ pub(super) fn collect_revision_tree_files_filtered(
     read_result
 }
 
+/// 枚举指定 Revision 不可变树中位于目标目录集合下的全部非目录节点 `(path, kind)`。
+///
+/// 该遍历直接读取不可变 Revision Tree，不受 `.lore/view` 排除规则过滤，因此能准确识别
+/// 工作区未物化的 View 排除文件或 Link 节点，防止目录删除提升误删被 View 隐藏的已提交内容。
+pub(super) fn collect_revision_tree_subtree_entries(
+    repository_path: &str,
+    revision: &str,
+    directories: &[String],
+) -> Result<Vec<(String, u64)>, LoreCommandError> {
+    if directories.is_empty() || is_zero_hash(revision) {
+        return Ok(Vec::new());
+    }
+    let repository_id = read_revision_repository_id(repository_path)?;
+    let store = open_revision_storage(repository_path)?;
+    let load_args = (|| {
+        Ok::<_, LoreCommandError>(LoreRevisionTreeLoadArgs {
+            store,
+            repository: repository_id.parse().map_err(|_| {
+                LoreCommandError::new(
+                    "invalid_repository_id",
+                    "Lore repository status returned an invalid repository ID",
+                )
+            })?,
+            revision_hash: revision.parse().map_err(|_| {
+                LoreCommandError::new(
+                    "invalid_revision_hash",
+                    "The revision tree requires a complete and valid revision hash",
+                )
+            })?,
+        })
+    })();
+    let load_args = match load_args {
+        Ok(args) => args,
+        Err(error) => {
+            close_revision_storage(store);
+            return Err(error);
+        }
+    };
+    let load_result = run_operation("revision_tree.load", move |callback| {
+        lore::runtime().block_on(lore::revision_tree::load::load(
+            LoreGlobalArgs::default(),
+            load_args,
+            callback,
+        ))
+    });
+    let load_result = match load_result {
+        Ok(result) => result,
+        Err(error) => {
+            close_revision_storage(store);
+            return Err(error);
+        }
+    };
+    if let Err(error) = ensure_operation_success(&load_result, "Load revision tree") {
+        close_revision_storage(store);
+        return Err(error);
+    }
+    let tree_handle = match load_result
+        .events
+        .iter()
+        .find(|event| event["tagName"] == "revisionTreeLoaded")
+        .and_then(|event| event["data"]["handleId"].as_u64())
+    {
+        Some(handle_id) => LoreRevisionTree { handle_id },
+        None => {
+            close_revision_storage(store);
+            return Err(LoreCommandError::new(
+                "revision_tree_handle_missing",
+                "Lore did not return a usable handle after loading the revision tree",
+            ));
+        }
+    };
+
+    let should_descend = |dir_path: &str| -> bool {
+        directories.iter().any(|target| {
+            dir_path == target
+                || target
+                    .strip_prefix(dir_path)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+                || dir_path
+                    .strip_prefix(target.as_str())
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+    };
+    let is_under_target = |node_path: &str| -> bool {
+        directories.iter().any(|target| {
+            node_path
+                .strip_prefix(target.as_str())
+                .is_some_and(|suffix| suffix.starts_with('/'))
+        })
+    };
+
+    let read_result = (|| {
+        let mut next_call_id = 1u64;
+        let mut pending_directories = vec![(0u32, String::new())];
+        let mut entries = Vec::new();
+
+        while let Some((parent_node_id, parent_path)) = pending_directories.pop() {
+            let call_id = next_call_id;
+            next_call_id += 1;
+            let result = run_operation("revision_tree.list_children", move |callback| {
+                lore::runtime().block_on(lore::revision_tree::list_children::list_children(
+                    LoreGlobalArgs::default(),
+                    LoreRevisionTreeListChildrenArgs {
+                        id: call_id,
+                        handle: tree_handle,
+                        parent_node_id,
+                    },
+                    callback,
+                ))
+            })?;
+            ensure_operation_success(&result, "Enumerate revision tree")?;
+
+            for event in result
+                .events
+                .iter()
+                .filter(|event| event["tagName"] == "revisionTreeChild")
+            {
+                let data = &event["data"];
+                let name = data["name"].as_str().unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                let path = if parent_path.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{parent_path}/{name}")
+                };
+                let kind = data["kind"].as_u64().unwrap_or_default();
+                let node_id = data["nodeId"].as_u64().unwrap_or_default() as u32;
+
+                if kind == 0 {
+                    if should_descend(&path) {
+                        pending_directories.push((node_id, path));
+                    }
+                } else if is_under_target(&path) {
+                    entries.push((path, kind));
+                }
+            }
+        }
+        Ok(entries)
+    })();
+
+    close_revision_tree(tree_handle);
+    close_revision_storage(store);
+    read_result
+}
+
 /// Store 的三种读取共享一份字节收集逻辑。整读必须保留单项错误明细，区间读取
 /// 必须严格交付目标区间，列表采样则允许个别对象缺失，交由真实 Diff 再判断。
 #[derive(Clone, Copy, PartialEq)]
