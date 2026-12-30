@@ -1116,19 +1116,24 @@ export function TextPatch(p: {
   const hunkBounds = signal<DiffHunkBounds[]>([])
   const hunks = signal<DiffHunk[]>([])
   const diffStats = signal<DiffStats | null>(null)
-  const scrollMetrics = signal({ offsetY: 0, contentHeight: 0, viewportHeight: 0 })
+  // 将视口尺寸与滚动偏移拆成两个独立信号：滚动/拖拽期间只动滑块 top，不重算全部差异格子或重绘 Canvas。
+  const layoutMetrics = signal({ contentHeight: 0, viewportHeight: 0 })
+  const scrollY = signal(0)
   const rulerHeight = signal(0)
   const hoveredRuler = signal<{ key: string; y: number } | null>(null)
   const activeHunk = signal<{ key: string; index: number } | null>(null)
-  const dragState = signal<{
+  const dragActiveKey = signal<string | null>(null)
+  const dragThumbTop = signal<number | null>(null)
+  let dragMeta: {
     key: string
     startPageY: number
     startThumbTop: number
-    thumbTop: number
     thumbHeight: number
     trackHeight: number
-  } | null>(null)
+  } | null = null
   let lastSentDragScrollY = 0
+  let pendingDragScrollY: number | null = null
+  let dragRafId: number | null = null
 
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
   const wantExpand = computed(() => !!p.ui.desk.options().expandFullFile && !!p.loadFullFiles)
@@ -1337,13 +1342,10 @@ export function TextPatch(p: {
     const active = activeHunk()
     return active && active.key === overviewContentKey() ? active.index : null
   })
-  const activeDrag = computed(() => {
-    const drag = dragState()
-    return drag && drag.key === overviewContentKey() ? drag : null
-  })
+  const isDraggingRuler = computed(() => dragActiveKey() === overviewContentKey())
 
   const overviewMarks = computed(() => {
-    const metrics = scrollMetrics()
+    const metrics = layoutMetrics()
     const height = rulerHeight() || metrics.viewportHeight
     return computeDiffOverviewMarks(
       hunkBounds().map((item) => ({
@@ -1359,21 +1361,23 @@ export function TextPatch(p: {
   })
 
   const overviewViewport = computed(() => {
-    // 拖拽期间直接使用与鼠标 pageY 1:1 锁定的局部滑块位置，避免异步 onScroll 回声与动态换行测量造成抖动。
-    const drag = activeDrag()
-    if (drag) {
-      return { top: drag.thumbTop, height: drag.thumbHeight, scrollable: true }
+    // 拖拽期间直接使用与鼠标 pageY 1:1 锁定的滑块 top，且只在独立原生 View 上更新一个数值，不重绘差异格子画布。
+    if (isDraggingRuler()) {
+      const top = dragThumbTop()
+      if (top !== null && dragMeta && dragMeta.key === overviewContentKey()) {
+        return { top, height: dragMeta.thumbHeight, scrollable: true }
+      }
     }
-    const metrics = scrollMetrics()
+    const metrics = layoutMetrics()
     const height = rulerHeight() || metrics.viewportHeight
-    return computeDiffOverviewViewport(metrics.offsetY, metrics.viewportHeight, metrics.contentHeight, height, 18)
+    return computeDiffOverviewViewport(scrollY(), metrics.viewportHeight, metrics.contentHeight, height, 18)
   })
 
   const currentHunkOrdinal = computed(() => {
     const marks = overviewMarks()
     if (marks.length) {
-      const metrics = scrollMetrics()
-      return resolveCurrentDiffMarkOrdinal(marks, activeHunkIndex(), metrics.offsetY, metrics.viewportHeight)
+      const metrics = layoutMetrics()
+      return resolveCurrentDiffMarkOrdinal(marks, activeHunkIndex(), scrollY(), metrics.viewportHeight)
     }
     const fallbackCount = diffStats()?.hunks ?? hunks().length
     return fallbackCount > 0 ? 1 : 0
@@ -1381,24 +1385,43 @@ export function TextPatch(p: {
 
   const totalHunkCount = computed(() => overviewMarks().length || diffStats()?.hunks || hunks().length)
 
+  function cancelPendingDragFrame() {
+    if (dragRafId !== null) {
+      cancelAnimationFrame(dragRafId)
+      dragRafId = null
+    }
+    pendingDragScrollY = null
+  }
+
+  function flushPendingDragScroll() {
+    dragRafId = null
+    const targetY = pendingDragScrollY
+    pendingDragScrollY = null
+    if (targetY === null) return
+    if (Math.abs(targetY - lastSentDragScrollY) < 0.5) return
+    lastSentDragScrollY = targetY
+    diffRef()?.setScrollOffset({ x: 0, y: targetY })
+  }
+
+  function scheduleDragScroll(targetY: number) {
+    pendingDragScrollY = targetY
+    if (dragRafId !== null) return
+    // 将高回报率鼠标事件按显示帧节流合批，避免每毫秒向 GPUI 堆积 setScrollOffset 导致排版卡顿。
+    dragRafId = requestAnimationFrame(flushPendingDragScroll)
+  }
+
   function navigateHunk(direction: 'next' | 'previous') {
     const ref = diffRef()
     if (!ref) return
     const marks = overviewMarks()
-    const metrics = scrollMetrics()
+    const metrics = layoutMetrics()
     if (marks.length && metrics.contentHeight > 0) {
-      const target = resolveAdjacentDiffMark(
-        marks,
-        activeHunkIndex(),
-        metrics.offsetY,
-        metrics.viewportHeight,
-        direction
-      )
+      const target = resolveAdjacentDiffMark(marks, activeHunkIndex(), scrollY(), metrics.viewportHeight, direction)
       if (!target) return
       activeHunk.set({ key: overviewContentKey(), index: target.index })
       const targetY = computeScrollOffsetForMark(target, metrics.contentHeight, metrics.viewportHeight)
       lastSentDragScrollY = targetY
-      scrollMetrics.update((prev) => ({ ...prev, offsetY: targetY }))
+      scrollY.set(targetY)
       ref.setScrollOffset({ x: 0, y: targetY })
       return
     }
@@ -1419,10 +1442,13 @@ export function TextPatch(p: {
     state: () => ({ current: currentHunkOrdinal(), total: totalHunkCount() })
   }
   p.onNavigationReady?.(navHandle)
-  cleanup(() => p.onNavigationReady?.(null))
+  cleanup(() => {
+    cancelPendingDragFrame()
+    p.onNavigationReady?.(null)
+  })
 
   const hoveredMark = computed(() => {
-    if (activeDrag()) return null
+    if (isDraggingRuler()) return null
     const y = hoveredRulerY()
     if (y === null) return null
     return hitTestDiffOverviewMark(overviewMarks(), y, 4)
@@ -1438,15 +1464,17 @@ export function TextPatch(p: {
   const overviewPalette = computed(() => {
     const palette = activePalette()
     const customSurface = Boolean(palette && !palette.isDefault)
+    const rawBg = customSurface && palette?.gutterBackground ? palette.gutterBackground : token('subtle')
+    // 保证标尺轨道背景始终完全不透明，彻底遮挡 DiffView 下方默认滚动条。
+    const trackBg = rawBg.startsWith('#') && rawBg.length === 9 ? rawBg.slice(0, 7) : rawBg
     return {
-      trackBg: customSurface && palette?.gutterBackground ? palette.gutterBackground : token('subtle'),
+      trackBg,
       added: customSurface && palette?.indicatorAdded ? palette.indicatorAdded : token('success'),
       deleted: customSurface && palette?.indicatorDeleted ? palette.indicatorDeleted : token('destructive')
     }
   })
 
   const overviewTooltip = computed(() => {
-    const marks = overviewMarks()
     const totalHunks = totalHunkCount()
     const hit = hoveredMark()
     if (hit) {
@@ -1470,13 +1498,15 @@ export function TextPatch(p: {
 
   function startRulerDrag(pointerY: number, pageY: number) {
     const ref = diffRef()
-    const metrics = scrollMetrics()
+    const metrics = layoutMetrics()
     const trackHeight = rulerHeight() || metrics.viewportHeight
     if (!ref || metrics.contentHeight <= 0 || trackHeight <= 0) return
     const key = overviewContentKey()
+    cancelPendingDragFrame()
     hoveredRuler.set(null)
+    const currentOffset = scrollY()
     const viewport = computeDiffOverviewViewport(
-      metrics.offsetY,
+      currentOffset,
       metrics.viewportHeight,
       metrics.contentHeight,
       trackHeight,
@@ -1485,15 +1515,16 @@ export function TextPatch(p: {
 
     // 按在当前滑块内部时保留精确抓取点，绝不先跳变居中。
     if (viewport.scrollable && pointerY >= viewport.top && pointerY <= viewport.top + viewport.height) {
-      lastSentDragScrollY = metrics.offsetY
-      dragState.set({
+      lastSentDragScrollY = currentOffset
+      dragMeta = {
         key,
         startPageY: pageY,
         startThumbTop: viewport.top,
-        thumbTop: viewport.top,
         thumbHeight: viewport.height,
         trackHeight
-      })
+      }
+      dragThumbTop.set(viewport.top)
+      dragActiveKey.set(key)
       return
     }
 
@@ -1514,7 +1545,7 @@ export function TextPatch(p: {
     }
 
     lastSentDragScrollY = targetY
-    scrollMetrics.update((prev) => ({ ...prev, offsetY: targetY }))
+    scrollY.set(targetY)
     ref.setScrollOffset({ x: 0, y: targetY })
 
     if (viewport.scrollable) {
@@ -1525,46 +1556,53 @@ export function TextPatch(p: {
         trackHeight,
         18
       )
-      dragState.set({
+      dragMeta = {
         key,
         startPageY: pageY,
         startThumbTop: nextViewport.top,
-        thumbTop: nextViewport.top,
         thumbHeight: nextViewport.height,
         trackHeight
-      })
+      }
+      dragThumbTop.set(nextViewport.top)
+      dragActiveKey.set(key)
     }
   }
 
   function moveRulerDrag(pageY: number) {
-    const drag = activeDrag()
-    const ref = diffRef()
-    if (!drag || !ref) return
-    const travel = Math.max(0, drag.trackHeight - drag.thumbHeight)
+    const key = overviewContentKey()
+    if (!dragMeta || dragMeta.key !== key) return
+    const travel = Math.max(0, dragMeta.trackHeight - dragMeta.thumbHeight)
     if (travel <= 0) return
-    const nextThumbTop = Math.max(0, Math.min(travel, drag.startThumbTop + (pageY - drag.startPageY)))
-    if (Math.abs(nextThumbTop - drag.thumbTop) < 0.25) return
-    dragState.set({ ...drag, thumbTop: nextThumbTop })
+    const nextThumbTop = Math.max(0, Math.min(travel, dragMeta.startThumbTop + (pageY - dragMeta.startPageY)))
+    const prevTop = dragThumbTop()
+    if (prevTop !== null && Math.abs(nextThumbTop - prevTop) < 0.25) return
+    dragThumbTop.set(nextThumbTop)
 
-    const metrics = scrollMetrics()
+    const metrics = layoutMetrics()
     const targetY = computeScrollOffsetForThumbTop(
       nextThumbTop,
-      drag.thumbHeight,
-      drag.trackHeight,
+      dragMeta.thumbHeight,
+      dragMeta.trackHeight,
       metrics.contentHeight,
       metrics.viewportHeight
     )
-    if (Math.abs(targetY - lastSentDragScrollY) >= 0.5) {
-      lastSentDragScrollY = targetY
-      ref.setScrollOffset({ x: 0, y: targetY })
-    }
+    scheduleDragScroll(targetY)
   }
 
   function finishRulerDrag() {
-    if (activeDrag()) {
-      scrollMetrics.update((prev) => ({ ...prev, offsetY: lastSentDragScrollY }))
+    const hadDrag = dragMeta !== null || dragActiveKey() !== null
+    const finalPending = pendingDragScrollY
+    cancelPendingDragFrame()
+    if (finalPending !== null && Math.abs(finalPending - lastSentDragScrollY) >= 0.5) {
+      lastSentDragScrollY = finalPending
+      diffRef()?.setScrollOffset({ x: 0, y: finalPending })
     }
-    dragState.set(null)
+    if (hadDrag) {
+      scrollY.set(lastSentDragScrollY)
+    }
+    dragMeta = null
+    dragThumbTop.set(null)
+    dragActiveKey.set(null)
   }
 
   return (
@@ -1652,12 +1690,20 @@ export function TextPatch(p: {
                 refreshHunks()
               }}
               onScroll={(e) => {
-                const dragging = Boolean(activeDrag())
-                scrollMetrics.set({
-                  offsetY: dragging ? lastSentDragScrollY : e.offset.y,
-                  contentHeight: e.contentSize.height,
-                  viewportHeight: e.size.height
-                })
+                const prev = layoutMetrics()
+                if (
+                  Math.abs(prev.contentHeight - e.contentSize.height) >= 0.5 ||
+                  Math.abs(prev.viewportHeight - e.size.height) >= 0.5
+                ) {
+                  layoutMetrics.set({
+                    contentHeight: e.contentSize.height,
+                    viewportHeight: e.size.height
+                  })
+                }
+                // 拖拽期间由局部 dragThumbTop 独占滑块位置，避免异步 onScroll 回声触发二次计算。
+                if (!isDraggingRuler() && Math.abs(scrollY() - e.offset.y) >= 0.5) {
+                  scrollY.set(e.offset.y)
+                }
               }}
               onHunkBoundsChange={(e) => {
                 hunkBounds.set(e.hunkBounds)
@@ -1673,8 +1719,12 @@ export function TextPatch(p: {
               style={{ flex: 1 }}
             />
             <If when={showOverviewRuler()}>
-              {/* 差异概览标尺已承担视口滑条与拖拽定位，直接覆盖 DiffView 右侧 14px 默认滚动条轨道（配合 contentInset.right 避让正文），避免出现双滚动条。 */}
+              {/* 差异概览标尺覆盖 DiffView 右侧 14px 默认滚动条轨道（配合 contentInset.right 避让正文）；
+                  将移动中的视口滑块 View 与静态差异格子 Canvas 分层，滚动/拖拽期间零 Canvas 重绘。 */}
               <View
+                testID="diff-overview-ruler"
+                accessibilityLabel={p.ui.t('diffOverviewRuler')}
+                tooltip={isDraggingRuler() ? undefined : <Hint text={overviewTooltip()} />}
                 style={{
                   position: 'absolute',
                   top: 0,
@@ -1682,71 +1732,79 @@ export function TextPatch(p: {
                   right: 0,
                   width: 14,
                   zIndex: 2,
-                  backgroundColor: token('subtle')
+                  backgroundColor: overviewPalette().trackBg,
+                  borderLeftWidth: 1,
+                  borderColor: token('lineSoft')
+                }}
+                onLayout={(e) => {
+                  const nextHeight = e.bounds.size.height
+                  if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
+                }}
+                onStartShouldSetResponder={() => true}
+                onResponderTerminationRequest={() => false}
+                onResponderGrant={(e) => {
+                  startRulerDrag(e.locationY, e.pageY)
+                  return true
+                }}
+                onResponderMove={(e) => {
+                  moveRulerDrag(e.pageY)
+                }}
+                onResponderRelease={() => finishRulerDrag()}
+                onResponderTerminate={() => finishRulerDrag()}
+                onMouseMove={(e) => {
+                  if (isDraggingRuler()) return
+                  hoveredRuler.set({ key: overviewContentKey(), y: e.position.y })
+                }}
+                onMouseLeave={() => {
+                  hoveredRuler.set(null)
+                }}
+                onWheel={(e) => {
+                  if (isDraggingRuler()) return
+                  const ref = diffRef()
+                  const metrics = layoutMetrics()
+                  const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
+                  if (!ref || maxScroll <= 0) return
+                  const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
+                  const nextY = Math.max(0, Math.min(maxScroll, scrollY() + delta))
+                  scrollY.set(nextY)
+                  ref.setScrollOffset({ x: 0, y: nextY })
                 }}
               >
+                <If when={overviewViewport().scrollable}>
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      top: overviewViewport().top,
+                      height: overviewViewport().height,
+                      backgroundColor:
+                        token('foreground').slice(0, 7) + (isDraggingRuler() || hoveredRulerY() !== null ? '26' : '16'),
+                      borderTopWidth: 1,
+                      borderBottomWidth: 1,
+                      borderColor:
+                        token('muted-foreground').slice(0, 7) +
+                        (isDraggingRuler() || hoveredRulerY() !== null ? '78' : '4a'),
+                      pointerEvents: 'none'
+                    }}
+                  />
+                </If>
                 <Canvas
-                  testID="diff-overview-ruler"
-                  accessibilityLabel={p.ui.t('diffOverviewRuler')}
-                  tooltip={activeDrag() ? undefined : <Hint text={overviewTooltip()} />}
                   style={{
-                    flex: 1,
-                    backgroundColor: overviewPalette().trackBg,
-                    borderLeftWidth: 1,
-                    borderColor: token('lineSoft')
-                  }}
-                  onLayout={(e) => {
-                    const nextHeight = e.bounds.size.height
-                    if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
-                  }}
-                  onStartShouldSetResponder={() => true}
-                  onResponderTerminationRequest={() => false}
-                  onResponderGrant={(e) => {
-                    startRulerDrag(e.locationY, e.pageY)
-                    return true
-                  }}
-                  onResponderMove={(e) => {
-                    moveRulerDrag(e.pageY)
-                  }}
-                  onResponderRelease={() => finishRulerDrag()}
-                  onResponderTerminate={() => finishRulerDrag()}
-                  onMouseMove={(e) => {
-                    if (activeDrag()) return
-                    hoveredRuler.set({ key: overviewContentKey(), y: e.position.y })
-                  }}
-                  onMouseLeave={() => {
-                    hoveredRuler.set(null)
-                  }}
-                  onWheel={(e) => {
-                    if (activeDrag()) return
-                    const ref = diffRef()
-                    const metrics = scrollMetrics()
-                    const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
-                    if (!ref || maxScroll <= 0) return
-                    const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
-                    const nextY = Math.max(0, Math.min(maxScroll, metrics.offsetY + delta))
-                    ref.setScrollOffset({ x: 0, y: nextY })
+                    position: 'absolute',
+                    top: 0,
+                    bottom: 0,
+                    left: 0,
+                    right: 0,
+                    pointerEvents: 'none'
                   }}
                   draw={(cx, size) => {
                     if (size.width <= 0 || size.height <= 0) return
                     const marks = overviewMarks()
-                    const viewport = overviewViewport()
                     const palette = overviewPalette()
                     const layout = layoutMode()
                     const activeHover = hoveredMark()
                     const currentActive = activeHunkIndex()
-                    const pointerActive = hoveredRulerY() !== null || Boolean(activeDrag())
-
-                    // 先绘制当前视口位置指示带，再叠加红/绿差异格子，避免视口半透明层冲淡差异色。
-                    if (viewport.scrollable) {
-                      cx.globalAlpha = pointerActive ? 0.14 : 0.08
-                      cx.fillStyle = token('foreground')
-                      cx.fillRect(0, viewport.top, size.width, viewport.height)
-                      cx.globalAlpha = pointerActive ? 0.45 : 0.28
-                      cx.fillStyle = token('muted-foreground')
-                      cx.fillRect(0, viewport.top, size.width, 1)
-                      cx.fillRect(0, Math.max(viewport.top, viewport.top + viewport.height - 1), size.width, 1)
-                    }
 
                     for (const mark of marks) {
                       const isHovered = activeHover?.index === mark.index
