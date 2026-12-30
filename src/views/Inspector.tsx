@@ -533,8 +533,20 @@ function Patch(props: { ui: UI }) {
   )
   const liveStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
   const navHandle = signal<TextPatchNavigationHandle | null>(null)
+  const parallelExpandText = computed(() =>
+    Boolean(
+      ui.desk.options().expandFullFile &&
+      selected() &&
+      selected()!.contentClassification.kind === 'text' &&
+      canReadPatch(selected()!, ui.desk.options().binaryDiff) &&
+      !patch()?.binary
+    )
+  )
   const showHunkNav = computed(() =>
-    Boolean(selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && !patch()?.binary && patch()?.patch)
+    Boolean(
+      parallelExpandText() ||
+      (selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && !patch()?.binary && patch()?.patch)
+    )
   )
   // 只有正文返回后才计算增删，列表阶段不把未知数字显示成零；切换文件时立即淘汰旧统计。
   const stats = computed(() => {
@@ -655,27 +667,31 @@ function Patch(props: { ui: UI }) {
           }
         />
       </If>
-      <If when={state().busy === 'diff' && !patch()}>
+      <If when={!parallelExpandText() && state().busy === 'diff' && !patch()}>
         <Note text={t('nativePendingDiff')} />
       </If>
-      <If when={!patch() && state().busy !== 'diff' ? state().error : null}>
+      <If when={!parallelExpandText() && !patch() && state().busy !== 'diff' ? state().error : null}>
         {(err) => <Note text={ui.fmt('status.nativeFailure', { reason: t(reason(err())), code: err() })} />}
       </If>
-      <If when={patch() && !patch()?.binary && !patch()?.patch}>
+      <If when={!parallelExpandText() && patch() && !patch()?.binary && !patch()?.patch}>
         <Note text={t('nativeEmptyPatch')} />
       </If>
-      <If when={selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) ? patch()?.patch : undefined}>
-        {(body) => (
-          <TextPatch
-            ui={ui}
-            patch={body()}
-            path={selected()?.path}
-            contextKey={JSON.stringify([state().revision?.revision ?? '', compareParent() ?? ''])}
-            loadFullFiles={loadFullFiles}
-            onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
-            onNavigationReady={(handle) => navHandle.set(handle)}
-          />
-        )}
+      <If
+        when={
+          parallelExpandText() ||
+          Boolean(selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && patch()?.patch)
+        }
+      >
+        <TextPatch
+          ui={ui}
+          patch={patch()?.patch ?? ''}
+          patchLoading={state().busy === 'diff' && !patch()}
+          path={selected()?.path}
+          contextKey={JSON.stringify([state().revision?.revision ?? '', compareParent() ?? ''])}
+          loadFullFiles={loadFullFiles}
+          onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
+          onNavigationReady={(handle) => navHandle.set(handle)}
+        />
       </If>
     </View>
   )

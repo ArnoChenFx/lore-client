@@ -1099,6 +1099,8 @@ function extractPatchHeaderFile(patch: string): string | null {
 export function TextPatch(p: {
   ui: UI
   patch: string
+  /** 并行加载全文与补丁时标记补丁仍在途，避免全文失败回退补丁的瞬间误显“无差异”。 */
+  patchLoading?: boolean
   path?: string
   contextKey?: string
   /** 仅工作区 Diff 需要随 epoch 刷新展开全文；不可变历史修订设为 false 避免后台轮询重读。 */
@@ -1134,9 +1136,8 @@ export function TextPatch(p: {
   const layoutMode = computed<'split' | 'unified'>(() => (p.ui.state().prefs.split ? 'split' : 'unified'))
   const fileKey = computed(() => JSON.stringify([cleanPath(), p.contextKey ?? '']))
   const patchSig = computed(() => textSignature(p.patch))
-  const loadKey = computed(() =>
-    JSON.stringify([fileKey(), patchSig(), wantExpand(), p.watchEpoch ? p.ui.desk.epoch() : 0])
-  )
+  // 全文加载仅依赖文件身份与工作区版本，不绑定 patchSig，避免调整上下文行数或补丁晚到时重复读取全文。
+  const loadKey = computed(() => JSON.stringify([fileKey(), wantExpand(), p.watchEpoch ? p.ui.desk.epoch() : 0]))
 
   const formatExpandError = (err: unknown): string => {
     const code = failure(err)
@@ -1193,6 +1194,8 @@ export function TextPatch(p: {
     if (loaded.fileKey === fileKey() && loaded.value && !loaded.error) return loaded
     return null
   })
+  /** 展开全文模式下首次加载或切换大文件期间，等待前后全文就绪再挂载 DiffView，避免先闪出折叠补丁再突然展开。 */
+  const waitingForFull = computed(() => wantExpand() && !activeFull())
 
   const ignoreAnyWhitespace = computed(() => {
     const o = p.ui.desk.options()
@@ -1219,6 +1222,7 @@ export function TextPatch(p: {
 
   let hlTicket = 0
   effect(() => {
+    if (waitingForFull()) return
     const key = hlKey()
     const currentSchemeKey = schemeKey()
     const path = cleanPath()
@@ -1595,161 +1599,166 @@ export function TextPatch(p: {
           </View>
         )}
       </If>
-      <If when={p.patch || activeFull()?.value} else={<Note text={p.ui.word('noDiff')} />}>
-        <View class="flex-1 flex-row">
-          <DiffView
-            ref={(ref) => diffRef.set(ref)}
-            testID="text-diff"
-            oldValue={activeFull()?.value?.oldText}
-            newValue={activeFull()?.value?.newText}
-            patch={activeFull()?.value ? undefined : p.patch}
-            expandAll={!!activeFull()?.value}
-            contextLines={contextLines()}
-            ignoreWhitespace={ignoreAnyWhitespace()}
-            indicators="bars"
-            inline="wordAlt"
-            softWrap
-            highlighting={!hasNativeHighlight()}
-            decorations={decorations()}
-            language={cleanPath()}
-            fontFamily="monospace"
-            contentInset={{ top: 7 }}
-            styles={styles()}
-            renderSeparator={(sep) => (
-              <View
-                role="button"
-                focusable
-                onPress={() => diffRef()?.expand(sep.gap, 'all')}
-                class="gap-2 px-3 flex-row items-center"
+      <If when={!waitingForFull()} else={<Note text={p.ui.word('loading')} />}>
+        <If
+          when={p.patch || activeFull()?.value}
+          else={<Note text={p.patchLoading ? p.ui.word('loading') : p.ui.word('noDiff')} />}
+        >
+          <View class="flex-1 flex-row">
+            <DiffView
+              ref={(ref) => diffRef.set(ref)}
+              testID="text-diff"
+              oldValue={activeFull()?.value?.oldText}
+              newValue={activeFull()?.value?.newText}
+              patch={activeFull()?.value ? undefined : p.patch}
+              expandAll={!!activeFull()?.value}
+              contextLines={contextLines()}
+              ignoreWhitespace={ignoreAnyWhitespace()}
+              indicators="bars"
+              inline="wordAlt"
+              softWrap
+              highlighting={!hasNativeHighlight()}
+              decorations={decorations()}
+              language={cleanPath()}
+              fontFamily="monospace"
+              contentInset={{ top: 7 }}
+              styles={styles()}
+              renderSeparator={(sep) => (
+                <View
+                  role="button"
+                  focusable
+                  onPress={() => diffRef()?.expand(sep.gap, 'all')}
+                  class="gap-2 px-3 flex-row items-center"
+                  style={{
+                    height: 24,
+                    backgroundColor: token('subtle'),
+                    borderTopWidth: 1,
+                    borderBottomWidth: 1,
+                    borderColor: token('lineSoft')
+                  }}
+                  hoverStyle={{ backgroundColor: token('hover') }}
+                >
+                  <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
+                    {sep.lines > 0 ? p.ui.fmt('status.diffUnmodifiedLines', { count: sep.lines }) : sep.header || '⋯'}
+                  </Text>
+                  <If when={sep.lines > 0}>
+                    <Text style={{ fontSize: 10, color: token('brand') }}>{p.ui.t('diffExpandAll')}</Text>
+                  </If>
+                </View>
+              )}
+              onStatsChange={(e) => {
+                diffStats.set(e.stats)
+                p.onStats?.({ additions: e.stats.added, deletions: e.stats.deleted })
+                refreshHunks()
+              }}
+              onScroll={(e) => {
+                const dragging = Boolean(activeDrag())
+                scrollMetrics.set({
+                  offsetY: dragging ? lastSentDragScrollY : e.offset.y,
+                  contentHeight: e.contentSize.height,
+                  viewportHeight: e.size.height
+                })
+              }}
+              onHunkBoundsChange={(e) => {
+                hunkBounds.set(e.hunkBounds)
+                const currentHunks = hunks()
+                if (hunksStale || e.hunkBounds.length !== currentHunks.length) {
+                  refreshHunks()
+                }
+              }}
+              layout={layoutMode()}
+              lineNumbers
+              fontSize={12}
+              lineHeight={20}
+              style={{ flex: 1 }}
+            />
+            <If when={showOverviewRuler()}>
+              <Canvas
+                testID="diff-overview-ruler"
+                accessibilityLabel={p.ui.t('diffOverviewRuler')}
+                tooltip={activeDrag() ? undefined : <Hint text={overviewTooltip()} />}
                 style={{
-                  height: 24,
-                  backgroundColor: token('subtle'),
-                  borderTopWidth: 1,
-                  borderBottomWidth: 1,
+                  width: 14,
+                  alignSelf: 'stretch',
+                  flexShrink: 0,
+                  backgroundColor: overviewPalette().trackBg,
+                  borderLeftWidth: 1,
                   borderColor: token('lineSoft')
                 }}
-                hoverStyle={{ backgroundColor: token('hover') }}
-              >
-                <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
-                  {sep.lines > 0 ? p.ui.fmt('status.diffUnmodifiedLines', { count: sep.lines }) : sep.header || '⋯'}
-                </Text>
-                <If when={sep.lines > 0}>
-                  <Text style={{ fontSize: 10, color: token('brand') }}>{p.ui.t('diffExpandAll')}</Text>
-                </If>
-              </View>
-            )}
-            onStatsChange={(e) => {
-              diffStats.set(e.stats)
-              p.onStats?.({ additions: e.stats.added, deletions: e.stats.deleted })
-              refreshHunks()
-            }}
-            onScroll={(e) => {
-              const dragging = Boolean(activeDrag())
-              scrollMetrics.set({
-                offsetY: dragging ? lastSentDragScrollY : e.offset.y,
-                contentHeight: e.contentSize.height,
-                viewportHeight: e.size.height
-              })
-            }}
-            onHunkBoundsChange={(e) => {
-              hunkBounds.set(e.hunkBounds)
-              const currentHunks = hunks()
-              if (hunksStale || e.hunkBounds.length !== currentHunks.length) {
-                refreshHunks()
-              }
-            }}
-            layout={layoutMode()}
-            lineNumbers
-            fontSize={12}
-            lineHeight={20}
-            style={{ flex: 1 }}
-          />
-          <If when={showOverviewRuler()}>
-            <Canvas
-              testID="diff-overview-ruler"
-              accessibilityLabel={p.ui.t('diffOverviewRuler')}
-              tooltip={activeDrag() ? undefined : <Hint text={overviewTooltip()} />}
-              style={{
-                width: 14,
-                alignSelf: 'stretch',
-                flexShrink: 0,
-                backgroundColor: overviewPalette().trackBg,
-                borderLeftWidth: 1,
-                borderColor: token('lineSoft')
-              }}
-              onLayout={(e) => {
-                const nextHeight = e.bounds.size.height
-                if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
-              }}
-              onStartShouldSetResponder={() => true}
-              onResponderTerminationRequest={() => false}
-              onResponderGrant={(e) => {
-                startRulerDrag(e.locationY, e.pageY)
-                return true
-              }}
-              onResponderMove={(e) => {
-                moveRulerDrag(e.pageY)
-              }}
-              onResponderRelease={() => finishRulerDrag()}
-              onResponderTerminate={() => finishRulerDrag()}
-              onMouseMove={(e) => {
-                if (activeDrag()) return
-                hoveredRuler.set({ key: overviewContentKey(), y: e.position.y })
-              }}
-              onMouseLeave={() => {
-                hoveredRuler.set(null)
-              }}
-              onWheel={(e) => {
-                if (activeDrag()) return
-                const ref = diffRef()
-                const metrics = scrollMetrics()
-                const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
-                if (!ref || maxScroll <= 0) return
-                const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
-                const nextY = Math.max(0, Math.min(maxScroll, metrics.offsetY + delta))
-                ref.setScrollOffset({ x: 0, y: nextY })
-              }}
-              draw={(cx, size) => {
-                if (size.width <= 0 || size.height <= 0) return
-                const marks = overviewMarks()
-                const viewport = overviewViewport()
-                const palette = overviewPalette()
-                const layout = layoutMode()
-                const activeHover = hoveredMark()
-                const currentActive = activeHunkIndex()
-                const pointerActive = hoveredRulerY() !== null || Boolean(activeDrag())
+                onLayout={(e) => {
+                  const nextHeight = e.bounds.size.height
+                  if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
+                }}
+                onStartShouldSetResponder={() => true}
+                onResponderTerminationRequest={() => false}
+                onResponderGrant={(e) => {
+                  startRulerDrag(e.locationY, e.pageY)
+                  return true
+                }}
+                onResponderMove={(e) => {
+                  moveRulerDrag(e.pageY)
+                }}
+                onResponderRelease={() => finishRulerDrag()}
+                onResponderTerminate={() => finishRulerDrag()}
+                onMouseMove={(e) => {
+                  if (activeDrag()) return
+                  hoveredRuler.set({ key: overviewContentKey(), y: e.position.y })
+                }}
+                onMouseLeave={() => {
+                  hoveredRuler.set(null)
+                }}
+                onWheel={(e) => {
+                  if (activeDrag()) return
+                  const ref = diffRef()
+                  const metrics = scrollMetrics()
+                  const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
+                  if (!ref || maxScroll <= 0) return
+                  const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
+                  const nextY = Math.max(0, Math.min(maxScroll, metrics.offsetY + delta))
+                  ref.setScrollOffset({ x: 0, y: nextY })
+                }}
+                draw={(cx, size) => {
+                  if (size.width <= 0 || size.height <= 0) return
+                  const marks = overviewMarks()
+                  const viewport = overviewViewport()
+                  const palette = overviewPalette()
+                  const layout = layoutMode()
+                  const activeHover = hoveredMark()
+                  const currentActive = activeHunkIndex()
+                  const pointerActive = hoveredRulerY() !== null || Boolean(activeDrag())
 
-                // 先绘制当前视口位置指示带，再叠加红/绿差异格子，避免视口半透明层冲淡差异色。
-                if (viewport.scrollable) {
-                  cx.globalAlpha = pointerActive ? 0.14 : 0.08
-                  cx.fillStyle = token('foreground')
-                  cx.fillRect(0, viewport.top, size.width, viewport.height)
-                  cx.globalAlpha = pointerActive ? 0.45 : 0.28
-                  cx.fillStyle = token('muted-foreground')
-                  cx.fillRect(0, viewport.top, size.width, 1)
-                  cx.fillRect(0, Math.max(viewport.top, viewport.top + viewport.height - 1), size.width, 1)
-                }
-
-                for (const mark of marks) {
-                  const isHovered = activeHover?.index === mark.index
-                  const isActive = currentActive === mark.index
-                  if (isHovered || isActive) {
-                    cx.globalAlpha = isHovered ? 0.22 : 0.14
+                  // 先绘制当前视口位置指示带，再叠加红/绿差异格子，避免视口半透明层冲淡差异色。
+                  if (viewport.scrollable) {
+                    cx.globalAlpha = pointerActive ? 0.14 : 0.08
                     cx.fillStyle = token('foreground')
-                    cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
+                    cx.fillRect(0, viewport.top, size.width, viewport.height)
+                    cx.globalAlpha = pointerActive ? 0.45 : 0.28
+                    cx.fillStyle = token('muted-foreground')
+                    cx.fillRect(0, viewport.top, size.width, 1)
+                    cx.fillRect(0, Math.max(viewport.top, viewport.top + viewport.height - 1), size.width, 1)
                   }
-                  cx.globalAlpha = isHovered || isActive ? 1 : 0.88
-                  const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
-                  for (const rect of rects) {
-                    cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
-                    cx.fillRect(rect.x, rect.y, rect.width, rect.height)
+
+                  for (const mark of marks) {
+                    const isHovered = activeHover?.index === mark.index
+                    const isActive = currentActive === mark.index
+                    if (isHovered || isActive) {
+                      cx.globalAlpha = isHovered ? 0.22 : 0.14
+                      cx.fillStyle = token('foreground')
+                      cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
+                    }
+                    cx.globalAlpha = isHovered || isActive ? 1 : 0.88
+                    const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
+                    for (const rect of rects) {
+                      cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
+                      cx.fillRect(rect.x, rect.y, rect.width, rect.height)
+                    }
                   }
-                }
-                cx.globalAlpha = 1
-              }}
-            />
-          </If>
-        </View>
+                  cx.globalAlpha = 1
+                }}
+              />
+            </If>
+          </View>
+        </If>
       </If>
     </View>
   )

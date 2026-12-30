@@ -1079,6 +1079,10 @@ function LocalDiff(p: {
   const showHunkNav = computed(
     () => !inlineConflict() && !binary() && query.value()?.contentClassification?.kind !== 'binary'
   )
+  // 已知文本文件在展开全文模式下直接挂载 TextPatch 并行读取前后全文，不必串行等待工作区补丁完成。
+  const parallelExpandText = computed(() =>
+    Boolean(opts().expandFullFile && !inlineConflict() && !binary() && p.file.contentClassification?.kind === 'text')
+  )
   const counts = computed(() => {
     const live = diffStats()
     if (live && live.key === statsKey()) return live.stats
@@ -1178,21 +1182,22 @@ function LocalDiff(p: {
       </If>
 
       <If when={!inlineConflict()}>
-        <If when={query.loading()}>
+        <If when={!parallelExpandText() && query.loading()}>
           <Note text={word('loading')} />
         </If>
-        <If when={query.error()}>
+        <If when={!parallelExpandText() && query.error()}>
           <Note text={word('unavailable')} />
         </If>
         <If
           when={binary() || query.value()?.contentClassification?.kind === 'binary'}
           else={
-            <If when={!query.loading() && !query.error()}>
+            <If when={parallelExpandText() || (!query.loading() && !query.error())}>
               <TextPatch
                 ui={p.ui}
                 path={path()}
                 contextKey={JSON.stringify([desk.status()?.head ?? '', p.file.staged, p.file.status])}
                 patch={query.value()?.patch ?? ''}
+                patchLoading={query.loading()}
                 watchEpoch
                 loadFullFiles={loadFullFiles}
                 onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
