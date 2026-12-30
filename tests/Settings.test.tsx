@@ -125,22 +125,33 @@ test('expands update release notes to fill dialog height above footer actions', 
   await app.press('id:menu-help')
   await app.waitFor('id:check-updates-menu')
   await app.press('id:check-updates-menu')
+  await app.waitFor('id:update-versions')
+  await app.waitFor('id:update-releases-link')
   await app.waitFor('id:update-release-notes')
   await app.waitFor('id:update-actions')
-  const notes = app.layout('id:update-release-notes')
+  const notesBox = app.layout('id:update-release-notes-section')
   const actions = app.layout('id:update-actions')
-  expect(notes).not.toBeNull()
+  expect(notesBox).not.toBeNull()
   expect(actions).not.toBeNull()
-  expect(notes!.height).toBeGreaterThan(220)
-  expect(actions!.y - (notes!.y + notes!.height)).toBeLessThanOrEqual(20)
+  expect(notesBox!.height).toBeGreaterThan(200)
+  expect(actions!.y - (notesBox!.y + notesBox!.height)).toBeLessThanOrEqual(20)
   expect(app.texts().join(' ')).toContain('Resilient Repository Opening')
-  await app.press('id:close-panel')
+  await app.press('id:update-remind-later')
+  expect(app.count('id:update-panel')).toBe(0)
 
   await app.press('id:menu-help')
   await app.waitFor('id:about-menu')
   expect(app.count('id:operations')).toBe(0)
   await app.press('id:about-menu')
   await app.waitFor('id:about-nsh-version')
+  await app.waitFor('id:about-actions')
+  const aboutDialog = app.layout('id:dialog-body')!
+  const aboutProject = app.layout('id:project')!
+  const aboutReleases = app.layout('id:releases')!
+  const buttonsMid = (aboutProject.x + aboutReleases.x + aboutReleases.width) / 2
+  const dialogMid = aboutDialog.x + aboutDialog.width / 2
+  expect(Math.abs(buttonsMid - dialogMid)).toBeLessThanOrEqual(2)
+  expect(aboutReleases.y + aboutReleases.height).toBeLessThan(aboutDialog.y + aboutDialog.height - 10)
   expect(app.texts().join(' ')).toContain('Native Shell')
   expect(app.texts().join(' ')).toContain('0.0.0-test')
   expect(app.count('id:logs')).toBe(0)

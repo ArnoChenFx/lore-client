@@ -529,6 +529,8 @@ export function Panels(p: { ui: UI }) {
   const searchPanel = (panel: Popup) => panel.kind === 'commands' || panel.kind === 'search'
   const serverPanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_repository_list'
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
+  const hasUpdateNotes = () => Boolean(p.ui.updater.state().update?.notes?.trim())
+  const autoHeightPanel = (panel: Popup) => panel.kind === 'about' || (panel.kind === 'update' && !hasUpdateNotes())
   const wide = (panel: Popup) =>
     panel.kind === 'settings' ||
     panel.kind === 'tools' ||
@@ -620,24 +622,24 @@ export function Panels(p: { ui: UI }) {
                                   : panel().kind === 'about'
                                     ? 490
                                     : panel().kind === 'update'
-                                      ? 560
+                                      ? 520
                                       : panel().kind === 'tagDetails'
                                         ? 480
                                         : 630,
-                      height: searchPanel(panel())
-                        ? 494
-                        : serverPanel(panel())
-                          ? 580
-                          : panel().kind === 'settings'
-                            ? 670
-                            : panel().kind === 'tools'
-                              ? '93.5%'
-                              : panel().kind === 'graph'
-                                ? 608
-                                : panel().kind === 'tagDetails'
-                                  ? 360
-                                  : panel().kind === 'about'
-                                    ? 410
+                      height: autoHeightPanel(panel())
+                        ? undefined
+                        : searchPanel(panel())
+                          ? 494
+                          : serverPanel(panel())
+                            ? 580
+                            : panel().kind === 'settings'
+                              ? 670
+                              : panel().kind === 'tools'
+                                ? '93.5%'
+                                : panel().kind === 'graph'
+                                  ? 608
+                                  : panel().kind === 'tagDetails'
+                                    ? 360
                                     : panel().kind === 'update'
                                       ? 480
                                       : 534,
@@ -721,10 +723,12 @@ export function Panels(p: { ui: UI }) {
                     </If>
                     <View
                       style={{
-                        flex: 1,
+                        flex: autoHeightPanel(panel()) ? undefined : 1,
                         padding:
                           panel().kind === 'settings' ||
                           panel().kind === 'tools' ||
+                          panel().kind === 'about' ||
+                          panel().kind === 'update' ||
                           searchPanel(panel()) ||
                           serverPanel(panel())
                             ? 0
@@ -804,7 +808,7 @@ function About(p: { ui: UI }) {
     }
   }
   return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ padding: 24, gap: 16 }}>
+    <View testID="about-panel" style={{ paddingHorizontal: 22, paddingVertical: 20, gap: 16 }}>
       <View
         class="gap-3 flex-row items-center"
         style={{ paddingBottom: 14, borderBottomWidth: 1, borderColor: token('border') }}
@@ -872,7 +876,7 @@ function About(p: { ui: UI }) {
           )}
         </If>
       </View>
-      <View class="gap-2 flex-row" style={{ flexWrap: 'wrap' }}>
+      <View testID="about-actions" class="gap-2 flex-row items-center justify-center" style={{ flexWrap: 'wrap' }}>
         <Action
           id="project"
           glyph="code"
@@ -886,180 +890,254 @@ function About(p: { ui: UI }) {
           onPress={() => void link('application_open_project_releases')}
         />
       </View>
-    </Scroll>
+    </View>
   )
 }
 
 function UpdatePanel(p: { ui: UI }) {
   const { t, fmt, word, desk, gateway, updater } = p.ui
-  const currentVersion = () => appInfo().version || '0.0.0'
+  const currentVersion = () => appInfo().version || '—'
   const u = () => updater.state()
   const percent = () => computeUpdatePercent(u().progress)
   // 单独派生发布说明文本，避免下载进度频繁刷新时触发 Markdown 重解析与滚动跳动。
   const releaseNotes = computed(() => u().update?.notes?.trim() || '')
+  const availableVersion = () => u().update?.version || (u().phase === 'up-to-date' ? currentVersion() : '—')
   const openReleases = () => void gateway.device('application_open_project_releases').catch(() => {})
+  const statusText = () =>
+    u().phase === 'checking'
+      ? t('checkingForUpdates')
+      : u().phase === 'unsupported'
+        ? t('updatesOnlyDesktopRelease')
+        : u().phase === 'up-to-date'
+          ? t('latestVersionInstalled')
+          : u().phase === 'downloading'
+            ? percent() !== null
+              ? fmt('status.downloadingUpdatePercent', { percent: percent() })
+              : t('downloadingUpdate')
+            : u().phase === 'installing'
+              ? t('installingUpdate')
+              : u().phase === 'staged-on-quit'
+                ? t('updateScheduledOnQuit')
+                : u().phase === 'available'
+                  ? u().update?.canInstall
+                    ? t('updateReadyDescription')
+                    : t('updateManualDownloadHint')
+                  : u().phase === 'error'
+                    ? u().signatureInvalid
+                      ? t('updateSignatureVerificationFailed')
+                      : u().errorPhase === 'install'
+                        ? t('updateInstallFailedDescription')
+                        : t('updateCheckFailedDescription')
+                    : t('automaticUpdateCheckDescription')
+
   return (
-    <View testID="update-panel" class="flex-1 gap-3">
+    <View testID="update-panel" style={{ flex: releaseNotes() ? 1 : undefined, minHeight: 0 }}>
       <View
-        class="p-3 gap-1"
         style={{
-          borderWidth: 1,
-          borderRadius: 4,
-          borderColor: token('border'),
-          backgroundColor: token('subtle')
+          flex: releaseNotes() ? 1 : undefined,
+          minHeight: 0,
+          padding: 16,
+          gap: 14
         }}
       >
-        <Text class="text-foreground font-semibold text-xs">
-          {u().update
-            ? fmt('status.updateVersionAvailable', {
-                current: currentVersion(),
-                available: u().update!.version
-              })
-            : `${appInfo().name || 'Lore Client'} ${currentVersion()}`}
-        </Text>
-        <Text class="text-muted-foreground text-xs">
-          {u().phase === 'checking'
-            ? t('checkingForUpdates')
-            : u().phase === 'unsupported'
-              ? t('updatesOnlyDesktopRelease')
-              : u().phase === 'up-to-date'
-                ? t('latestVersionInstalled')
-                : u().phase === 'downloading'
-                  ? percent() !== null
-                    ? fmt('status.downloadingUpdatePercent', { percent: percent() })
-                    : t('downloadingUpdate')
-                  : u().phase === 'installing'
-                    ? t('installingUpdate')
-                    : u().phase === 'staged-on-quit'
-                      ? t('updateScheduledOnQuit')
-                      : u().phase === 'available'
-                        ? u().update?.canInstall
-                          ? t('updateReadyDescription')
-                          : t('updateManualDownloadHint')
-                        : u().phase === 'error'
-                          ? u().signatureInvalid
-                            ? t('updateSignatureVerificationFailed')
-                            : u().errorPhase === 'install'
-                              ? t('updateInstallFailedDescription')
-                              : t('updateCheckFailedDescription')
-                          : t('automaticUpdateCheckDescription')}
-        </Text>
-      </View>
-
-      <If when={u().phase === 'downloading'}>
-        <View class="gap-1.5">
+        {/* 对齐原版两列版本对照卡（当前版本 | 可用版本 + 发布页图标入口）。 */}
+        <View
+          testID="update-versions"
+          class="flex-row"
+          style={{
+            borderWidth: 1,
+            borderRadius: 5,
+            borderColor: token('border'),
+            backgroundColor: token('subtle'),
+            overflow: 'hidden'
+          }}
+        >
+          <View style={{ flex: 1, minWidth: 0, paddingHorizontal: 12, paddingVertical: 11, gap: 4 }}>
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('currentVersion')}</Text>
+            <Text
+              style={{
+                fontSize: 13,
+                fontFamily: 'monospace',
+                color: token('foreground'),
+                numberOfLines: 1
+              }}
+            >
+              {currentVersion()}
+            </Text>
+          </View>
           <View
-            accessibilityLabel={t('updateDownloadProgress')}
+            class="flex-row items-center"
             style={{
-              height: 6,
-              borderRadius: 3,
-              overflow: 'hidden',
-              backgroundColor: token('secondary'),
-              borderWidth: 1,
+              flex: 1,
+              minWidth: 0,
+              paddingHorizontal: 12,
+              paddingVertical: 11,
+              gap: 8,
+              borderLeftWidth: 1,
               borderColor: token('border')
             }}
           >
-            <View
-              style={{
-                height: '100%',
-                width: `${percent() ?? 15}%`,
-                backgroundColor: token('primary')
-              }}
-            />
-          </View>
-          <If when={u().progress}>
-            {(progress) => (
-              <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('muted-foreground') }}>
-                {progress().total
-                  ? `${formatBytes(progress().received)} / ${formatBytes(progress().total!)}`
-                  : formatBytes(progress().received)}
+            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
+              <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('availableVersion')}</Text>
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontFamily: 'monospace',
+                  color: token('foreground'),
+                  numberOfLines: 1
+                }}
+              >
+                {availableVersion()}
               </Text>
-            )}
-          </If>
+            </View>
+            <Tool id="update-releases-link" icon="external-link" label={word('releases')} onPress={openReleases} />
+          </View>
         </View>
-      </If>
 
-      <If when={u().phase === 'error' && u().errorDetail}>
-        <View
-          class="p-2"
+        <Text
           style={{
-            borderWidth: 1,
-            borderRadius: 4,
-            borderColor: token('destructive'),
-            backgroundColor: token('subtle')
+            fontSize: 12,
+            lineHeight: 18,
+            color: token(u().phase === 'error' ? 'destructive' : 'soft')
           }}
         >
-          <Text
+          {statusText()}
+        </Text>
+
+        <If when={u().phase === 'downloading'}>
+          <View class="gap-1.5">
+            <View
+              accessibilityLabel={t('updateDownloadProgress')}
+              style={{
+                height: 6,
+                borderRadius: 3,
+                overflow: 'hidden',
+                backgroundColor: token('secondary'),
+                borderWidth: 1,
+                borderColor: token('border')
+              }}
+            >
+              <View
+                style={{
+                  height: '100%',
+                  width: `${percent() ?? 15}%`,
+                  backgroundColor: token('primary')
+                }}
+              />
+            </View>
+            <If when={u().progress}>
+              {(progress) => (
+                <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('muted-foreground') }}>
+                  {progress().total
+                    ? `${formatBytes(progress().received)} / ${formatBytes(progress().total!)}`
+                    : formatBytes(progress().received)}
+                </Text>
+              )}
+            </If>
+          </View>
+        </If>
+
+        <If when={u().phase === 'error' && u().errorDetail}>
+          <View
+            class="p-2"
             style={{
-              fontSize: 11,
-              fontFamily: 'monospace',
-              color: token('destructive'),
-              userSelect: 'text'
+              borderWidth: 1,
+              borderRadius: 4,
+              borderColor: token('destructive'),
+              backgroundColor: token('subtle')
             }}
           >
-            {u().errorDetail ?? ''}
-          </Text>
-        </View>
-      </If>
-
-      {/* 有发布说明时由说明滚动区独占全部剩余高度；仅无说明时用占位视图把底部按钮顶到底边。 */}
-      <If when={releaseNotes()} else={<View class="flex-1" />}>
-        {(notes) => (
-          <View testID="update-release-notes-section" class="flex-1 gap-1.5" style={{ minHeight: 0 }}>
-            <Text class="text-muted-foreground font-semibold" style={{ fontSize: 11 }}>
-              {t('releaseNotes')}
+            <Text
+              style={{
+                fontSize: 11,
+                fontFamily: 'monospace',
+                color: token('destructive'),
+                userSelect: 'text'
+              }}
+            >
+              {u().errorDetail ?? ''}
             </Text>
-            <Scroll
-              testID="update-release-notes"
+          </View>
+        </If>
+
+        <If when={releaseNotes()}>
+          {(notes) => (
+            <View
+              testID="update-release-notes-section"
               style={{
                 flex: 1,
                 minHeight: 0,
                 borderWidth: 1,
-                borderRadius: 4,
+                borderRadius: 5,
                 borderColor: token('border'),
-                backgroundColor: token('background')
+                backgroundColor: token('subtle'),
+                overflow: 'hidden'
               }}
-              contentStyle={{ padding: 12 }}
             >
-              <TextView
-                testID="update-release-notes-content"
-                markdown={notes()}
-                selectable
-                links="report"
-                renderImage={(img) => (
-                  <Text style={{ fontSize: 11, color: token('muted-foreground') }}>
-                    {img.alt ? `[${img.alt}]` : ''}
-                  </Text>
-                )}
-                styles={{
-                  root: { fontSize: 12, lineHeight: 18, color: token('foreground') },
-                  paragraph: { fontSize: 12, lineHeight: 18, color: token('soft') },
-                  heading: { color: token('foreground'), fontWeight: '600' },
-                  code: {
-                    fontFamily: 'monospace',
-                    fontSize: 11,
-                    backgroundColor: token('subtle')
-                  },
-                  codeBlock: {
-                    backgroundColor: token('subtle'),
-                    borderColor: token('border')
-                  },
-                  codeBlockCode: { fontFamily: 'monospace', fontSize: 11 },
-                  link: { color: token('brand') },
-                  blockquote: { borderColor: token('lineStrong') }
-                }}
-              />
-            </Scroll>
-          </View>
-        )}
-      </If>
+              <View style={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>
+                <Text class="text-foreground font-semibold" style={{ fontSize: 11 }}>
+                  {t('releaseNotes')}
+                </Text>
+              </View>
+              <Scroll
+                testID="update-release-notes"
+                style={{ flex: 1, minHeight: 0 }}
+                contentStyle={{ paddingHorizontal: 12, paddingBottom: 12 }}
+              >
+                <TextView
+                  testID="update-release-notes-content"
+                  markdown={notes()}
+                  selectable
+                  links="report"
+                  renderImage={(img) => (
+                    <Text style={{ fontSize: 11, color: token('muted-foreground') }}>
+                      {img.alt ? `[${img.alt}]` : ''}
+                    </Text>
+                  )}
+                  styles={{
+                    root: { fontSize: 12, lineHeight: 18, color: token('foreground') },
+                    paragraph: { fontSize: 12, lineHeight: 18, color: token('soft') },
+                    heading: { color: token('foreground'), fontWeight: '600' },
+                    code: {
+                      fontFamily: 'monospace',
+                      fontSize: 11,
+                      backgroundColor: token('background')
+                    },
+                    codeBlock: {
+                      backgroundColor: token('background'),
+                      borderColor: token('border')
+                    },
+                    codeBlockCode: { fontFamily: 'monospace', fontSize: 11 },
+                    link: { color: token('brand') },
+                    blockquote: { borderColor: token('lineStrong') }
+                  }}
+                />
+              </Scroll>
+            </View>
+          )}
+        </If>
+      </View>
 
-      <View testID="update-actions" class="gap-2 flex-row items-center justify-end" style={{ flexWrap: 'wrap' }}>
+      <View
+        testID="update-actions"
+        class="gap-2 flex-row items-center justify-end"
+        style={{
+          paddingHorizontal: 16,
+          paddingVertical: 11,
+          borderTopWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('subtle'),
+          flexWrap: 'wrap'
+        }}
+      >
         <If when={u().phase === 'downloading'}>
           <Action id="update-cancel-download" label={t('cancel')} onPress={() => updater.cancelDownload()} />
         </If>
+        <If when={u().phase === 'installing'}>
+          <Action id="update-installing" primary disabled label={t('installingUpdate')} onPress={() => {}} />
+        </If>
         <If when={u().phase === 'available'}>
-          <Action id="update-remind-later" label={t('remindMeLater')} onPress={desk.closePanel} />
+          <Action id="update-remind-later" label={t('remindMeLater')} onPress={() => desk.closePanel()} />
           <If when={u().update?.canInstall}>
             <Action
               id="update-install-on-quit"
@@ -1069,6 +1147,7 @@ function UpdatePanel(p: { ui: UI }) {
             <Action
               id="update-install-restart"
               primary
+              glyph="download"
               label={t('downloadInstallAndRestart')}
               onPress={() => void updater.downloadAndInstall('restart')}
             />
@@ -1084,16 +1163,12 @@ function UpdatePanel(p: { ui: UI }) {
           </If>
         </If>
         <If when={u().phase === 'error'}>
-          <Action
-            id="update-open-releases-error"
-            glyph="external-link"
-            label={word('releases')}
-            onPress={openReleases}
-          />
+          <Action id="update-close-error" label={t('close')} onPress={() => desk.closePanel()} />
           <If when={u().errorPhase === 'install' && u().update?.canInstall}>
             <Action
               id="update-retry-install"
               primary
+              glyph="download"
               label={t('retryDownloadInstallAndRestart')}
               onPress={() => void updater.downloadAndInstall('restart')}
             />
@@ -1108,21 +1183,21 @@ function UpdatePanel(p: { ui: UI }) {
             />
           </If>
         </If>
-        <If when={u().phase === 'idle' || u().phase === 'up-to-date'}>
+        <If when={u().phase === 'idle' || u().phase === 'up-to-date' || u().phase === 'checking'}>
           <Action
             id="update-recheck"
             glyph="refresh-cw"
-            label={t('checkForUpdates')}
+            disabled={u().phase === 'checking'}
+            label={u().phase === 'checking' ? t('checkingForUpdates') : t('checkForUpdates')}
             onPress={() => void updater.check({ quiet: false })}
           />
-          <Action id="update-close" label={t('close')} onPress={desk.closePanel} />
+          <Action id="update-close" label={t('close')} onPress={() => desk.closePanel()} />
         </If>
         <If when={u().phase === 'unsupported'}>
-          <Action id="update-open-releases-dev" glyph="external-link" label={word('releases')} onPress={openReleases} />
-          <Action id="update-close-dev" label={t('close')} onPress={desk.closePanel} />
+          <Action id="update-close-dev" label={t('close')} onPress={() => desk.closePanel()} />
         </If>
         <If when={u().phase === 'staged-on-quit'}>
-          <Action id="update-close-staged" primary label={t('close')} onPress={desk.closePanel} />
+          <Action id="update-close-staged" primary label={t('close')} onPress={() => desk.closePanel()} />
         </If>
       </View>
     </View>
