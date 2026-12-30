@@ -883,7 +883,7 @@ function About(p: { ui: UI }) {
       <View testID="about-actions" class="gap-2 flex-row items-center justify-center" style={{ flexWrap: 'wrap' }}>
         <Action
           id="project"
-          glyph="code"
+          glyph="github"
           label={word('project')}
           onPress={() => void link('application_open_project_repository')}
         />
@@ -994,7 +994,7 @@ function UpdatePanel(p: { ui: UI }) {
                 {availableVersion()}
               </Text>
             </View>
-            <Tool id="update-releases-link" icon="external-link" label={word('releases')} onPress={openReleases} />
+            <Tool id="update-releases-link" icon="github" label={word('releases')} onPress={openReleases} />
           </View>
         </View>
 
