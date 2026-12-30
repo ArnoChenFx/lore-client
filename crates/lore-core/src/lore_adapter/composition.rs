@@ -6,14 +6,23 @@
 use super::*;
 /// 列出当前仓库中由 Lore Client 管理的全部标签。
 ///
-/// 读取会沿用 Lore Core 的远端优先、本地缓存回退策略。解析时按稳定 ID 去重，
-/// 因而一次改名若只完成了“写入新键”，列表也只会展示更新时间较新的新名称。
+/// 读取会沿用 Lore Core 的远端优先、本地缓存回退策略，并在远端元数据超时时自动回退本地缓存。
+/// 解析时按稳定 ID 去重，因而一次改名若只完成了“写入新键”，列表也只会展示更新时间较新的新名称。
 pub async fn lore_tag_list(
     operation_context: OperationContext,
     repository_path: String,
 ) -> Result<Vec<LoreTag>, LoreCommandError> {
+    lore_tag_list_with_remote(operation_context, repository_path, true).await
+}
+
+/// 按调用方已知的在线状态读取只读标签清单，供 `reader::open` 在离线或未认证仓库直接命中本地缓存。
+pub(super) async fn lore_tag_list_with_remote(
+    operation_context: OperationContext,
+    repository_path: String,
+    allow_remote: bool,
+) -> Result<Vec<LoreTag>, LoreCommandError> {
     run_lore_task(operation_context, move || {
-        let records = read_tag_records(&repository_path)?;
+        let records = read_tag_records_for_list(&repository_path, allow_remote)?;
         Ok(deduplicate_tag_records(records)
             .into_iter()
             .map(|record| record.tag)

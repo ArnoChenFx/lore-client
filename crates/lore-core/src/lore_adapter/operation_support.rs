@@ -152,6 +152,35 @@ pub(super) fn run_operation(
     operation: &'static str,
     call: impl FnOnce(LoreEventCallback) -> i32,
 ) -> Result<LoreOperationResult, LoreCommandError> {
+    run_operation_inner(operation, |callback| Some(call(callback)))?.ok_or_else(|| {
+        LoreCommandError::new("lore_operation_aborted", "Lore operation did not finish")
+    })
+}
+
+/// 运行带超时上限的只读 Lore 操作。
+///
+/// 上游 `lore-transport` 对 gRPC `RESOURCE_EXHAUSTED`（例如认证服务暂时无法回答权限校验）
+/// 会执行最多 60 次、最长 10 秒退避的重试，单次远端读取可能阻塞十余分钟。
+/// 超时后 `tokio::time::timeout` 会立即析构异步 Future，中止重试循环并释放只读句柄，
+/// 返回 `Ok(None)` 交由调用方回退本地缓存或离线快照。
+pub(super) fn run_operation_with_timeout<Fut>(
+    operation: &'static str,
+    timeout: Duration,
+    call: impl FnOnce(LoreEventCallback) -> Fut,
+) -> Result<Option<LoreOperationResult>, LoreCommandError>
+where
+    Fut: std::future::Future<Output = i32>,
+{
+    run_operation_inner(operation, |callback| {
+        lore::runtime()
+            .block_on(async move { tokio::time::timeout(timeout, call(callback)).await.ok() })
+    })
+}
+
+fn run_operation_inner(
+    operation: &'static str,
+    call: impl FnOnce(LoreEventCallback) -> Option<i32>,
+) -> Result<Option<LoreOperationResult>, LoreCommandError> {
     let context = current_operation_context()?;
     let operation_id = format!(
         "lore-operation-{}",
@@ -200,8 +229,32 @@ pub(super) fn run_operation(
         }
     }));
 
-    let status = call(callback);
+    let status_opt = call(callback);
     let duration_ms = started_at.elapsed().as_millis();
+    let Some(status) = status_opt else {
+        if auth_url_seen.load(Ordering::Relaxed) {
+            emit_auth_url_dismiss(&operation_id);
+        }
+        let terminal_event = progress_stream
+            .lock()
+            .map_err(|_| {
+                LoreCommandError::new(
+                    "operation_stream_state_poisoned",
+                    "The Lore operation stream state is poisoned",
+                )
+            })?
+            .completion_event(28, duration_ms);
+        if let Some(terminal_event) = terminal_event {
+            emit_operation_stream(terminal_event);
+        }
+        log::warn!(
+            "Lore operation timed out requestId={:?} workspaceKey={:?} operationId={:?} operation={operation:?} durationMs={duration_ms}",
+            context.request_id,
+            context.workspace_key,
+            operation_id
+        );
+        return Ok(None);
+    };
     /*
      * Lore 的 EventDispatcher 会先调用 End callback，再通知 `complete()` 的等待者，
      * 最后才随转发任务退出而析构 callback。因此同步 Lore 调用返回时，事件流已经
@@ -250,14 +303,14 @@ pub(super) fn run_operation(
         context.workspace_key,
         operation_id
     );
-    Ok(LoreOperationResult {
+    Ok(Some(LoreOperationResult {
         request_id: context.request_id,
         workspace_key: context.workspace_key,
         operation,
         status,
         duration_ms,
         events,
-    })
+    }))
 }
 
 pub(super) fn serialize_lore_event(event: &LoreEvent) -> Value {
@@ -494,5 +547,29 @@ mod operation_stream_lifecycle_tests {
             .observe(&large, base + Duration::from_secs(5))
             .is_empty());
         assert!(stream.completion_event(0, 5_000).is_none());
+    }
+
+    #[test]
+    fn run_operation_with_timeout_returns_none_when_future_stalls() {
+        let _scope = OperationContextScope::enter(test_operation_context());
+        let started = Instant::now();
+        let outcome =
+            run_operation_with_timeout("tag.list", Duration::from_millis(40), |_callback| {
+                std::future::pending::<i32>()
+            })
+            .expect("timeout path should return Ok(None) rather than an error");
+        assert!(outcome.is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn run_operation_with_timeout_returns_result_before_deadline() {
+        let _scope = OperationContextScope::enter(test_operation_context());
+        let outcome =
+            run_operation_with_timeout("tag.list", Duration::from_secs(1), |_callback| async { 0 })
+                .expect("fast operation should complete cleanly")
+                .expect("completed operation should return Some(result)");
+        assert_eq!(outcome.operation, "tag.list");
+        assert_eq!(outcome.status, 0);
     }
 }

@@ -21,27 +21,39 @@ pub async fn lore_branch_list(
     .await
 }
 
+/// 远端分支列表查询超时上限，避免远端服务限流重试阻塞整个仓库打开。
+const REMOTE_BRANCH_LIST_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// v0.15.0 每次只能列出一侧。两次调用使用同一账户，归档只适用于本地。
 pub(super) fn list_branches(
     mut globals: LoreGlobalArgs,
     include_archived: bool,
     include_remote: bool,
 ) -> Result<LoreOperationResult, LoreCommandError> {
-    let list = |globals, archived| {
-        run_operation("branch.list", move |callback| {
-            lore::runtime().block_on(lore::branch::list(
-                globals,
-                LoreBranchListArgs { archived },
-                callback,
-            ))
-        })
-    };
     globals.remote = 0;
-    let mut local = list(globals.clone(), u8::from(include_archived))?;
+    let local_globals = globals.clone();
+    let mut local = run_operation("branch.list", move |callback| {
+        lore::runtime().block_on(lore::branch::list(
+            local_globals,
+            LoreBranchListArgs {
+                archived: u8::from(include_archived),
+            },
+            callback,
+        ))
+    })?;
     if include_remote && local.status == 0 {
         globals.remote = 1;
-        let remote = list(globals, 0)?;
-        append_remote_branches(&mut local, remote);
+        match run_operation_with_timeout("branch.list", REMOTE_BRANCH_LIST_TIMEOUT, |callback| {
+            lore::branch::list(globals, LoreBranchListArgs { archived: 0 }, callback)
+        })? {
+            Some(remote) => append_remote_branches(&mut local, remote),
+            None => {
+                log::warn!(
+                    "Remote branch list timed out after {}ms; retaining local branches",
+                    REMOTE_BRANCH_LIST_TIMEOUT.as_millis()
+                );
+            }
+        }
     }
     Ok(local)
 }

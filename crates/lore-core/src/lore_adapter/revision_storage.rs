@@ -115,24 +115,42 @@ pub(super) fn read_revision_repository_id(
         })
 }
 
+/// 只读修订状态检查的远端超时上限（略高于传输层 5s 连接超时，拦截远端长退避重试风暴）。
+const REMOTE_REVISION_STATUS_TIMEOUT: Duration = Duration::from_secs(6);
+
 /// 历史浏览只需要当前锚点与分支，不允许为此触发整仓工作区扫描或更新暂存状态。
 pub(super) fn read_revision_status(
     repository_path: &str,
 ) -> Result<LoreOperationResult, LoreCommandError> {
     let globals = global_args(repository_path)?;
+    let status_args = || LoreRepositoryStatusArgs {
+        staged: 0,
+        scan: 0,
+        check_dirty: 0,
+        reset: 0,
+        sync_point: 0,
+        revision_only: 1,
+        count: 0,
+        paths: LoreArray::default(),
+    };
+    let remote_globals = globals.clone();
+    if let Some(result) = run_operation_with_timeout(
+        "repository.status.revision",
+        REMOTE_REVISION_STATUS_TIMEOUT,
+        |callback| lore::repository::status(remote_globals, status_args(), callback),
+    )? {
+        return Ok(result);
+    }
+    log::warn!(
+        "Remote repository revision status timed out after {}ms; falling back to offline status",
+        REMOTE_REVISION_STATUS_TIMEOUT.as_millis()
+    );
+    let mut offline_globals = globals;
+    offline_globals.offline = 1;
     run_operation("repository.status.revision", move |callback| {
         lore::runtime().block_on(lore::repository::status(
-            globals,
-            LoreRepositoryStatusArgs {
-                staged: 0,
-                scan: 0,
-                check_dirty: 0,
-                reset: 0,
-                sync_point: 0,
-                revision_only: 1,
-                count: 0,
-                paths: LoreArray::default(),
-            },
+            offline_globals,
+            status_args(),
             callback,
         ))
     })

@@ -193,7 +193,7 @@ pub async fn open(directory: String, limit: u32) -> Result<ReaderWorkspace, Lore
         Some(id) => history(root.clone(), id.clone(), limit).await?,
         None => Vec::new(),
     };
-    let tags = composition::lore_tag_list(ctx, root.clone()).await?;
+    let tags = composition::lore_tag_list_with_remote(ctx, root.clone(), online).await?;
     Ok(ReaderWorkspace {
         id: repository_id,
         root,

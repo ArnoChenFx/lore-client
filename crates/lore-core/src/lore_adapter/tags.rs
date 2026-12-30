@@ -4,7 +4,14 @@
 //! 父模块统一管理，避免模块化重构改变现有 IPC 契约或 Lore 调用行为。
 
 use super::*;
-/// 读取并解析全部标签元数据记录；无关仓库元数据和损坏记录不会进入 UI。
+/// 只读标签列表的远端元数据超时上限。
+/// 正常 `RepositoryMetadataGet` 在数百毫秒内返回；若远端鉴权服务返回 `RESOURCE_EXHAUSTED`
+/// 触发上游 60 次退避重试，超过该阈值即回退到本地缓存，避免阻塞仓库打开。
+const REMOTE_TAG_LIST_TIMEOUT: Duration = Duration::from_millis(2_500);
+/// 标签写入前置校验的远端元数据读取超时上限，避免写入前因上游长重试无限挂起。
+const REMOTE_TAG_WRITE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 读取并解析全部标签元数据记录（供标签写入前的一致性检查）；无关仓库元数据和损坏记录不会进入 UI。
 ///
 /// 损坏的单条标签不应阻断整个仓库打开。它仍保留在仓库元数据中，方便后续版本
 /// 提供诊断或迁移工具；这里仅过滤无法安全解释的数据。
@@ -12,15 +19,81 @@ pub(super) fn read_tag_records(
     repository_path: &str,
 ) -> Result<Vec<LoreTagRecord>, LoreCommandError> {
     let globals = global_args(repository_path)?;
-    let result = run_operation("tag.list", move |callback| {
-        lore::runtime().block_on(lore::repository::metadata_get(
-            globals,
-            LoreRepositoryMetadataGetArgs {
-                key: LoreString::default(),
-            },
-            callback,
-        ))
-    })?;
+    let result =
+        run_operation_with_timeout("tag.list", REMOTE_TAG_WRITE_READ_TIMEOUT, |callback| {
+            lore::repository::metadata_get(
+                globals,
+                LoreRepositoryMetadataGetArgs {
+                    key: LoreString::default(),
+                },
+                callback,
+            )
+        })?
+        .ok_or_else(|| {
+            LoreCommandError::new(
+                "tag_metadata_read_timeout",
+                "Timed out reading repository tag metadata from the Lore server",
+            )
+        })?;
+    ensure_tag_operation_succeeded(&result, "tag_metadata_read_failed", "Read tag")?;
+
+    Ok(result
+        .events
+        .iter()
+        .filter_map(parse_tag_metadata_event)
+        .collect())
+}
+
+/// 读取只读标签列表：允许远端时先在有界超时内尝试远端元数据，超时后自动回退本地缓存；
+/// 已知离线或本地仓库时直接读取本地缓存，避免打开仓库被远端元数据重试风暴卡死。
+pub(super) fn read_tag_records_for_list(
+    repository_path: &str,
+    allow_remote: bool,
+) -> Result<Vec<LoreTagRecord>, LoreCommandError> {
+    let globals = global_args(repository_path)?;
+    let result = if allow_remote {
+        let remote_globals = globals.clone();
+        match run_operation_with_timeout("tag.list", REMOTE_TAG_LIST_TIMEOUT, |callback| {
+            lore::repository::metadata_get(
+                remote_globals,
+                LoreRepositoryMetadataGetArgs {
+                    key: LoreString::default(),
+                },
+                callback,
+            )
+        })? {
+            Some(result) => result,
+            None => {
+                log::warn!(
+                    "Remote repository tag metadata query timed out after {}ms; falling back to local cache",
+                    REMOTE_TAG_LIST_TIMEOUT.as_millis()
+                );
+                let mut local_globals = globals;
+                local_globals.local = 1;
+                run_operation("tag.list.local", move |callback| {
+                    lore::runtime().block_on(lore::repository::metadata_get(
+                        local_globals,
+                        LoreRepositoryMetadataGetArgs {
+                            key: LoreString::default(),
+                        },
+                        callback,
+                    ))
+                })?
+            }
+        }
+    } else {
+        let mut local_globals = globals;
+        local_globals.local = 1;
+        run_operation("tag.list.local", move |callback| {
+            lore::runtime().block_on(lore::repository::metadata_get(
+                local_globals,
+                LoreRepositoryMetadataGetArgs {
+                    key: LoreString::default(),
+                },
+                callback,
+            ))
+        })?
+    };
     ensure_tag_operation_succeeded(&result, "tag_metadata_read_failed", "Read tag")?;
 
     Ok(result

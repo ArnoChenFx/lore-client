@@ -35,7 +35,7 @@ tempfile = "3"
 toml_edit = "0.25.22"
 log = "0.4"
 directories = "6"
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
 # 归档预览只读取 ZIP 中央目录，正文不会解压或写入磁盘；关闭默认功能可避免
 # 引入本功能不需要的加密与额外压缩算法。
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }

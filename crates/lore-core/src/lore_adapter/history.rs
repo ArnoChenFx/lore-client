@@ -417,15 +417,38 @@ pub async fn lore_metadata_list(
     run_lore_task(operation_context, move || {
         let globals = global_args(&repository_path)?;
         match scope.as_str() {
-            "repository" => run_operation("repository.metadata-get", move |callback| {
-                lore::runtime().block_on(lore::repository::metadata_get(
-                    globals,
-                    LoreRepositoryMetadataGetArgs {
-                        key: LoreString::default(),
+            "repository" => {
+                let remote_globals = globals.clone();
+                if let Some(result) = run_operation_with_timeout(
+                    "repository.metadata-get",
+                    Duration::from_secs(3),
+                    |callback| {
+                        lore::repository::metadata_get(
+                            remote_globals,
+                            LoreRepositoryMetadataGetArgs {
+                                key: LoreString::default(),
+                            },
+                            callback,
+                        )
                     },
-                    callback,
-                ))
-            }),
+                )? {
+                    return Ok(result);
+                }
+                log::warn!(
+                    "Remote repository metadata list timed out; falling back to local cache"
+                );
+                let mut local_globals = globals;
+                local_globals.local = 1;
+                run_operation("repository.metadata-get", move |callback| {
+                    lore::runtime().block_on(lore::repository::metadata_get(
+                        local_globals,
+                        LoreRepositoryMetadataGetArgs {
+                            key: LoreString::default(),
+                        },
+                        callback,
+                    ))
+                })
+            }
             "branch" => {
                 let branch = validate_branch_name(&target)?;
                 run_operation("branch.metadata-get", move |callback| {
