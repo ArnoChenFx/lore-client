@@ -87,7 +87,7 @@ Do not commit generated dependencies, `.nsh/` build cache, Rust `target/` direct
 
 ## Release workflow
 
-1. Bump versions across `package.json`, `nsh.json`, `crates/lore-core/Cargo.{toml,lock}`, and `ext/loreclient-native/Cargo.{toml,lock}`:
+1. Bump versions across `package.json`, `nsh.json`, `nsh.lock`, `crates/lore-core/Cargo.{toml,lock}`, and `ext/loreclient-native/Cargo.{toml,lock}`:
    ```powershell
    bun run version:set 0.2.25
    ```

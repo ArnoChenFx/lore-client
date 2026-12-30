@@ -95,8 +95,8 @@ protection, review, and team workflow.
 ## Diagnostic order
 
 1. Refresh and inspect Operation History.
-2. Maintenance → Start verification.
-3. Advanced Diagnostics → Verify read-only.
+2. Maintenance & Diagnostics → Start verification.
+3. Maintenance & Diagnostics → Verify read-only.
 4. Heal only the identical preflight path after reviewing the report.
 5. Use state Dump or Fragment verification when specifically needed.
 6. Use GC for unreferenced content, not as general repair.
@@ -113,7 +113,7 @@ conflict, and diagnostic workflows after upgrades.
 ## Useful problem reports
 
 First open **Client Settings → Maintenance → Open Log Directory** and locate
-`lore-client.log` plus any relevant recent rotated file. Reproduce the problem once, then
+`lore-native.log` and `app.log`. Reproduce the problem once, then
 use timestamps to find the matching command's `started`, `succeeded`, or `failed` record.
 
 Include Client version, operation and failed stage, error category/message, online state,

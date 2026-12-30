@@ -106,6 +106,6 @@ Revision. Cherry-pick replays one Revision’s change. Revert creates a countera
 Revision. None edits an existing Revision in place, and all can enter a conflict session.
 
 Advanced Branch protection, Latest history, Reset, and read-only Branch Diff are covered
-in [Repository Settings](08-repository-tools-reference.md#7-branch-collaboration).
+in [Repository Settings](08-repository-tools-reference.md#6-branch-collaboration).
 
 [Previous: Local Changes](04-local-changes-and-revisions.md) · [Next: Large and Composite Repositories](06-large-and-composite-repositories.md)

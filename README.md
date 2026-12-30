@@ -15,7 +15,7 @@
 
 ---
 
-![History in the default compact workspace](docs/img/lore-native-history-en.png)
+![History in the default compact workspace](docs/img/lore-client-history-en.png)
 
 ## Get started
 
@@ -33,23 +33,23 @@ The workspace starts with two panes. Open **Current branch** to find branches an
 
 ## Browse files and preview assets
 
-Browse the local folder tree with clear status indicators showing tracked, modified, and local-only files. Preview source code with syntax highlighting (including Godot GDScript and GDShader) and toggle Markdown files between rendered and source views. Check file history, open in the default application, or jump from a modified file directly to its diff in **Changes**.
+Browse the local folder tree with clear status indicators showing tracked, modified, and local-only files, plus live collaborative lock badges. Preview source code with syntax highlighting (including Godot GDScript and GDShader) and toggle Markdown files between rendered and source views. Check file history, open in the default application, or jump from a modified file directly to its diff in **Changes**.
 
-![Rotating and zooming a 3D model in Lore Client](docs/img/lore-native-model-en.png)
+![Rotating and zooming a 3D model in Lore Client](docs/img/lore-client-model-en.png)
 
 Preview textures, 3D models, audio, fonts, PDFs, CSV tables and archive contents. Inspect supported Unreal, Unity, Godot and Blender assets without launching their editors. Explore file dependencies, choose a selective sync view and manage layers and linked repositories.
 
 ## Review and commit changes
 
-Stage files or folders, compare changes in unified or split view (with full-file expansion) or an external tool, and create a revision. Check collaborative locks before editing shared assets. Resolve conflicts directly in the app or use a configured merge tool.
+Stage files or folders, jump across changes with the diff overview ruler and hunk navigation, compare in unified or split view (with full-file expansion) or launch an external tool directly, and create a revision (with optional immediate push). See collaborative lock badges directly on files and acquire or release locks in one click. Resolve conflicts directly in the app or use a configured merge tool.
 
-![Staged and unstaged files alongside the selected diff](docs/img/lore-native-changes-en.png)
+![Staged and unstaged files alongside the selected diff](docs/img/lore-client-changes-en.png)
 
 ## Explore history and manage branches
 
 Follow the current branch in flat mode or switch to the topology graph to trace merges. Inspect authors, Markdown commit descriptions, changed files and complete revision trees. Compare branches, cherry-pick or revert revisions, and tag important milestones.
 
-![Filtering and pinning the branch picker](docs/img/lore-native-picker-en.png)
+![Filtering and pinning the branch picker](docs/img/lore-client-picker-en.png)
 
 ## Work with your team
 

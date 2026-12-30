@@ -5,9 +5,11 @@ import { fieldsFor, formAction, publicFields } from '../features/native-reader/f
 import { nativePolicy } from '../services/lore/nativeCalls'
 import { type ActionSpec, type Command, type NativeResult } from '../services/lore/nativeGateway'
 import { readInstanceId, readString, isRecord } from '../services/lore/utils'
-import { Caption, Choice, SegmentControl } from '../settings/Shared'
+import { Caption, Choice, SectionDivider, SegmentControl } from '../settings/Shared'
+import { authIdentityKey, formatBytes } from '../shared/portable'
+import type { LoreSharedStoreInfo } from '../types'
 import { FieldInput, Check } from '../ui/controls'
-import { Icon } from '../ui/Glyph'
+import { Icon, type Glyph } from '../ui/Glyph'
 import { Action, Hint, Note, reason, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
 import { type Form, type Field, type Values, type Word, failure } from './desk'
@@ -779,6 +781,671 @@ export function LockFilesForm(p: { ui: UI; form: Form }) {
           glyph="lock-keyhole"
           label={command(op)}
           disabled={!!desk.busy() || !branch || !paths.length}
+          onPress={() => void submit()}
+        />
+      </View>
+    </View>
+  )
+}
+
+function defaultCloneDirectoryName(repositoryName: string): string {
+  const segments = repositoryName
+    .trim()
+    .split('/')
+    .map((part) => part.trim())
+    .filter(Boolean)
+  return segments.at(-1) ?? repositoryName.trim()
+}
+
+function parseCloneList(raw: string): string[] {
+  return [
+    ...new Set(
+      raw
+        .split(/[\r\n,]+/)
+        .map((item) => item.trim())
+        .filter(Boolean)
+    )
+  ]
+}
+
+export function CloneForm(p: { ui: UI; form: Form }) {
+  const { desk, t, word, fmt, field, gateway, state } = p.ui
+  const spec = p.form
+  const initialRepoName = readString(spec.values.repositoryName)
+  const serverUrl = signal(readString(spec.values.serverUrl) || desk.options().server)
+  const repositoryName = signal(initialRepoName)
+  const directoryName = signal(readString(spec.values.directoryName) || defaultCloneDirectoryName(initialRepoName))
+  const directoryCustomized = signal(Boolean(readString(spec.values.directoryName)))
+  const destinationParent = signal(readString(spec.values.destinationParent))
+  const userId = signal(readString(spec.values.userId))
+  const advancedOpen = signal(Boolean(spec.values.advancedOpen))
+  const targetRevision = signal(readString(spec.values.targetRevision))
+  const viewPath = signal(readString(spec.values.viewPath))
+  const bare = signal(spec.values.bare === true)
+  const directFileWrite = signal(spec.values.directFileWrite === true)
+  const layerRepository = signal(readString(spec.values.layerRepository))
+  const layerMetadataKey = signal(readString(spec.values.layerMetadataKey))
+  const useSharedStore = signal(spec.values.useSharedStore === true)
+  const sharedStoreTouched = signal(false)
+  const sharedStorePath = signal(readString(spec.values.sharedStorePath))
+  const maxSizeMib = signal(readString(spec.values.maxSizeMib))
+  const maxCapacity = signal(readString(spec.values.maxCapacity))
+  const dependencyRootFiles = signal(
+    Array.isArray(spec.values.dependencyRootFiles)
+      ? (spec.values.dependencyRootFiles as string[]).join('\n')
+      : readString(spec.values.dependencyRootFiles)
+  )
+  const dependencyTags = signal(
+    Array.isArray(spec.values.dependencyTags)
+      ? (spec.values.dependencyTags as string[]).join(', ')
+      : readString(spec.values.dependencyTags)
+  )
+  const dependencyRecursive = signal(spec.values.dependencyRecursive !== false)
+  const dependencyDepthLimit = signal(readString(spec.values.dependencyDepthLimit) || '0')
+  const validation = signal('')
+  const pickerError = signal('')
+
+  // 静默读取共享存储配置与已登录账户；隔离夹具或离线状态下失败时回退为手动输入。
+  const storeInfo = useRead(
+    () => spec.command,
+    async () => {
+      try {
+        const res = await gateway.call('lore_shared_store_info', {})
+        const info = (res.value as LoreSharedStoreInfo | null) ?? null
+        if (info) {
+          const normalizedServer = serverUrl().trim().replace(/\/+$/, '').toLowerCase()
+          const matching = info.stores.find(
+            (store) => store.remoteUrl.trim().replace(/\/+$/, '').toLowerCase() === normalizedServer
+          )
+          if (!sharedStoreTouched()) {
+            if (info.useAutomatically || matching) useSharedStore.set(true)
+            if (!sharedStorePath() && matching?.containerPath) sharedStorePath.set(matching.containerPath)
+          }
+        }
+        return info
+      } catch {
+        return null
+      }
+    }
+  )
+  const accounts = useRead(
+    () => spec.command,
+    async () => {
+      try {
+        return await gateway.accounts()
+      } catch {
+        return []
+      }
+    }
+  )
+
+  const matchingStore = computed(() => {
+    const info = storeInfo.value()
+    if (!info) return null
+    const normalizedServer = serverUrl().trim().replace(/\/+$/, '').toLowerCase()
+    return (
+      info.stores.find((store) => store.remoteUrl.trim().replace(/\/+$/, '').toLowerCase() === normalizedServer) ?? null
+    )
+  })
+  const automaticSharedStore = () => Boolean(storeInfo.value()?.useAutomatically)
+  const hasDepRoots = () => parseCloneList(dependencyRootFiles()).length > 0
+  const depDisabled = () => bare() || !hasDepRoots()
+  const depDepthDisabled = () => depDisabled() || !dependencyRecursive()
+  const validLimit = (raw: string, min: number, max?: number) => {
+    const trimmed = raw.trim()
+    if (!trimmed) return true
+    if (!/^\d+$/.test(trimmed)) return false
+    const num = Number(trimmed)
+    return Number.isSafeInteger(num) && (num === 0 || (num >= min && (max === undefined || num <= max)))
+  }
+  const limitsValid = () =>
+    useSharedStore() || (validLimit(maxSizeMib(), 1, 0xffffffff) && validLimit(maxCapacity(), 1048576))
+  const depthValid = () => {
+    if (depDepthDisabled()) return true
+    const trimmed = dependencyDepthLimit().trim() || '0'
+    if (!/^\d+$/.test(trimmed)) return false
+    const num = Number(trimmed)
+    return Number.isSafeInteger(num) && num >= 0 && num <= 1024
+  }
+
+  async function pickFolder(apply: (selected: string) => void) {
+    try {
+      pickerError.set('')
+      const selected = await FileDialog.openFolder()
+      if (selected) {
+        apply(selected)
+        validation.set('')
+      }
+    } catch {
+      pickerError.set('native_choose_failed')
+    }
+  }
+  async function pickViewFile() {
+    try {
+      pickerError.set('')
+      const selected = await FileDialog.openFile()
+      if (selected) {
+        viewPath.set(selected)
+        validation.set('')
+      }
+    } catch {
+      pickerError.set('native_choose_failed')
+    }
+  }
+
+  async function submit() {
+    if (desk.busy() || desk.root() !== spec.root) return
+    const trimmedServer = serverUrl().trim()
+    const trimmedRepo = repositoryName().trim()
+    const trimmedParent = destinationParent().trim()
+    const trimmedDir = directoryName().trim()
+    if (!trimmedServer || !trimmedRepo || !trimmedParent || !trimmedDir || !limitsValid() || !depthValid()) {
+      validation.set('native_invalid_request')
+      return
+    }
+    const materialize = !bare()
+    const roots = materialize ? parseCloneList(dependencyRootFiles()) : []
+    const hasRoots = roots.length > 0
+    const layerRepo = materialize ? layerRepository().trim() : ''
+    const payload: Values = {
+      serverUrl: trimmedServer,
+      repositoryName: trimmedRepo,
+      destinationParent: trimmedParent,
+      directoryName: trimmedDir,
+      viewPath: materialize && viewPath().trim() ? viewPath().trim() : undefined,
+      targetRevision: targetRevision().trim() || undefined,
+      bare: bare(),
+      directFileWrite: materialize && directFileWrite(),
+      layerRepository: layerRepo || undefined,
+      layerMetadataKey: layerRepo && layerMetadataKey().trim() ? layerMetadataKey().trim() : undefined,
+      useSharedStore: useSharedStore(),
+      sharedStorePath: useSharedStore() && sharedStorePath().trim() ? sharedStorePath().trim() : undefined,
+      maxSizeMib: !useSharedStore() && maxSizeMib().trim() ? maxSizeMib().trim() : undefined,
+      maxCapacity: !useSharedStore() && maxCapacity().trim() ? maxCapacity().trim() : undefined,
+      dependencyRootFiles: roots,
+      dependencyTags: hasRoots ? parseCloneList(dependencyTags()) : [],
+      dependencyRecursive: hasRoots && dependencyRecursive(),
+      dependencyDepthLimit: hasRoots && dependencyRecursive() ? Number(dependencyDepthLimit().trim() || '0') : 0,
+      userId: userId().trim() || undefined
+    }
+    let action: ActionSpec
+    try {
+      action = formAction('lore_repository_clone', payload, state().workspace)
+    } catch {
+      validation.set('native_invalid_request')
+      return
+    }
+    desk.popup.set(null)
+    await desk.run(action, true, spec.root)
+  }
+
+  const cardStyle = {
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 12,
+    borderWidth: 1,
+    borderColor: token('border'),
+    borderRadius: 6,
+    backgroundColor: token('background')
+  }
+
+  const cloneSection = (
+    titleText: string,
+    iconName: Glyph,
+    descriptionText: string | undefined,
+    content: ReturnType<typeof View>,
+    dimmed = false
+  ) => (
+    <View style={{ gap: 8, opacity: dimmed ? 0.55 : 1 }}>
+      <View style={{ gap: 2 }}>
+        <View class="gap-1.5 flex-row items-center">
+          <Icon name={iconName} size={13} tone="muted-foreground" />
+          <Text class="text-foreground font-semibold" style={{ fontSize: 12, lineHeight: 17 }}>
+            {titleText}
+          </Text>
+        </View>
+        <If when={Boolean(descriptionText)}>
+          <Caption text={descriptionText ?? ''} muted />
+        </If>
+      </View>
+      <View style={cardStyle}>{content}</View>
+    </View>
+  )
+
+  return (
+    <View testID="clone-form-dialog" class="flex-1">
+      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 20 }}>
+        {cloneSection(
+          t('remoteRepositoryDetails'),
+          'cloud-cog',
+          undefined,
+          <View style={{ gap: 12 }}>
+            <View class="gap-3 flex-row">
+              <View style={{ flex: 3, gap: 5, minWidth: 0 }}>
+                <Caption text={field('serverUrl')} strong />
+                <FieldInput
+                  id="field-serverUrl"
+                  label={field('serverUrl')}
+                  placeholder="lore://host:41337"
+                  mono
+                  value={serverUrl()}
+                  set={(v) => {
+                    serverUrl.set(v)
+                    validation.set('')
+                  }}
+                />
+              </View>
+              <View style={{ flex: 2, gap: 5, minWidth: 0 }}>
+                <Caption text={field('repositoryName')} strong />
+                <FieldInput
+                  id="field-repositoryName"
+                  label={field('repositoryName')}
+                  placeholder="project-name"
+                  value={repositoryName()}
+                  set={(v) => {
+                    repositoryName.set(v)
+                    if (!directoryCustomized()) directoryName.set(defaultCloneDirectoryName(v))
+                    validation.set('')
+                  }}
+                />
+              </View>
+            </View>
+
+            <If when={(accounts.value() ?? []).length > 0}>
+              <SectionDivider />
+              <View style={{ gap: 5 }}>
+                <Caption text={t('authenticationAccount')} strong />
+                <Choice
+                  id="field-userId"
+                  label={t('authenticationAccount')}
+                  value={userId() || 'auto'}
+                  options={[
+                    { value: 'auto', title: word('clearBinding') },
+                    ...(accounts.value() ?? []).map((acc) => ({
+                      value: acc.userId,
+                      title: `${acc.displayName || acc.userId} · ${acc.authUrl}`,
+                      key: authIdentityKey(acc)
+                    }))
+                  ]}
+                  onChange={(v) => userId.set(v === 'auto' ? '' : v)}
+                />
+              </View>
+            </If>
+          </View>
+        )}
+
+        {cloneSection(
+          t('targetParentDirectory'),
+          'folder-open',
+          t('newEmptyDirectoryUsedExisting_77cb'),
+          <View style={{ gap: 12 }}>
+            <View style={{ gap: 5 }}>
+              <Caption text={t('localDirectoryName')} strong />
+              <FieldInput
+                id="field-directoryName"
+                label={t('localDirectoryName')}
+                placeholder="project-name"
+                value={directoryName()}
+                set={(v) => {
+                  directoryCustomized.set(true)
+                  directoryName.set(v)
+                  validation.set('')
+                }}
+              />
+            </View>
+
+            <SectionDivider />
+
+            <View style={{ gap: 5 }}>
+              <Caption text={t('targetParentDirectory')} strong />
+              <View class="gap-2 flex-row items-center">
+                <View class="flex-1" style={{ minWidth: 0 }}>
+                  <FieldInput
+                    id="field-destinationParent"
+                    label={t('targetParentDirectory')}
+                    placeholder={t('notSelectedYet')}
+                    value={destinationParent()}
+                    readOnly
+                    mono
+                    set={() => {}}
+                  />
+                </View>
+                <Action
+                  id="choose-destinationParent"
+                  glyph="folder-open"
+                  label={t('choose')}
+                  onPress={() => void pickFolder((selected) => destinationParent.set(selected))}
+                />
+              </View>
+            </View>
+          </View>
+        )}
+
+        <View style={{ gap: 18 }}>
+          <View
+            testID="clone-advanced-toggle"
+            role="button"
+            focusable
+            accessibilityLabel={t('cloneAdvancedOptions')}
+            accessibilityState={{ expanded: advancedOpen() }}
+            class="gap-2.5 flex-row items-center"
+            style={{
+              paddingHorizontal: 14,
+              paddingVertical: 11,
+              borderWidth: 1,
+              borderColor: token('border'),
+              borderRadius: 6,
+              backgroundColor: token('subtle')
+            }}
+            hoverStyle={{ backgroundColor: token('hover') }}
+            onPress={() => advancedOpen.set(!advancedOpen())}
+          >
+            <Icon name={advancedOpen() ? 'chevron-down' : 'chevron-right'} size={14} tone="muted-foreground" />
+            <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
+              <Caption text={t('cloneAdvancedOptions')} strong />
+              <Caption text={t('cloneAdvancedOptionsDescription')} muted />
+            </View>
+          </View>
+
+          <If when={advancedOpen()}>
+            <View style={{ gap: 20 }}>
+              {cloneSection(
+                t('cloneTargetSpecifier'),
+                'git-branch',
+                t('cloneTargetSpecifierDescription'),
+                <View style={{ gap: 12 }}>
+                  <FieldInput
+                    id="field-targetRevision"
+                    label={t('cloneTargetSpecifier')}
+                    placeholder={t('cloneTargetSpecifierPlaceholder')}
+                    mono
+                    value={targetRevision()}
+                    set={(v) => targetRevision.set(v)}
+                  />
+
+                  <SectionDivider />
+
+                  <View style={{ gap: 5, opacity: bare() ? 0.55 : 1 }}>
+                    <Caption text={t('selectiveSyncRulesOptional')} strong />
+                    <View class="gap-2 flex-row items-center">
+                      <View class="flex-1" style={{ minWidth: 0 }}>
+                        <FieldInput
+                          id="field-viewPath"
+                          label={t('selectiveSyncRulesOptional')}
+                          placeholder={t('completeWorkspace')}
+                          value={viewPath()}
+                          readOnly
+                          mono
+                          set={() => {}}
+                        />
+                      </View>
+                      <If when={!!viewPath()}>
+                        <Action
+                          id="clear-viewPath"
+                          label={t('clear')}
+                          disabled={bare()}
+                          onPress={() => viewPath.set('')}
+                        />
+                      </If>
+                      <Action
+                        id="choose-viewPath"
+                        glyph="file"
+                        label={t('choose')}
+                        disabled={bare()}
+                        onPress={() => void pickViewFile()}
+                      />
+                    </View>
+                    <If when={bare()}>
+                      <Caption text={t('cloneBareDisablesMaterialization')} muted />
+                    </If>
+                  </View>
+                </View>
+              )}
+
+              {cloneSection(
+                t('useSharedStoreForClone'),
+                'database',
+                automaticSharedStore()
+                  ? t('sharedStoreAutomaticCloneHint')
+                  : matchingStore()
+                    ? fmt('status.sharedStoreUsage', {
+                        size: formatBytes(matchingStore()!.sizeBytes),
+                        count: matchingStore()!.fileCount
+                      })
+                    : t('sharedStoreDefaultLookupHint'),
+                <View style={{ gap: 12 }}>
+                  <Check
+                    id="field-useSharedStore"
+                    label={t('useSharedStoreForClone')}
+                    active={useSharedStore()}
+                    disabled={automaticSharedStore()}
+                    set={(flag) => {
+                      sharedStoreTouched.set(true)
+                      useSharedStore.set(flag)
+                    }}
+                  />
+                  <SectionDivider />
+                  <If when={useSharedStore()}>
+                    <View style={{ gap: 5 }}>
+                      <Caption text={t('cloneSharedStorePathOptional')} />
+                      <View class="gap-2 flex-row items-center">
+                        <View class="flex-1" style={{ minWidth: 0 }}>
+                          <FieldInput
+                            id="field-sharedStorePath"
+                            label={t('cloneSharedStorePathOptional')}
+                            placeholder={t('cloneSharedStorePathPlaceholder')}
+                            mono
+                            value={sharedStorePath()}
+                            set={(v) => sharedStorePath.set(v)}
+                          />
+                        </View>
+                        <Action
+                          id="choose-sharedStorePath"
+                          glyph="folder-open"
+                          label={t('choose')}
+                          onPress={() => void pickFolder((selected) => sharedStorePath.set(selected))}
+                        />
+                      </View>
+                      <Caption text={t('cloneSharedStorePathDescription')} muted />
+                      <Caption text={t('sharedStoreLimitHint')} muted />
+                    </View>
+                  </If>
+                  <If when={!useSharedStore()}>
+                    <View class="gap-3 flex-row">
+                      <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
+                        <Caption text={t('storeSizeMib')} />
+                        <FieldInput
+                          id="field-maxSizeMib"
+                          label={t('storeSizeMib')}
+                          placeholder="10240"
+                          mono
+                          value={maxSizeMib()}
+                          set={(v) => {
+                            maxSizeMib.set(v)
+                            validation.set('')
+                          }}
+                        />
+                      </View>
+                      <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
+                        <Caption text={t('storeCapacity')} />
+                        <FieldInput
+                          id="field-maxCapacity"
+                          label={t('storeCapacity')}
+                          placeholder="2000000"
+                          mono
+                          value={maxCapacity()}
+                          set={(v) => {
+                            maxCapacity.set(v)
+                            validation.set('')
+                          }}
+                        />
+                      </View>
+                    </View>
+                    <If when={!limitsValid()}>
+                      <Text style={{ fontSize: 11, color: token('destructive') }}>{t('storeLimitInvalid')}</Text>
+                    </If>
+                  </If>
+                </View>
+              )}
+
+              {cloneSection(
+                t('cloneAdvancedModes'),
+                'sliders-horizontal',
+                t('cloneAdvancedModesDescription'),
+                <View style={{ gap: 12 }}>
+                  <Check
+                    id="field-bare"
+                    label={t('cloneBare')}
+                    hint={t('cloneBareDescription')}
+                    active={bare()}
+                    set={(flag) => bare.set(flag)}
+                  />
+                  <Check
+                    id="field-directFileWrite"
+                    label={t('cloneDirectFileWrite')}
+                    hint={bare() ? t('cloneBareDisablesMaterialization') : t('cloneDirectFileWriteDescription')}
+                    active={directFileWrite()}
+                    disabled={bare()}
+                    set={(flag) => directFileWrite.set(flag)}
+                  />
+                  <SectionDivider />
+                  <View style={{ gap: 8, opacity: bare() ? 0.55 : 1 }}>
+                    <View class="gap-1.5 flex-row items-center">
+                      <Icon name="layers" size={13} tone="muted-foreground" />
+                      <Caption text={t('cloneInitialLayer')} strong />
+                    </View>
+                    <View class="gap-3 flex-row">
+                      <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
+                        <Caption text={t('cloneLayerRepository')} />
+                        <FieldInput
+                          id="field-layerRepository"
+                          label={t('cloneLayerRepository')}
+                          placeholder={t('cloneLayerRepositoryPlaceholder')}
+                          readOnly={bare()}
+                          value={layerRepository()}
+                          set={(v) => layerRepository.set(v)}
+                        />
+                      </View>
+                      <View class="flex-1" style={{ gap: 5, minWidth: 0 }}>
+                        <Caption text={t('cloneLayerMetadataKey')} />
+                        <FieldInput
+                          id="field-layerMetadataKey"
+                          label={t('cloneLayerMetadataKey')}
+                          placeholder={t('cloneLayerMetadataKeyPlaceholder')}
+                          readOnly={bare() || !layerRepository().trim()}
+                          value={layerMetadataKey()}
+                          set={(v) => layerMetadataKey.set(v)}
+                        />
+                      </View>
+                    </View>
+                    <Caption
+                      text={
+                        bare()
+                          ? t('cloneBareDisablesMaterialization')
+                          : !layerRepository().trim()
+                            ? t('cloneLayerRepositoryRequired')
+                            : t('cloneInitialLayerDescription')
+                      }
+                      muted
+                    />
+                  </View>
+                </View>
+              )}
+
+              {cloneSection(
+                t('dependencyDrivenClone'),
+                'network',
+                bare() ? t('cloneBareDisablesMaterialization') : t('dependencyDrivenCloneDescription'),
+                <View style={{ gap: 12 }}>
+                  <View style={{ gap: 5 }}>
+                    <Caption text={t('dependencyRootFilesOptional')} />
+                    <FieldInput
+                      id="field-dependencyRootFiles"
+                      label={t('dependencyRootFilesOptional')}
+                      placeholder={'Content/Maps/World.umap\nContent/Characters/Hero.uasset'}
+                      mono
+                      multi
+                      height={64}
+                      readOnly={bare()}
+                      value={dependencyRootFiles()}
+                      set={(v) => dependencyRootFiles.set(v)}
+                    />
+                  </View>
+                  <View class="gap-3 flex-row">
+                    <View class="flex-1" style={{ gap: 5, minWidth: 0, opacity: depDisabled() ? 0.55 : 1 }}>
+                      <Caption text={t('dependencyTagsOptional')} />
+                      <FieldInput
+                        id="field-dependencyTags"
+                        label={t('dependencyTagsOptional')}
+                        placeholder="runtime, high-resolution"
+                        mono
+                        readOnly={depDisabled()}
+                        value={dependencyTags()}
+                        set={(v) => dependencyTags.set(v)}
+                      />
+                    </View>
+                    <View style={{ width: 132, gap: 5, opacity: depDepthDisabled() ? 0.55 : 1 }}>
+                      <Caption text={t('dependencyDepthLimit')} />
+                      <FieldInput
+                        id="field-dependencyDepthLimit"
+                        label={t('dependencyDepthLimit')}
+                        placeholder="0"
+                        mono
+                        readOnly={depDepthDisabled()}
+                        value={dependencyDepthLimit()}
+                        set={(v) => {
+                          dependencyDepthLimit.set(v)
+                          validation.set('')
+                        }}
+                      />
+                    </View>
+                  </View>
+                  <Check
+                    id="field-dependencyRecursive"
+                    label={t('includeTransitiveDependencies')}
+                    hint={
+                      bare()
+                        ? t('cloneBareDisablesMaterialization')
+                        : !hasDepRoots()
+                          ? t('dependencyOptionRequiresRootFiles')
+                          : undefined
+                    }
+                    active={dependencyRecursive()}
+                    disabled={depDisabled()}
+                    set={(flag) => dependencyRecursive.set(flag)}
+                  />
+                </View>,
+                bare()
+              )}
+            </View>
+          </If>
+        </View>
+
+        <If when={pickerError()}>
+          <Text style={{ fontSize: 12, color: token('destructive') }}>{t('nativeChooseFailed')}</Text>
+        </If>
+        <If when={validation()}>
+          <Text style={{ fontSize: 12, color: token('destructive') }}>{word('required') + ' · ' + validation()}</Text>
+        </If>
+      </Scroll>
+
+      <View
+        class="gap-2 flex-row items-center justify-end"
+        style={{
+          paddingHorizontal: 18,
+          paddingVertical: 12,
+          borderTopWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('subtle')
+        }}
+      >
+        <Action id="cancel-form" label={word('cancel')} onPress={() => desk.popup.set(null)} />
+        <Action
+          id="submit-form"
+          primary
+          glyph="download"
+          label={t('startClone')}
+          disabled={!!desk.busy()}
           onPress={() => void submit()}
         />
       </View>

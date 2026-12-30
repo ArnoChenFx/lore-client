@@ -45,9 +45,9 @@ for an exact Revision, View, Bare mode, Layer, Shared Store, or dependency closu
 
 ## Explore the workspace
 
-![Lore Client History in the default compact layout](../../img/lore-client-revision-history-dark.png)
+![Lore Client History in the default compact layout](../../img/lore-client-history-en.png)
 
-- The toolbar shows the current repository and branch, Sync, Push, Command, Search, server access and Client Settings.
+- The toolbar shows the current repository and branch, Sync, Push, open project directory, Search, server browser, and Client Settings. Open the Command Palette anytime with `Ctrl+P` (`⌘P` on macOS) or from **View → Open Command Palette**.
 - Choose **Browse** for local files, **History** for revisions or **Changes** to prepare a commit.
 - Choose **View → Show branches and tags sidebar** to pin both trees on the left. The sidebar starts hidden.
 - The right pane shows the file preview, revision details or local diff for the current view.
@@ -61,7 +61,7 @@ support dragging, keyboard adjustment, and double-click reset. Sizes are remembe
 2. Select files. Click for one item, Ctrl/Cmd-click to toggle, and Shift-click for a range.
 3. Double-click an unstaged item, press Enter, click its `+`, or use **Stage all**.
 4. Inspect the real Diff on the right.
-5. Enter a message under **Create Revision**.
+5. Enter a message under **Create Revision**, optionally check **Push** to push immediately after committing.
 6. Verify the displayed identity and click **Create Revision**.
 
 Identity resolution is repository identity first, Client Settings default second, and a

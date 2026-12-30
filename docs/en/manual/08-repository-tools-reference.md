@@ -1,12 +1,11 @@
 # Repository Settings Reference
 
-Open **Repository → Settings** for vertical navigation and an independently scrolling content area. Manage accounts in [Client Settings](09-client-settings-reference.md#2-accounts).
-Arrow keys, Home, and End move focus and selection. **Refresh** reloads repository state;
-relevant controls are disabled during writes.
+Open **Repository → Settings** for vertical navigation across the repository sections and an independently scrolling content area. Manage accounts in [Client Settings](09-client-settings-reference.md#2-accounts).
+Arrow keys, Home, and End move focus and selection; relevant controls are disabled during writes.
 
-![Lore Client Repository Settings Dependencies page in English](../../img/lore-client-repository-tools-dependencies-en.png)
+![Lore Client Repository Settings Configuration page in English](../../img/lore-client-repository-settings-en.png)
 
-_The Dependencies section combines parameterized queries, exact edge management, and an interactive graph._
+_Repository Settings groups Configuration, Selective Sync View, Composition (Layers & Links), Dependencies, Collaborative Locks, Branch Collaboration, Revision Recovery, Metadata, and Maintenance & Diagnostics._
 
 ## 1. Configuration
 
@@ -77,7 +76,11 @@ Shown when the repository has a saved Lore server address.
 | **Preview impact** | Requires a current Revision | Read-only calculation against exact history. |
 | **Apply View** | Changed rules, matching valid preview, clean workspace | Saves rules and safely reconciles the complete workspace. |
 
-## 3. Layers
+## 3. Composition (Layers & Links)
+
+Layers and Links are managed together under **Layers & Links**, with independent lists, forms, and write actions.
+
+### Layers
 
 | Parameter | Input | Exact effect |
 | --- | --- | --- |
@@ -95,7 +98,7 @@ Revision data.
 If the Layer still carries uncommitted staged work or local modifications, Lore refuses
 the removal and explains why; commit or discard those changes first, then retry.
 
-## 4. Links
+### Links
 
 | Parameter | Input/default | Exact effect |
 | --- | --- | --- |
@@ -112,7 +115,11 @@ Create, pin update, and removal are staged. **Edit Pin** does not commit automat
 Lore refuses a removal that would destroy uncommitted local edits inside the link, and
 explains why.
 
-## 5. Dependencies
+## 4. Dependencies
+
+![Lore Client Repository Settings Dependencies page in English](../../img/lore-client-dependencies-en.png)
+
+_The Dependencies section combines parameterized queries, exact edge management, and an interactive graph._
 
 ### Inspect a closure
 
@@ -125,8 +132,8 @@ explains why.
 | **Show reverse dependencies** | Off | Changes “what roots require” to “what requires the roots.” |
 | **Query state** | Current staged state automatically | Uses the current Revision as its baseline and overlays staged dependency metadata. Add/remove refreshes immediately, without requiring a new Revision. |
 
-**Query Dependencies** is read-only. **Dependency-driven Sync** changes materialized
-workspace content after confirmation.
+**Query Dependencies** is read-only. **Dependency-driven Sync** updates materialized
+workspace content directly.
 
 ### Add an edge
 
@@ -139,7 +146,7 @@ workspace content after confirmation.
 
 The graph supports pan, zoom, fit, node-to-editor actions, and exact edge deletion.
 
-## 6. Collaborative Locks
+## 5. Collaborative Locks
 
 | Parameter/status | Exact effect |
 | --- | --- |
@@ -151,7 +158,7 @@ The graph supports pan, zoom, fit, node-to-editor actions, and exact edge deleti
 | **Acquire** | Registers advisory intent for the exact path. |
 | **Release** | Releases the current identity’s exact-path lock. |
 
-## 7. Branch Collaboration
+## 6. Branch Collaboration
 
 | Parameter/status | Exact effect |
 | --- | --- |
@@ -178,7 +185,7 @@ Branch Diff parameters:
 - Changes display action and auto-merge status; Conflicts preview source/target actions.
   **Compare Branches** never runs Merge.
 
-## 8. Revision Recovery
+## 7. Revision Recovery
 
 | Parameter/output | Exact effect |
 | --- | --- |
@@ -205,7 +212,7 @@ locates and inspects without Checkout.
 
 All are high-impact and confirm targets/effects.
 
-## 9. Metadata
+## 8. Metadata
 
 | Parameter | Input/default | Exact effect |
 | --- | --- | --- |
@@ -219,7 +226,18 @@ All are high-impact and confirm targets/effects.
 Complete parameters auto-load; **Read metadata** retries. The table shows key, type, and
 value and has no editing action.
 
-## 10. Advanced Diagnostics
+## 9. Maintenance & Diagnostics
+
+Maintenance actions and advanced diagnostics are consolidated into one section.
+
+### Maintenance
+
+| Action | Parameters/scope | Purpose | Risk |
+| --- | --- | --- | --- |
+| **Start verification** | No parameters; current repository | Check local objects, pointers, and workspace state. | Read-only; use Repository State Verification below for path/Heal. |
+| **Run GC** | No parameters; current local Store | Reclaim locally unreferenced content. | May remove reusable offline cache, but never remote Revisions. |
+
+For repair, prefer the verify-then-Heal flow below. GC is not a general repository repair command.
 
 ### Repository state verification
 
@@ -254,16 +272,6 @@ unknown. Verify Fragment is read-only and does not automatically Heal.
 | **stale** | The failure reason comes from Lore and is shown as reported rather than guessed: path no longer exists, superseded by another Instance at that path, no checkout at that path, registration metadata missing or unreadable, or an unknown reason (new codes are never relabelled as a known one). Verify disk before pruning. |
 | **Update current Instance path** | Re-registers only the currently open Instance. |
 | **Prune stale Instances** | Removes listed stale metadata records after confirmation. |
-| **Clone Instance** | Copies the current Instance into a new, independent working directory on the same Shared Store, keeping its revision, branch, and staged state. Choose an existing parent folder and a new single-level folder name; the destination must not exist yet. **Preview** asks Lore how the clone would be made without writing anything. **Clone…** previews again, shows the method in the confirmation, then runs. Where the volume can share data blocks (ReFS or Dev Drive on Windows; APFS, Btrfs, XFS, bcachefs) the clone takes almost no extra space. Elsewhere Lore refuses it unless **Allow copying** is on and the volume has room. Only Instances that use a Shared Store can be cloned. While the clone runs, other Lore commands on the same Shared Store wait. A failed clone removes what it copied. |
-
-## 11. Maintenance
-
-| Action | Parameters/scope | Purpose | Risk |
-| --- | --- | --- | --- |
-| **Start verification** | No parameters; current repository | Check local objects, pointers, and workspace state. | Read-only; use Advanced Diagnostics for path/Heal. |
-| **Run GC** | No parameters; current local Store | Reclaim locally unreferenced content. | May remove reusable offline cache, but never remote Revisions. |
-
-For repair, prefer Advanced Diagnostics’ verify-then-Heal flow. GC is not a general
-repository repair command.
+| **Clone Instance** | Copies the current Instance into a new, independent working directory on the same Shared Store, keeping its revision, branch, and staged state. Choose an existing parent folder and a new single-level folder name; the destination must not exist yet. **Preview** asks Lore how the clone would be made without writing anything, then **Start Instance Clone** runs directly after preview. Where the volume can share data blocks (ReFS or Dev Drive on Windows; APFS, Btrfs, XFS, bcachefs) the clone takes almost no extra space. Elsewhere Lore refuses it unless **Allow copying** is on and the volume has room. Only Instances that use a Shared Store can be cloned. While the clone runs, other Lore commands on the same Shared Store wait. A failed clone removes what it copied. |
 
 [Previous: Clone](07-clone-page-reference.md) · [Next: Client Settings](09-client-settings-reference.md)

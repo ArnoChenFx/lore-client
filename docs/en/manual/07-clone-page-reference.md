@@ -2,7 +2,7 @@
 
 Choose **Current repository → Add → Browse or clone remote repositories…** and select a repository. Confirm the local directory name and choose a target parent directory. Expand **Advanced options** to choose a branch, revision or subset of files.
 
-![Lore Client Clone page with Advanced options in English](../../img/lore-client-clone-advanced-en.png)
+![Lore Client Clone dialog in English](../../img/lore-client-clone-en.png)
 
 _Advanced options for a sample repository. The clone action stays disabled until you choose a parent directory._
 

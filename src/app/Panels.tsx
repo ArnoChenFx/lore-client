@@ -27,7 +27,16 @@ import { Action, Note, type UI } from '../ui/ui'
 import { DependencyView } from '../views/DependencyView'
 import { useRead } from '../views/Preview'
 import type { Word, Popup } from './desk'
-import { BranchCreateForm, Details, FileMergeabilityForm, FormPanel, LockFilesForm, ResultRows, TagForm } from './Forms'
+import {
+  BranchCreateForm,
+  CloneForm,
+  Details,
+  FileMergeabilityForm,
+  FormPanel,
+  LockFilesForm,
+  ResultRows,
+  TagForm
+} from './Forms'
 import { FileLog, ObjectActions } from './Objects'
 import { ServerDialog } from './ServerDialog'
 
@@ -345,6 +354,7 @@ function Body(p: { ui: UI; panel: Popup }) {
   if (panel.kind === 'update') return <UpdatePanel ui={p.ui} />
   if (panel.kind === 'form') {
     if (panel.form.command === 'lore_repository_list') return <ServerDialog ui={p.ui} form={panel.form} />
+    if (panel.form.command === 'lore_repository_clone') return <CloneForm ui={p.ui} form={panel.form} />
     if (panel.form.command === 'lore_branch_create_from') return <BranchCreateForm ui={p.ui} form={panel.form} />
     if (panel.form.command === 'lore_tag_create' || panel.form.command === 'lore_tag_update') {
       return <TagForm ui={p.ui} form={panel.form} />
@@ -534,283 +544,314 @@ function Body(p: { ui: UI; panel: Popup }) {
   return <Note text={word('about')} />
 }
 
+interface PanelChrome {
+  title: string
+  width: number
+  height?: number | `${number}%`
+  maxHeight: number | `${number}%`
+  wide: boolean
+  icon?: Glyph
+  eyebrow?: string
+  flushBody: boolean
+  bareHeader?: boolean
+}
+
+/** 统一描述每种弹层的标题、尺寸、头部风格与内边距，避免在 JSX 中散落多层三元表达式。 */
+function describePanel(ui: UI, panel: Popup): PanelChrome {
+  const { desk, word, command, t, fmt, updater } = ui
+  const hasUpdateNotes = Boolean(updater.state().update?.notes?.trim())
+
+  if (panel.kind === 'commands' || panel.kind === 'search') {
+    return {
+      title: word(panel.kind),
+      width: 560,
+      height: 494,
+      maxHeight: 800,
+      wide: false,
+      flushBody: true,
+      bareHeader: true
+    }
+  }
+
+  if (panel.kind === 'form') {
+    const op = panel.form.command
+    if (op === 'lore_repository_list') {
+      return {
+        title: t('serverRepositories'),
+        width: 610,
+        height: 580,
+        maxHeight: 680,
+        wide: true,
+        icon: 'cloud-cog',
+        eyebrow: word('remoteMark'),
+        flushBody: true
+      }
+    }
+    if (op === 'lore_repository_clone') {
+      const repoName =
+        typeof panel.form.values.repositoryName === 'string' ? panel.form.values.repositoryName.trim() : ''
+      return {
+        title: repoName ? fmt('status.cloneRepositoryName', { name: repoName }) : command(op),
+        width: 660,
+        height: 640,
+        maxHeight: '92%',
+        wide: true,
+        icon: 'download',
+        eyebrow: 'LORE CLONE',
+        flushBody: true
+      }
+    }
+    if (op === 'lore_push') {
+      return { title: command(op), width: 460, maxHeight: 800, wide: false, flushBody: false }
+    }
+    if (op === 'lore_branch_create_from') {
+      return {
+        title: t('newBranch'),
+        width: 500,
+        maxHeight: 800,
+        wide: true,
+        icon: 'git-branch',
+        eyebrow: t('pointer').toUpperCase(),
+        flushBody: true
+      }
+    }
+    if (op === 'lore_tag_create' || op === 'lore_tag_update') {
+      return {
+        title: t(op === 'lore_tag_update' ? 'editTag' : 'newTag'),
+        width: 520,
+        maxHeight: 800,
+        wide: true,
+        icon: 'tags',
+        eyebrow: t('repositorySharedMetadata').toUpperCase(),
+        flushBody: true
+      }
+    }
+    if (op === 'lore_file_unmergeable_set') {
+      return {
+        title: t('setFileUnmergeable'),
+        width: 500,
+        maxHeight: 800,
+        wide: true,
+        icon: 'git-merge',
+        eyebrow: t('workspace').toUpperCase(),
+        flushBody: true
+      }
+    }
+    if (op === 'lore_lock_file_acquire' || op === 'lore_lock_file_release') {
+      return {
+        title: command(op),
+        width: 500,
+        maxHeight: 800,
+        wide: true,
+        icon: 'lock-keyhole',
+        eyebrow: t('collaborativeLocks').toUpperCase(),
+        flushBody: true
+      }
+    }
+    return { title: command(op), width: 630, height: 534, maxHeight: 800, wide: false, flushBody: false }
+  }
+
+  switch (panel.kind) {
+    case 'settings':
+      return {
+        title: word('settings'),
+        width: 920,
+        height: 670,
+        maxHeight: '95%',
+        wide: true,
+        icon: 'settings-2',
+        eyebrow: word('clientMark'),
+        flushBody: true
+      }
+    case 'tools':
+      return {
+        title: t('repositorySettings'),
+        width: Math.min(960, desk.width() - 64),
+        height: '93.5%',
+        maxHeight: 700,
+        wide: true,
+        icon: 'database',
+        eyebrow: word('toolMark'),
+        flushBody: true
+      }
+    case 'graph':
+      return {
+        title: t('dependencyGraphCanvas'),
+        width: 948,
+        height: 608,
+        maxHeight: 800,
+        wide: false,
+        flushBody: false
+      }
+    case 'references':
+      return { title: word('actions'), width: 370, height: 534, maxHeight: 800, wide: false, flushBody: false }
+    case 'log':
+      return { title: word('historyForFile'), width: 630, height: 534, maxHeight: 800, wide: false, flushBody: false }
+    case 'tagDetails':
+      return { title: t('viewTagDetails'), width: 480, height: 360, maxHeight: 800, wide: false, flushBody: false }
+    case 'result':
+      return { title: command(panel.command), width: 630, height: 534, maxHeight: 800, wide: false, flushBody: false }
+    case 'confirm':
+      return {
+        title: command(panel.action.command),
+        width: 630,
+        height: 534,
+        maxHeight: 800,
+        wide: false,
+        flushBody: false
+      }
+    case 'activity':
+      return {
+        title: word('operations'),
+        width: 630,
+        height: 534,
+        maxHeight: 800,
+        wide: true,
+        icon: 'activity',
+        eyebrow: t('session').toUpperCase(),
+        flushBody: false
+      }
+    case 'about':
+      return {
+        title: appInfo().name || word('about'),
+        width: 490,
+        maxHeight: 800,
+        wide: true,
+        icon: 'panels-top-left',
+        eyebrow: word('about').toUpperCase(),
+        flushBody: true
+      }
+    case 'update':
+      return {
+        title: updater.state().update ? t('applicationUpdateAvailable') : t('applicationUpdates'),
+        width: 520,
+        height: hasUpdateNotes ? 480 : undefined,
+        maxHeight: 800,
+        wide: true,
+        icon: 'refresh-cw',
+        eyebrow: t('updateSectionLabel').toUpperCase(),
+        flushBody: true
+      }
+  }
+}
+
 export function Panels(p: { ui: UI }) {
-  const { desk, word, command } = p.ui
-  const searchPanel = (panel: Popup) => panel.kind === 'commands' || panel.kind === 'search'
-  const serverPanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_repository_list'
-  const pushPanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_push'
-  const branchCreatePanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_branch_create_from'
-  const tagPanel = (panel: Popup) =>
-    panel.kind === 'form' && (panel.form.command === 'lore_tag_create' || panel.form.command === 'lore_tag_update')
-  const mergeabilityPanel = (panel: Popup) =>
-    panel.kind === 'form' && panel.form.command === 'lore_file_unmergeable_set'
-  const lockFilesPanel = (panel: Popup) =>
-    panel.kind === 'form' &&
-    (panel.form.command === 'lore_lock_file_acquire' || panel.form.command === 'lore_lock_file_release')
+  const { desk, word } = p.ui
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
-  const hasUpdateNotes = () => Boolean(p.ui.updater.state().update?.notes?.trim())
-  const autoHeightPanel = (panel: Popup) =>
-    panel.kind === 'about' ||
-    pushPanel(panel) ||
-    branchCreatePanel(panel) ||
-    tagPanel(panel) ||
-    mergeabilityPanel(panel) ||
-    lockFilesPanel(panel) ||
-    (panel.kind === 'update' && !hasUpdateNotes())
-  const wide = (panel: Popup) =>
-    panel.kind === 'settings' ||
-    panel.kind === 'tools' ||
-    panel.kind === 'about' ||
-    panel.kind === 'update' ||
-    panel.kind === 'activity' ||
-    serverPanel(panel) ||
-    branchCreatePanel(panel) ||
-    tagPanel(panel) ||
-    mergeabilityPanel(panel) ||
-    lockFilesPanel(panel)
   // 原生对话框栈只允许最上方接收输入。保留下层的组件实例，取消确认才不会丢失草稿、选区和滚动位置。
   const panels = computed(() => {
     const top = desk.popup()
     if (!top) return []
     return top.kind === 'confirm' && top.parent ? [top.parent, top] : [top]
   })
-  function title(panel: Popup) {
-    switch (panel.kind) {
-      case 'tools':
-        return p.ui.t('repositorySettings')
-      case 'graph':
-        return p.ui.t('dependencyGraphCanvas')
-      case 'form':
-        return serverPanel(panel)
-          ? p.ui.t('serverRepositories')
-          : branchCreatePanel(panel)
-            ? p.ui.t('newBranch')
-            : tagPanel(panel)
-              ? p.ui.t(panel.form.command === 'lore_tag_update' ? 'editTag' : 'newTag')
-              : mergeabilityPanel(panel)
-                ? p.ui.t('setFileUnmergeable')
-                : command(panel.form.command)
-      case 'references':
-        return word('actions')
-      case 'log':
-        return word('historyForFile')
-      case 'tagDetails':
-        return p.ui.t('viewTagDetails')
-      case 'result':
-        return command(panel.command)
-      case 'confirm':
-        return command(panel.action.command)
-      case 'activity':
-        return word('operations')
-      case 'about':
-        return appInfo().name || word('about')
-      case 'update':
-        return p.ui.updater.state().update ? p.ui.t('applicationUpdateAvailable') : p.ui.t('applicationUpdates')
-      default:
-        return word(panel.kind)
-    }
-  }
   return (
     <View style={{ width: 0, height: 0 }}>
       <Each of={panels()}>
-        {(panel) => (
-          <If
-            when={pointerPanel(panel())}
-            else={
-              <Dialog
-                open
-                animation={reduceMotion() ? 'none' : 'fade'}
-                closeOnEscape
-                closeOnBackdropPress
-                onCancel={() => desk.closePanel(panel())}
-                onOpenChange={(event) => {
-                  if (!event.open) desk.closePanel(panel())
-                }}
-                backdropTestID="dialog-backdrop"
-                accessibilityLabel={title(panel())}
-                style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
-                backdropStyle={{ backgroundColor: token('overlay'), backdropFilter: 'blur(4px)' }}
-              >
-                <View style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-                  <View
-                    testID="dialog-dismiss-surface"
-                    style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
-                    onPress={() => desk.closePanel(panel())}
-                  />
-                  <View
-                    testID="dialog-body"
-                    style={{
-                      backgroundColor: token('sheet'),
-                      borderWidth: 1,
-                      borderColor: token('lineStrong'),
-                      borderRadius: 7,
-                      overflow: 'hidden',
-                      width: searchPanel(panel())
-                        ? 560
-                        : serverPanel(panel())
-                          ? 610
-                          : panel().kind === 'settings'
-                            ? 920
-                            : panel().kind === 'tools'
-                              ? Math.min(960, desk.width() - 64)
-                              : panel().kind === 'graph'
-                                ? 948
-                                : panel().kind === 'references'
-                                  ? 370
-                                  : pushPanel(panel())
-                                    ? 460
-                                    : branchCreatePanel(panel()) ||
-                                        mergeabilityPanel(panel()) ||
-                                        lockFilesPanel(panel())
-                                      ? 500
-                                      : tagPanel(panel())
-                                        ? 520
-                                        : panel().kind === 'about'
-                                          ? 490
-                                          : panel().kind === 'update'
-                                            ? 520
-                                            : panel().kind === 'tagDetails'
-                                              ? 480
-                                              : 630,
-                      height: autoHeightPanel(panel())
-                        ? undefined
-                        : searchPanel(panel())
-                          ? 494
-                          : serverPanel(panel())
-                            ? 580
-                            : panel().kind === 'settings'
-                              ? 670
-                              : panel().kind === 'tools'
-                                ? '93.5%'
-                                : panel().kind === 'graph'
-                                  ? 608
-                                  : panel().kind === 'tagDetails'
-                                    ? 360
-                                    : panel().kind === 'update'
-                                      ? 480
-                                      : 534,
-                      maxHeight:
-                        panel().kind === 'settings'
-                          ? '95%'
-                          : panel().kind === 'tools'
-                            ? 700
-                            : serverPanel(panel())
-                              ? 680
-                              : 800
-                    }}
-                  >
-                    <If when={!searchPanel(panel())}>
-                      <View
-                        class="gap-3 flex-row items-center"
-                        style={{
-                          height: wide(panel()) ? 64 : 48,
-                          paddingHorizontal: 14,
-                          borderBottomWidth: 1,
-                          borderColor: token('border')
-                        }}
-                      >
-                        <If when={wide(panel())}>
-                          <View
-                            class="items-center justify-center"
-                            style={{
-                              height: 36,
-                              width: 36,
-                              borderRadius: 5,
-                              backgroundColor: token('secondary'),
-                              borderWidth: 1,
-                              borderColor: token('lineStrong')
-                            }}
-                          >
-                            <Icon
-                              name={
-                                serverPanel(panel())
-                                  ? 'cloud-cog'
-                                  : branchCreatePanel(panel())
-                                    ? 'git-branch'
-                                    : tagPanel(panel())
-                                      ? 'tags'
-                                      : mergeabilityPanel(panel())
-                                        ? 'git-merge'
-                                        : lockFilesPanel(panel())
-                                          ? 'lock-keyhole'
-                                          : panel().kind === 'settings'
-                                            ? 'settings-2'
-                                            : panel().kind === 'tools'
-                                              ? 'database'
-                                              : panel().kind === 'activity'
-                                                ? 'activity'
-                                                : panel().kind === 'update'
-                                                  ? 'refresh-cw'
-                                                  : 'panels-top-left'
-                              }
-                              size={18}
-                            />
-                          </View>
-                        </If>
-                        <View class="flex-1">
-                          <If when={wide(panel())}>
-                            <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
-                              {serverPanel(panel())
-                                ? p.ui.word('remoteMark')
-                                : branchCreatePanel(panel())
-                                  ? p.ui.t('pointer').toUpperCase()
-                                  : tagPanel(panel())
-                                    ? p.ui.t('repositorySharedMetadata').toUpperCase()
-                                    : mergeabilityPanel(panel())
-                                      ? p.ui.t('workspace').toUpperCase()
-                                      : lockFilesPanel(panel())
-                                        ? p.ui.t('collaborativeLocks').toUpperCase()
-                                        : panel().kind === 'settings'
-                                          ? p.ui.word('clientMark')
-                                          : panel().kind === 'tools'
-                                            ? p.ui.word('toolMark')
-                                            : panel().kind === 'activity'
-                                              ? p.ui.t('session').toUpperCase()
-                                              : panel().kind === 'update'
-                                                ? p.ui.t('updateSectionLabel').toUpperCase()
-                                                : p.ui.word('about').toUpperCase()}
-                            </Text>
-                          </If>
-                          <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
-                            {title(panel())}
-                          </Text>
-                        </View>
-                        <Tool
-                          id="close-panel"
-                          icon="x"
-                          label={p.ui.t('close')}
-                          onPress={() => desk.closePanel(panel())}
-                        />
-                      </View>
-                    </If>
+        {(panel) => {
+          const chrome = () => describePanel(p.ui, panel())
+          return (
+            <If
+              when={pointerPanel(panel())}
+              else={
+                <Dialog
+                  open
+                  animation={reduceMotion() ? 'none' : 'fade'}
+                  closeOnEscape
+                  closeOnBackdropPress
+                  onCancel={() => desk.closePanel(panel())}
+                  onOpenChange={(event) => {
+                    if (!event.open) desk.closePanel(panel())
+                  }}
+                  backdropTestID="dialog-backdrop"
+                  accessibilityLabel={chrome().title}
+                  style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}
+                  backdropStyle={{ backgroundColor: token('overlay'), backdropFilter: 'blur(4px)' }}
+                >
+                  <View style={{ width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
                     <View
+                      testID="dialog-dismiss-surface"
+                      style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
+                      onPress={() => desk.closePanel(panel())}
+                    />
+                    <View
+                      testID="dialog-body"
                       style={{
-                        flex: autoHeightPanel(panel()) ? undefined : 1,
-                        padding:
-                          panel().kind === 'settings' ||
-                          panel().kind === 'tools' ||
-                          panel().kind === 'about' ||
-                          panel().kind === 'update' ||
-                          branchCreatePanel(panel()) ||
-                          tagPanel(panel()) ||
-                          mergeabilityPanel(panel()) ||
-                          lockFilesPanel(panel()) ||
-                          searchPanel(panel()) ||
-                          serverPanel(panel())
-                            ? 0
-                            : 16
+                        backgroundColor: token('sheet'),
+                        borderWidth: 1,
+                        borderColor: token('lineStrong'),
+                        borderRadius: 7,
+                        overflow: 'hidden',
+                        width: chrome().width,
+                        height: chrome().height,
+                        maxHeight: chrome().maxHeight
                       }}
                     >
-                      <Body ui={p.ui} panel={panel()} />
+                      <If when={!chrome().bareHeader}>
+                        <View
+                          class="gap-3 flex-row items-center"
+                          style={{
+                            height: chrome().wide ? 64 : 48,
+                            paddingHorizontal: 14,
+                            borderBottomWidth: 1,
+                            borderColor: token('border')
+                          }}
+                        >
+                          <If when={chrome().wide ? chrome().icon : undefined}>
+                            {(iconName) => (
+                              <View
+                                class="items-center justify-center"
+                                style={{
+                                  height: 36,
+                                  width: 36,
+                                  borderRadius: 5,
+                                  backgroundColor: token('secondary'),
+                                  borderWidth: 1,
+                                  borderColor: token('lineStrong')
+                                }}
+                              >
+                                <Icon name={iconName()} size={18} />
+                              </View>
+                            )}
+                          </If>
+                          <View class="flex-1">
+                            <If when={chrome().wide ? chrome().eyebrow : undefined}>
+                              {(eyebrowText) => (
+                                <Text
+                                  style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}
+                                >
+                                  {eyebrowText()}
+                                </Text>
+                              )}
+                            </If>
+                            <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
+                              {chrome().title}
+                            </Text>
+                          </View>
+                          <Tool
+                            id="close-panel"
+                            icon="x"
+                            label={p.ui.t('close')}
+                            onPress={() => desk.closePanel(panel())}
+                          />
+                        </View>
+                      </If>
+                      <View
+                        style={{
+                          flex: chrome().height === undefined ? undefined : 1,
+                          padding: chrome().flushBody ? 0 : 16
+                        }}
+                      >
+                        <Body ui={p.ui} panel={panel()} />
+                      </View>
                     </View>
                   </View>
-                </View>
-              </Dialog>
-            }
-          >
-            {(item) => <ObjectActions ui={p.ui} target={item().target} point={item().point} align={item().align} />}
-          </If>
-        )}
+                </Dialog>
+              }
+            >
+              {(item) => <ObjectActions ui={p.ui} target={item().target} point={item().point} align={item().align} />}
+            </If>
+          )
+        }}
       </Each>
       <If when={desk.authUrl()}>
         {(prompt) => (

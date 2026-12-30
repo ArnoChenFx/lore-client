@@ -21,7 +21,7 @@ Client Settings chapters as parameter references.
 7. [Clone Page Reference](07-clone-page-reference.md): every basic and advanced Clone
    parameter and the combinations that are intentionally unavailable.
 8. [Repository Settings Reference](08-repository-tools-reference.md): controls, parameters,
-   prerequisites, and risks for all 11 sections.
+   prerequisites, and risks for every repository settings section.
 9. [Client Settings Reference](09-client-settings-reference.md): theme, language, accounts, identity,
    external tools, Shared Store, layout, and updates.
 10. [Troubleshooting and Safety Boundaries](10-troubleshooting-and-safety.md): offline use,

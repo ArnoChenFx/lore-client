@@ -1,25 +1,38 @@
 # Client Settings Reference
 
-Client Settings has General, Accounts, Commit Identity, Integrations, Storage, and
-Maintenance. Most changes apply and persist immediately without a Save button.
+Client Settings includes **General**, **Accounts**, **Integrations**, **Storage**, and
+**Maintenance**. Each section is organized into clear cards, and changes apply and persist immediately without a Save button.
 
-![Lore Client General settings page in English](../../img/lore-client-settings-general-en.png)
+![Lore Client General settings page in English](../../img/lore-client-settings-en.png)
 
-_Choose a category on the left; the current category is shown on the right, and language or theme changes apply immediately._
+_Choose a category on the left; General combines appearance, language, code & diff color schemes, default commit identity, and binary diff preview limits._
 
 ## 1. General
 
-### Appearance
+### Appearance & Interface Language
 
-Choose Use System Setting, Dark, or Light. Theme does not affect repository content.
+Choose **Use System Setting**, **Dark**, or **Light**. Theme does not affect repository content.
 
-Enable **Show branches and tags sidebar** to pin both trees. This setting is off by default. Pinning hides the branch dropdown. Hiding the sidebar restores the dropdown and preserves the sidebar width.
-
-### Interface Language
-
-Choose Simplified Chinese (`zh-CN`) or English (`en-US`). It changes immediately. With
+Choose **Simplified Chinese (`zh-CN`)** or **English (`en-US`)**. Language changes immediately. With
 no saved preference, an operating-system language beginning with `zh` selects Chinese;
 other recognized languages select English.
+
+### Code & Diff Color Schemes
+
+Choose independent dark and light syntax highlighting color schemes from the built-in presets, or use **Import .json…**, **Reload**, and **Open folder** to manage custom VS Code / TextMate JSON themes.
+
+### Default Commit Identity
+
+Enter Author name (up to 240 characters) and Email (up to 254), or **Clear**. It is
+encoded as a Lore identity and used only when the repository has no identity.
+
+Priority is repository identity, client default, then structured failure. The default is
+not written back into a repository and never replaces historical authors. Gravatar is
+requested transiently from email; text and local initials remain when unavailable.
+
+### Binary Diff & Preview Limit
+
+Toggle binary previews globally and configure the per-file preview size limit (MiB).
 
 ## 2. Accounts
 
@@ -52,16 +65,9 @@ The fixed Lore 0.x API uses the same identity to select a JWT and to record the 
 creator for protected operations. An assigned account therefore affects that identity;
 removing the assignment leaves the repository's original commit identity configuration intact.
 
-## 3. Commit Identity
+## 3. Integrations
 
-Enter Author name (up to 240 characters) and Email (up to 254), or **Clear**. It is
-encoded as a Lore identity and used only when the repository has no identity.
-
-Priority is repository identity, client default, then structured failure. The default is
-not written back into a repository and never replaces historical authors. Gravatar is
-requested transiently from email; text and local initials remain when unavailable.
-
-## 4. Integrations
+![External merge and diff tool integrations in Client Settings](../../img/lore-client-integrations-en.png)
 
 Configure separate **External Merge Tools** and **External Diff Tools**. Add Visual Studio
 Code, Cursor, Beyond Compare, P4Merge, Meld, or Custom. Each group supports several tools.
@@ -95,7 +101,7 @@ Merge requires:
 An empty name/command or missing required placeholder marks the configuration incomplete
 and prevents a silent incorrect launch.
 
-## 5. Storage
+## 4. Storage
 
 ### Use Shared Store automatically
 
@@ -133,28 +139,19 @@ store to search for the instances using it, so the query slows down as stores ac
 Leave it off for a quick registry read, or turn it on to see which repositories back each
 store (each row then lists instance paths, or states that none are using it).
 
-## 6. Maintenance
-
-### Workspace panes
-
-**Restore defaults** resets sidebar and Inspector widths only. It does not clear
-repositories, theme, language, View, selection, or history.
+## 5. Maintenance
 
 ### Application Logs
 
-The desktop app writes startup events, IPC command names and durations, outcomes, and
-unhandled errors to `lore-client.log`. **Open Log Directory** opens the fixed platform
-location in the system file manager:
+The desktop app writes startup events, operation names and outcomes, and unhandled errors to `lore-native.log` and `app.log`. **Open Log Directory** opens the platform log directory under `com.arnochenfx.loreclient` in your system file manager:
 
-- Windows: `%LOCALAPPDATA%\com.lore.client\logs`;
-- macOS: `~/Library/Logs/com.lore.client`;
-- Linux: `$XDG_DATA_HOME/com.lore.client/logs`, or
-  `~/.local/share/com.lore.client/logs` when XDG data home is unset.
+- Windows: `%APPDATA%\com.arnochenfx.loreclient\logs`;
+- macOS: `~/Library/Application Support/com.arnochenfx.loreclient/logs`;
+- Linux: `$XDG_CONFIG_HOME/com.arnochenfx.loreclient/logs`, or `~/.config/com.arnochenfx.loreclient/logs`.
 
-Each file is limited to 5 MiB, with five active or rotated files retained in total. Lore
-Client does not log IPC arguments and redacts common Token, JWT, password, and URL
-credential patterns. Logs can still contain local repository paths or error details, so
-review them before sharing. Browser demo mode does not create log files.
+Lore Client does not log sensitive command arguments and redacts common Token, JWT, password, and URL credential patterns. Logs can still contain local repository paths or error details, so review them before sharing.
+
+(To reset sidebar and Inspector pane widths, use **View → Restore default pane widths** from the main window menu bar.)
 
 ### Application Updates
 

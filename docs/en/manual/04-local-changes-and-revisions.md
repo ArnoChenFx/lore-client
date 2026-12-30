@@ -6,9 +6,9 @@ The **Changes** tab shows **Unstaged** content that will not enter the next Revi
 content that will. Switch between Flat and Tree views. Expand/Collapse all changes folder
 visibility only; it does not clear file or folder selection.
 
-![Lore Client Local Changes, staging areas, and Diff in English](../../img/lore-client-local-changes-light.png)
+![Lore Client Local Changes, staging areas, lock badges, and Diff in English](../../img/lore-client-changes-en.png)
 
-_Unstaged and Staged content remain separate while the right pane loads the real Diff for the primary selection._
+_Unstaged and Staged content remain separate while the right pane loads the real Diff with overview ruler, hunk navigation, and live collaborative lock badges._
 
 File and directory selections are independent. Selecting a directory does not implicitly
 highlight every child file.
@@ -38,7 +38,7 @@ The horizontal splitter between areas supports drag, keyboard adjustment, and re
 The right side reads actual workspace and baseline content. Line statistics appear only
 after the selected Diff loads; unknown values are not shown as `+0/−0`.
 
-Text Diff supports context and whitespace preferences. Binary and structured previews
+Text Diff supports context lines, whitespace preferences, split/unified layout, full-file expansion, a draggable **Diff overview ruler** (highlighting added/deleted regions across the file), and **Previous / Next change** hunk navigation buttons. Binary and structured previews
 include common images, TGA/TIFF/DDS/KTX2/EXR textures, one PDF page at a time, bounded
 CSV tables, common 3D formats, WAV/OGG/MP3/FLAC audio, TTF/OTF fonts, read-only
 ZIP/PAK/AssetBundle/PCK directories, and bounded Unreal/Unity/Godot/Blender metadata.
@@ -49,9 +49,9 @@ structured formats stop content reads in both workspace and Revision views when 
 
 ## File context menu
 
-Depending on state and selection, the menu includes Open, External Diff/Merge, Save as
-Patch, Show in File Manager, Timeline, History, collaborative locks, Stage/Unstage,
-Discard, Stage all, Ignore paths/extensions, **Mergeability**, and Copy paths.
+Depending on state and selection, the menu includes Open, External Diff/Merge (launches directly without confirmation), Save as
+Patch, Show in File Manager, History, collaborative locks (acquire/release directly with real-time lock badges shown on file rows and the Diff header), Stage/Unstage,
+Discard, Stage all, Ignore paths/extensions, **Mergeability** (opens a compact dialog and applies directly), and Copy paths.
 
 **Ignore selected paths** applies to the selected locations. Ignoring `trace.log` at the repository root leaves files with that name in subdirectories visible. Use **Ignore selected extensions** to match files by extension in any directory.
 
@@ -80,11 +80,10 @@ paths, or incomplete templates produce explicit failures.
 
 1. Verify the staged count.
 2. Enter a message describing intent.
-3. Verify repository or client-default identity.
-4. Click **Create Revision**.
+3. Verify repository or client-default identity, and optionally check **Push** to push the current Branch right after committing.
+4. Click **Create Revision** (executes directly without an extra confirmation dialog).
 
-Only staged content enters the new immutable Revision. Unstaged work remains. Push is a
-separate action.
+Only staged content enters the new immutable Revision. Unstaged work remains.
 
 ## Conflict sessions
 

@@ -87,7 +87,7 @@ bun run build:linux          # 在 artifacts/native-linux/ 生成 Linux 发行�
 
 ## 发布流程
 
-1. 同步更新 `package.json`、`nsh.json`、`crates/lore-core/Cargo.{toml,lock}` 与 `ext/loreclient-native/Cargo.{toml,lock}` 的版本号：
+1. 同步更新 `package.json`、`nsh.json`、`nsh.lock`、`crates/lore-core/Cargo.{toml,lock}` 与 `ext/loreclient-native/Cargo.{toml,lock}` 的版本号：
    ```powershell
    bun run version:set 0.2.25
    ```
