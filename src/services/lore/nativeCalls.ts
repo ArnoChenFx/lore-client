@@ -245,6 +245,7 @@ export interface NativeCalls {
   lore_repository_view_preview: { repositoryPath: string; revision: string; content: string }
   lore_repository_view_apply: { repositoryPath: string; revision: string; content: string }
   lore_repository_status: { repositoryPath: string }
+  lore_repository_status_paths: { repositoryPath: string; paths: string[] }
   lore_stage: { repositoryPath: string; paths: string[] }
   lore_stage_move: { repositoryPath: string; sourcePath: string; targetPath: string }
   lore_unstage: { repositoryPath: string; paths: string[] }
@@ -389,6 +390,7 @@ export const nativePolicy = {
   lore_repository_view_preview: 'read',
   lore_repository_view_apply: 'confirm',
   lore_repository_status: 'read',
+  lore_repository_status_paths: 'read',
   lore_stage: 'direct',
   lore_stage_move: 'direct',
   lore_unstage: 'direct',

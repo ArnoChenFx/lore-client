@@ -788,7 +788,25 @@ pub(super) fn normalize_unstaged_structural_status(
         return result;
     }
 
-    let missing_unstaged_adds = collect_missing_unstaged_add_paths(repository_path, &result.events);
+    // 未建立 staged anchor 时，只读 Status 本身刚刚完成全新文件系统扫描，不存在旧持久化
+    // staged state 遗留的“磁盘已消失的未暂存新增”幽灵条目，跳过对上万条新增的逐项 stat。
+    let has_zero_staged_anchor = result
+        .events
+        .iter()
+        .find(|event| {
+            event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusRevision")
+        })
+        .and_then(|event| {
+            event
+                .pointer("/data/revisionStaged")
+                .and_then(Value::as_str)
+        })
+        .is_some_and(is_zero_hash);
+    let missing_unstaged_adds = if has_zero_staged_anchor {
+        BTreeSet::new()
+    } else {
+        collect_missing_unstaged_add_paths(repository_path, &result.events)
+    };
 
     let deleted_paths = result
         .events
@@ -886,7 +904,14 @@ struct CachedClassificationEntry {
     classification: FileContentClassification,
 }
 
-const MAX_CLASSIFICATION_CACHE_ENTRIES: usize = 8_192;
+const MAX_CLASSIFICATION_CACHE_ENTRIES: usize = 16_384;
+/// 列表阶段同步前缀采样的未暂存文件数上限。
+///
+/// 仓库出现数千至上万个未暂存变更（如大型游戏资产目录）时，逐项 canonicalize 并打开文件
+/// 采样 64 KiB 会把单次 Status 拖慢数秒乃至数十秒；超过上限时非冲突项统一退回 `deferred`，
+/// 与 `lore_revision_files` 一致，等用户选中具体文件加载真实 Diff/预览时再给出权威分类。
+/// 冲突文件始终执行同步分类，确保行内冲突解决器能够准确排除二进制冲突。
+pub(super) const MAX_EAGER_WORKSPACE_CLASSIFICATION_FILES: usize = 512;
 
 fn workspace_classification_cache() -> &'static Mutex<HashMap<PathBuf, CachedClassificationEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedClassificationEntry>>> = OnceLock::new();
@@ -908,14 +933,29 @@ pub(super) fn enrich_workspace_status_content_classification(
     repository_path: &str,
     events: &mut [Value],
 ) {
+    let eager_non_conflict_count = events
+        .iter()
+        .filter(|event| {
+            event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusFile")
+                && event.pointer("/data/type").and_then(Value::as_str) != Some("directory")
+                && event.pointer("/data/flagStaged").and_then(Value::as_bool) != Some(true)
+                && event.pointer("/data/action").and_then(Value::as_str) != Some("delete")
+                && !status_event_has_conflict(event)
+        })
+        .count();
+    let defer_non_conflict_files =
+        eager_non_conflict_count > MAX_EAGER_WORKSPACE_CLASSIFICATION_FILES;
+
     let root = std::cell::LazyCell::new(|| validate_repository_path(repository_path).ok());
     let mut sample = Vec::new();
     let unavailable =
         FileContentClassification::unknown(FileContentClassificationSource::Unavailable);
+    let deferred = FileContentClassification::deferred();
     for event in events {
         if event.get("tagName").and_then(Value::as_str) != Some("repositoryStatusFile") {
             continue;
         }
+        let is_conflict = status_event_has_conflict(event);
         let Some(data) = event.get_mut("data").and_then(Value::as_object_mut) else {
             continue;
         };
@@ -923,11 +963,13 @@ pub(super) fn enrich_workspace_status_content_classification(
             continue;
         }
         let classification = if data.get("flagStaged").and_then(Value::as_bool) == Some(true) {
-            FileContentClassification::deferred()
+            deferred
         } else if data.get("action").and_then(Value::as_str) == Some("delete") {
             // 删除事件对应的是基准内容。就算同名文件已重新出现，也不能拿它的
             // 内容分类替代历史文件，或为了一个预期不存在的路径发起文件系统查询。
             unavailable
+        } else if defer_non_conflict_files && !is_conflict {
+            deferred
         } else if let (Some(path), Some(root)) =
             (data.get("path").and_then(Value::as_str), root.as_ref())
         {
@@ -1371,10 +1413,13 @@ fn promote_unique_status_moves(
 /// `ReadOnly`。扫描产生的临时 dirty 标记随内存 State 释放，不会写回 staged anchor。
 pub(super) fn run_read_only_repository_status(
     repository_path: PathBuf,
-    globals: LoreGlobalArgs,
+    mut globals: LoreGlobalArgs,
     paths: Option<Vec<lore_revision::util::path::RelativePath>>,
     callback: LoreEventCallback,
 ) -> i32 {
+    // 工作区变更扫描不消费远端 latest、父分支 sync point 与全仓文件总数，
+    // 强制关闭远端探针与额外计数遍历，避免每次暂存/轮询触发网络往返与双倍整树扫描。
+    globals.local = 1;
     let execution = Arc::new(lore_revision::interface::ExecutionContext::new_client(
         globals,
         lore_revision::relay::EventDispatcher::new(callback),
@@ -1411,9 +1456,9 @@ pub(super) fn run_read_only_repository_status(
                     scan: true,
                     check_dirty: false,
                     reset: false,
-                    sync_point: true,
+                    sync_point: false,
                     revision_only: false,
-                    count: true,
+                    count: false,
                 },
             )
             .await;
@@ -1422,47 +1467,80 @@ pub(super) fn run_read_only_repository_status(
     )
 }
 
+fn read_repository_status_sync(
+    repository_path: &str,
+    scoped_paths: Option<Vec<lore_revision::util::path::RelativePath>>,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    let globals = global_args(repository_path)?;
+    /*
+     * 必须与 Lore 顶层调用使用同一套路径清理。Windows `canonicalize` 产生的
+     * `\\?\` 路径和 Lore 清理后的普通路径若同时作为 RepositoryLock 键，会让
+     * 同一进程尝试再次取得自己的 OS 文件锁，直到旧 Flush 释放才恢复。
+     */
+    let validated_repository_path = lore_revision::util::path::make_absolute_from(
+        globals.repository_path.as_str(),
+        globals.working_directory().map(Path::new),
+    )
+    .map_err(|error| {
+        LoreCommandError::new(
+            "repository_path_unavailable",
+            format!("Failed to normalize repository path for read-only status: {error}"),
+        )
+    })?;
+    let directory_status_path = validated_repository_path.clone();
+    let operation_name = if scoped_paths.is_some() {
+        "repository.status.paths"
+    } else {
+        "repository.status"
+    };
+    let result = run_operation(operation_name, move |callback| {
+        /*
+         * Lore 顶层 `repository::status(scan=1)` 会主动取得写令牌，并把扫描得到的
+         * Dirty flags 序列化到 staged anchor。工作区查看不应改变待提交树，因此
+         * 这里直接复用 Lore 的只读调用边界和底层 Status 实现：完整扫描仍使用
+         * Lore 自身的 Filter、Layer、Link 与内容比较规则，但只读 RepositoryContext
+         * 没有写令牌，Status 结束时无法持久化临时 dirty state。
+         */
+        run_read_only_repository_status(validated_repository_path, globals, scoped_paths, callback)
+    })?;
+    let result = expand_staged_directory_deletes(repository_path, directory_status_path, result);
+    let mut result = normalize_unstaged_structural_status(repository_path, result);
+    enrich_workspace_status_content_classification(repository_path, &mut result.events);
+    Ok(result)
+}
+
 pub async fn lore_repository_status(
     operation_context: OperationContext,
     repository_path: String,
 ) -> Result<LoreOperationResult, LoreCommandError> {
     run_lore_task(operation_context, move || {
-        let globals = global_args(&repository_path)?;
-        /*
-         * 必须与 Lore 顶层调用使用同一套路径清理。Windows `canonicalize` 产生的
-         * `\\?\` 路径和 Lore 清理后的普通路径若同时作为 RepositoryLock 键，会让
-         * 同一进程尝试再次取得自己的 OS 文件锁，直到旧 Flush 释放才恢复。
-         */
-        let validated_repository_path = lore_revision::util::path::make_absolute_from(
-            globals.repository_path.as_str(),
-            globals.working_directory().map(Path::new),
-        )
+        read_repository_status_sync(&repository_path, None)
+    })
+    .await
+}
+
+/// 按显式仓库相对路径列表执行只读局部 Status 扫描。
+///
+/// 用于大仓库暂存/取消暂存少量文件后的增量状态回读：只扫描受影响路径并保留真实
+/// `repositoryStatusRevision` 与文件事件，避免为单个文件重扫上万未变目录。
+pub async fn lore_repository_status_paths(
+    operation_context: OperationContext,
+    repository_path: String,
+    paths: Vec<String>,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    let paths = validate_repository_relative_paths(paths)?;
+    let relative_paths = paths
+        .into_iter()
+        .map(lore_revision::util::path::RelativePath::new_from_initial_path)
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|error| {
             LoreCommandError::new(
-                "repository_path_unavailable",
-                format!("Failed to normalize repository path for read-only status: {error}"),
+                "invalid_status_paths",
+                format!("Invalid scoped status path: {error}"),
             )
         })?;
-        let directory_status_path = validated_repository_path.clone();
-        let result = run_operation("repository.status", move |callback| {
-            /*
-             * Lore 顶层 `repository::status(scan=1)` 会主动取得写令牌，并把扫描得到的
-             * Dirty flags 序列化到 staged anchor。工作区查看不应改变待提交树，因此
-             * 这里直接复用 Lore 的只读调用边界和底层 Status 实现：完整扫描仍使用
-             * Lore 自身的 Filter、Layer、Link 与内容比较规则，但只读 RepositoryContext
-             * 没有写令牌，Status 结束时无法持久化临时 dirty state。
-             *
-             * 仓库快照的契约是完整快照，因此读路径始终扫描。若将来需要仅刷新
-             * 远端元数据，应新增不包含 `changes` 的独立 DTO，不能用残缺 Status
-             * 冒充完整快照。
-             */
-            run_read_only_repository_status(validated_repository_path, globals, None, callback)
-        })?;
-        let result =
-            expand_staged_directory_deletes(&repository_path, directory_status_path, result);
-        let mut result = normalize_unstaged_structural_status(&repository_path, result);
-        enrich_workspace_status_content_classification(&repository_path, &mut result.events);
-        Ok(result)
+    run_lore_task(operation_context, move || {
+        read_repository_status_sync(&repository_path, Some(relative_paths))
     })
     .await
 }

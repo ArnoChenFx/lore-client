@@ -94,6 +94,7 @@ native_calls! {
     Read task repository::lore_repository_view_preview [repository_path] (repository_path: String, revision: String, content: String);
     Confirm task repository::lore_repository_view_apply [repository_path] (repository_path: String, revision: String, content: String);
     Read task repository::lore_repository_status [repository_path] (repository_path: String);
+    Read task repository::lore_repository_status_paths [repository_path] (repository_path: String, paths: Vec<String>);
     Direct task workspace::lore_stage [repository_path] (repository_path: String, paths: Vec<String>);
     Direct task workspace::lore_stage_move [repository_path] (repository_path: String, source_path: String, target_path: String);
     Direct task workspace::lore_unstage [repository_path] (repository_path: String, paths: Vec<String>);

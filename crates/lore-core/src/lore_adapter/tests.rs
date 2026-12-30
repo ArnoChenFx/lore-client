@@ -6413,3 +6413,171 @@ fn v016_file_unmergeable_roundtrip_and_revision_repository_id_validation() {
     .unwrap_err();
     assert_eq!(bad_repo_err.code, "invalid_repository_id");
 }
+
+#[test]
+fn workspace_status_classification_defers_non_conflict_files_above_threshold() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo_dir = temp.path();
+    fs::write(repo_dir.join("conflict.bin"), [0u8, 1, 2, 3, 0, 4]).unwrap();
+    fs::write(repo_dir.join("plain-0.txt"), "hello world").unwrap();
+
+    let total_non_conflict = repository::MAX_EAGER_WORKSPACE_CLASSIFICATION_FILES + 2;
+    let mut events = Vec::with_capacity(total_non_conflict + 1);
+    events.push(serde_json::json!({
+        "tagName": "repositoryStatusFile",
+        "data": {
+            "path": "conflict.bin",
+            "type": "file",
+            "action": "modify",
+            "flagStaged": false,
+            "flagConflict": true,
+            "flagConflictUnresolved": true
+        }
+    }));
+    for index in 0..total_non_conflict {
+        events.push(serde_json::json!({
+            "tagName": "repositoryStatusFile",
+            "data": {
+                "path": format!("plain-{index}.txt"),
+                "type": "file",
+                "action": "add",
+                "flagStaged": false
+            }
+        }));
+    }
+
+    repository::enrich_workspace_status_content_classification(
+        &repo_dir.to_string_lossy(),
+        &mut events,
+    );
+
+    assert_eq!(
+        events[0].pointer("/data/contentClassification/kind"),
+        Some(&serde_json::json!("binary"))
+    );
+    assert_eq!(
+        events[1].pointer("/data/contentClassification/kind"),
+        Some(&serde_json::json!("unknown"))
+    );
+    assert_eq!(
+        events[1].pointer("/data/contentClassification/source"),
+        Some(&serde_json::json!("deferred"))
+    );
+}
+
+#[test]
+fn repository_status_paths_scans_only_requested_paths() {
+    let _scope = test_operation_scope();
+    let temp = tempfile::tempdir().unwrap();
+    let repo_dir = temp.path().join("scoped-status");
+    fs::create_dir_all(&repo_dir).unwrap();
+    let repo_path = repo_dir.to_string_lossy().into_owned();
+
+    let init = initialize_repository(
+        &repo_path,
+        "scoped-status",
+        "",
+        "Tester <t@e.co>",
+        None,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(init.result.status, 0);
+
+    fs::create_dir_all(repo_dir.join("nested")).unwrap();
+    fs::write(repo_dir.join("a.txt"), "base-a").unwrap();
+    fs::write(repo_dir.join("b.txt"), "base-b").unwrap();
+    assert_eq!(
+        crate::lore_adapter::test_events::block_on(workspace::lore_stage(
+            test_operation_context(),
+            repo_path.clone(),
+            vec!["a.txt".to_owned(), "b.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    assert_eq!(
+        crate::lore_adapter::test_events::block_on(operations::lore_commit(
+            test_operation_context(),
+            repo_path.clone(),
+            "base".to_owned(),
+            None,
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    fs::write(repo_dir.join("a.txt"), "changed-a").unwrap();
+    fs::write(repo_dir.join("b.txt"), "changed-b").unwrap();
+    fs::write(repo_dir.join("nested/c.txt"), "added-c").unwrap();
+    assert_eq!(
+        crate::lore_adapter::test_events::block_on(workspace::lore_stage(
+            test_operation_context(),
+            repo_path.clone(),
+            vec!["a.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    let scoped =
+        crate::lore_adapter::test_events::block_on(repository::lore_repository_status_paths(
+            test_operation_context(),
+            repo_path.clone(),
+            vec!["a.txt".to_owned()],
+        ))
+        .unwrap();
+    assert_eq!(scoped.status, 0);
+    let rev = scoped
+        .events
+        .iter()
+        .find(|event| event["tagName"] == "repositoryStatusRevision")
+        .expect("repositoryStatusRevision event");
+    let staged_rev = rev["data"]["revisionStaged"].as_str().unwrap_or_default();
+    assert!(!staged_rev.is_empty() && !is_zero_hash(staged_rev));
+
+    let file_events: Vec<_> = scoped
+        .events
+        .iter()
+        .filter(|event| {
+            event["tagName"] == "repositoryStatusFile" && event["data"]["type"] == "file"
+        })
+        .collect();
+    assert_eq!(file_events.len(), 1);
+    assert_eq!(file_events[0]["data"]["path"], "a.txt");
+    assert_eq!(file_events[0]["data"]["flagStaged"], true);
+
+    assert_eq!(
+        crate::lore_adapter::test_events::block_on(workspace::lore_unstage(
+            test_operation_context(),
+            repo_path.clone(),
+            vec!["a.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    let after_unstage =
+        crate::lore_adapter::test_events::block_on(repository::lore_repository_status_paths(
+            test_operation_context(),
+            repo_path,
+            vec!["a.txt".to_owned()],
+        ))
+        .unwrap();
+    assert_eq!(after_unstage.status, 0);
+    let unstaged_files: Vec<_> = after_unstage
+        .events
+        .iter()
+        .filter(|event| {
+            event["tagName"] == "repositoryStatusFile" && event["data"]["type"] == "file"
+        })
+        .collect();
+    assert_eq!(unstaged_files.len(), 1);
+    assert_eq!(unstaged_files[0]["data"]["path"], "a.txt");
+    assert_eq!(unstaged_files[0]["data"]["flagStaged"], false);
+}

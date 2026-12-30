@@ -7,7 +7,15 @@ import zh from '../i18n/locales/zh-CN'
 import { SupersededTaskError } from '../shared/portable'
 import { nativePolicy } from './lore/nativeCalls'
 import { nativeFields, scopedCommands } from './lore/nativeFields'
-import { createGateway, requiresConfirmation, type NativeBinding, type Command } from './lore/nativeGateway'
+import {
+  createGateway,
+  mergeScopedStatusSnapshot,
+  requiresConfirmation,
+  sameStatusSnapshot,
+  type NativeBinding,
+  type Command,
+  type StatusSnapshot
+} from './lore/nativeGateway'
 
 function binding(execute: (request: string) => Promise<string>): NativeBinding {
   return {
@@ -246,5 +254,87 @@ describe('native command contracts', () => {
     await expect(first).rejects.toBeInstanceOf(SupersededTaskError)
     await expect(second).resolves.toEqual({ oldText: 'b.zig:r0', newText: 'b.zig:r1' })
     expect(calls).toEqual(['a.zig@r0', 'b.zig@r0', 'b.zig@r1'])
+  })
+  it('compares status snapshots structurally and merges scoped status updates safely', async () => {
+    const fileA = {
+      contentClassification: { kind: 'unknown' as const, source: 'deferred' as const },
+      id: 'unstaged:src/a.ts',
+      path: 'src',
+      name: 'a.ts',
+      status: 'modified' as const,
+      staged: false,
+      additions: 0,
+      deletions: 0,
+      conflict: false
+    }
+    const fileB = {
+      contentClassification: { kind: 'unknown' as const, source: 'deferred' as const },
+      id: 'unstaged:assets/b.png',
+      path: 'assets',
+      name: 'b.png',
+      status: 'added' as const,
+      staged: false,
+      additions: 0,
+      deletions: 0,
+      conflict: false
+    }
+    const prior: StatusSnapshot = {
+      root: '/repo',
+      head: 'rev1',
+      branch: 'main',
+      stagedRevision: '',
+      conflict: null,
+      changes: [fileA, fileB]
+    }
+    expect(sameStatusSnapshot(prior, { ...prior, changes: [{ ...fileA }, { ...fileB }] })).toBe(true)
+    expect(sameStatusSnapshot(prior, { ...prior, stagedRevision: 'staged1' })).toBe(false)
+    expect(sameStatusSnapshot(prior, { ...prior, changes: [{ ...fileA, staged: true }, { ...fileB }] })).toBe(false)
+
+    const stagedA = { ...fileA, id: 'staged:src/a.ts', staged: true }
+    const merged = mergeScopedStatusSnapshot(prior, { ...prior, stagedRevision: 'staged1', changes: [stagedA] }, [
+      'src/a.ts'
+    ])
+    expect(merged).not.toBeNull()
+    expect(merged!.stagedRevision).toBe('staged1')
+    expect(merged!.changes.map((file) => file.id)).toEqual(['unstaged:assets/b.png', 'staged:src/a.ts'])
+
+    const unstagedClean = mergeScopedStatusSnapshot(merged!, { ...merged!, stagedRevision: '', changes: [] }, [
+      'src/a.ts'
+    ])
+    expect(unstagedClean!.changes.map((file) => file.id)).toEqual(['unstaged:assets/b.png'])
+
+    expect(mergeScopedStatusSnapshot(prior, { ...prior, head: 'rev2', changes: [stagedA] }, ['src/a.ts'])).toBeNull()
+    expect(mergeScopedStatusSnapshot(prior, { ...prior, changes: [stagedA] }, ['.'])).toBeNull()
+    expect(
+      mergeScopedStatusSnapshot(prior, { ...prior, changes: [{ ...stagedA, conflict: true }] }, ['src/a.ts'])
+    ).toBeNull()
+
+    const called: Array<{ command: string; paths: string[] }> = []
+    const api = createGateway(
+      binding(async (json) => {
+        const op = JSON.parse(json).action as { command: string; args: { paths: string[] } }
+        called.push({ command: op.command, paths: op.args.paths })
+        return JSON.stringify({
+          Ok: {
+            status: 0,
+            events: [
+              {
+                tagName: 'repositoryStatusRevision',
+                data: { branchName: 'main', revision: 'rev1', revisionStaged: 'staged1' }
+              },
+              {
+                tagName: 'repositoryStatusFile',
+                data: { path: 'src/a.ts', type: 'file', flagStaged: true, action: 'modify' }
+              }
+            ]
+          }
+        })
+      })
+    )
+    const scoped = await api.statusPaths('/repo', ['src/a.ts'])
+    expect(called).toEqual([{ command: 'lore_repository_status_paths', paths: ['src/a.ts'] }])
+    expect(scoped.stagedRevision).toBe('staged1')
+    expect(scoped.changes).toHaveLength(1)
+    expect(scoped.changes[0].staged).toBe(true)
   })
 })

@@ -109,6 +109,118 @@ export interface StatusSnapshot {
   stagedRevision: string
 }
 
+/**
+ * 零分配结构比较两份工作区状态快照，替代上万变更下的全量 `JSON.stringify` 指纹。
+ */
+export function sameStatusSnapshot(prev: StatusSnapshot | null, next: StatusSnapshot | null): boolean {
+  if (prev === next) return true
+  if (!prev || !next) return false
+  if (
+    prev.root !== next.root ||
+    prev.head !== next.head ||
+    prev.branch !== next.branch ||
+    prev.stagedRevision !== next.stagedRevision ||
+    (prev.conflict?.kind ?? null) !== (next.conflict?.kind ?? null) ||
+    (prev.conflict?.incomingRevision ?? '') !== (next.conflict?.incomingRevision ?? '') ||
+    (prev.conflict?.linkConflicts?.length ?? 0) !== (next.conflict?.linkConflicts?.length ?? 0) ||
+    prev.changes.length !== next.changes.length
+  ) {
+    return false
+  }
+  const aList = prev.changes
+  const bList = next.changes
+  for (let i = 0; i < aList.length; i += 1) {
+    const a = aList[i]
+    const b = bList[i]
+    if (
+      a.id !== b.id ||
+      a.status !== b.status ||
+      a.staged !== b.staged ||
+      a.conflict !== b.conflict ||
+      Boolean(a.conflictUnresolved) !== Boolean(b.conflictUnresolved) ||
+      (a.contentClassification?.kind ?? '') !== (b.contentClassification?.kind ?? '') ||
+      (a.previousPath ?? '') !== (b.previousPath ?? '')
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function normalizeScopedStatusPath(path: string): string {
+  return path.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+}
+
+function isScopedPathCovered(path: string, normalizedTargets: readonly string[]): boolean {
+  if (!path) return false
+  for (const target of normalizedTargets) {
+    if (path === target || path.startsWith(target + '/')) return true
+  }
+  return false
+}
+
+/**
+ * 把按显式路径局部扫描得到的真实 Lore Status 合并回已有全量快照。
+ *
+ * 仅在仓库根目录、HEAD、分支保持一致且前后均无冲突时执行增量合并；
+ * 若请求覆盖全仓（`.` 或空路径）或任一前提漂移，返回 `null` 通知调用方回退全量扫描。
+ */
+export function mergeScopedStatusSnapshot(
+  prior: StatusSnapshot,
+  scoped: StatusSnapshot,
+  targetPaths: readonly string[]
+): StatusSnapshot | null {
+  if (
+    prior.root !== scoped.root ||
+    prior.head !== scoped.head ||
+    prior.branch !== scoped.branch ||
+    prior.conflict ||
+    scoped.conflict ||
+    scoped.changes.some((file) => file.conflict)
+  ) {
+    return null
+  }
+  if (!targetPaths.length) return null
+  const normalizedTargets: string[] = []
+  for (const rawPath of targetPaths) {
+    const normalized = normalizeScopedStatusPath(rawPath)
+    if (!normalized || normalized === '.') return null
+    normalizedTargets.push(normalized)
+  }
+
+  const scopedIds = new Set<string>()
+  const scopedPaths = new Set<string>()
+  for (const file of scoped.changes) {
+    scopedIds.add(file.id)
+    scopedPaths.add(normalizeScopedStatusPath(changeFilePath(file)))
+    if (file.previousPath) scopedPaths.add(normalizeScopedStatusPath(file.previousPath))
+  }
+
+  const nextChanges: ChangeFile[] = []
+  for (const existing of prior.changes) {
+    if (scopedIds.has(existing.id)) continue
+    const existingPath = normalizeScopedStatusPath(changeFilePath(existing))
+    if (scopedPaths.has(existingPath) || isScopedPathCovered(existingPath, normalizedTargets)) continue
+    if (existing.previousPath) {
+      const existingPrev = normalizeScopedStatusPath(existing.previousPath)
+      if (scopedPaths.has(existingPrev) || isScopedPathCovered(existingPrev, normalizedTargets)) continue
+    }
+    nextChanges.push(existing)
+  }
+  for (const file of scoped.changes) {
+    nextChanges.push(file)
+  }
+
+  return {
+    root: scoped.root,
+    head: scoped.head,
+    branch: scoped.branch,
+    stagedRevision: scoped.stagedRevision,
+    conflict: null,
+    changes: nextChanges
+  }
+}
+
 export interface NativeResult {
   events: LoreEvent[]
   value: unknown
@@ -232,8 +344,7 @@ export function createGateway(binding: NativeBinding) {
     return consolidateAuthIdentities(identities)
   }
 
-  async function status(root: string): Promise<StatusSnapshot> {
-    const result = await call('lore_repository_status', { repositoryPath: root })
+  async function buildStatusSnapshot(root: string, result: NativeResult): Promise<StatusSnapshot> {
     const fact = result.events.find((event) => event.tagName === 'repositoryStatusRevision')?.data
     if (!fact) throw new ReaderError('reader_invalid_repository')
     const changes = parseChanges(result.events)
@@ -251,6 +362,16 @@ export function createGateway(binding: NativeBinding) {
       conflict,
       stagedRevision
     }
+  }
+
+  async function status(root: string): Promise<StatusSnapshot> {
+    const result = await call('lore_repository_status', { repositoryPath: root })
+    return buildStatusSnapshot(root, result)
+  }
+
+  async function statusPaths(root: string, paths: string[]): Promise<StatusSnapshot> {
+    const result = await call('lore_repository_status_paths', { repositoryPath: root, paths })
+    return buildStatusSnapshot(root, result)
   }
 
   async function directory(root: string, relativePath: string) {
@@ -514,6 +635,7 @@ export function createGateway(binding: NativeBinding) {
     call,
     accounts,
     status,
+    statusPaths,
     directory,
     patch,
     patchDirect,

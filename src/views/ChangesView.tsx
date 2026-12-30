@@ -7,13 +7,15 @@ import { Reveal, Split } from '../app/Workspace'
 import { pathName } from '../features/native-reader/layout'
 import {
   buildChangeTreeRows,
+  changeDirectoryPathFromObjectId,
   changeFileObjectId,
   changeFilePath,
   changeFileOperationPaths,
+  collectChangeDirectoryPaths,
   collectChangeObjectIds,
   countUnifiedDiffPatchLines,
   isChangeDirectoryObjectId,
-  resolveSelectedChangeFiles,
+  resolveSelectedChangeFilesDirect,
   selectChangeFile,
   selectChangeContext,
   shouldLoadRepositoryTextDiff,
@@ -135,7 +137,10 @@ export function ChangesView(p: { ui: UI }) {
   const blocked = () => !!session() || !!desk.busy() || desk.loading()
   const all = computed(() => snapshot()?.changes ?? [])
   const sides = computed(() => [all().filter((f) => !f.staged), all().filter((f) => f.staged)])
-  const objects = computed(() => sides().map((files, side) => sectionRows(files, true, new Set(), side === 1)))
+  const fileById = computed(() => [
+    new Map(sides()[0].map((f) => [f.id, f])),
+    new Map(sides()[1].map((f) => [f.id, f]))
+  ])
   const visibleUnstaged = computed(() => {
     const term = query().trim().toLowerCase()
     const list = sides()[0]
@@ -149,38 +154,58 @@ export function ChangesView(p: { ui: UI }) {
     return sectionRows(matched, stagedTree(), folded[1](), true)
   })
   const visible = () => [visibleUnstaged(), visibleStaged()] as const
-  // 快照更新（如暂存、丢弃或外部修改）后修剪已不存在的对象 ID，避免幽灵选区残留。
+  // 快照更新（如暂存、丢弃或外部修改）后修剪已不存在的对象 ID，避免幽灵选区残留；
+  // 仅选中文件时直接按 O(1) Map 校验，不构造完整展开树或全量目录集合。
   effect(() => {
-    const valid = collectChangeObjectIds(all())
     const current = selection()
     if (!current.ids.length) return
-    const sectionValid = new Set(objects()[Number(current.staged)].map((r) => r.id))
-    const nextIds = current.ids.filter((id) => valid.has(id) && sectionValid.has(id))
+    const sideIndex = Number(current.staged)
+    const sideMap = fileById()[sideIndex]
+    const hasDirectorySelection = current.ids.some(isChangeDirectoryObjectId)
+    const sectionValid = hasDirectorySelection ? collectChangeObjectIds(sides()[sideIndex]) : null
+    const nextIds = current.ids.filter((id) =>
+      sectionValid ? sectionValid.has(id) : id.startsWith('file:') && sideMap.has(id.slice(5))
+    )
     if (nextIds.length === current.ids.length) return
     const nextPrimary = nextIds.includes(current.primary) ? current.primary : (nextIds.at(-1) ?? '')
     const nextAnchor = current.anchor && nextIds.includes(current.anchor) ? current.anchor : (nextIds[0] ?? null)
     selection.set({ staged: current.staged, ids: nextIds, primary: nextPrimary, anchor: nextAnchor })
   })
-  const focus = computed(
-    () =>
-      all().find((f) => f.id === desk.fileFocus()) ??
-      all().find((f) => f.conflictUnresolved) ??
-      sides()[0][0] ??
-      all()[0]
-  )
+  const focus = computed(() => {
+    const focusId = desk.fileFocus()
+    if (focusId) {
+      const hit = fileById()[0].get(focusId) ?? fileById()[1].get(focusId)
+      if (hit) return hit
+    }
+    return conflictFiles().find((f) => f.conflictUnresolved) ?? sides()[0][0] ?? all()[0]
+  })
   const chosen = computed(() => {
     const s = selection()
+    if (!s.ids.length) return []
     const i = Number(s.staged)
-    return resolveSelectedChangeFiles(s.ids, sides()[i], objects()[i])
+    if (s.ids.length === 1 && s.ids[0].startsWith('file:')) {
+      const hit = fileById()[i].get(s.ids[0].slice(5))
+      return hit ? [hit] : []
+    }
+    return resolveSelectedChangeFilesDirect(s.ids, sides()[i], i === 1 ? 'staged' : 'unstaged')
   })
-  const primaryRow = computed(() => {
+  const primaryDirectory = computed(() => {
     const s = selection()
-    return objects()[Number(s.staged)].find((r) => r.id === s.primary) ?? null
+    if (!s.primary || !isChangeDirectoryObjectId(s.primary)) return null
+    const path = changeDirectoryPathFromObjectId(s.primary)
+    if (!path) return null
+    const i = Number(s.staged)
+    const descendants = resolveSelectedChangeFilesDirect([s.primary], sides()[i], i === 1 ? 'staged' : 'unstaged')
+    return descendants.length ? { path, count: descendants.length } : null
   })
   const primary = computed(() => {
-    const row = primaryRow()
-    if (row?.kind === 'directory') return null
-    return row?.file ?? chosen()[0] ?? focus() ?? null
+    if (primaryDirectory()) return null
+    const s = selection()
+    if (s.primary.startsWith('file:')) {
+      const hit = fileById()[Number(s.staged)].get(s.primary.slice(5))
+      if (hit) return hit
+    }
+    return chosen()[0] ?? focus() ?? null
   })
   const files = () => (chosen().length ? chosen() : primary() ? [primary()!] : [])
   const selectedConflictFiles = computed(() => files().filter((f) => f.conflict))
@@ -275,10 +300,7 @@ export function ChangesView(p: { ui: UI }) {
       }
     })
     const prefix = staged ? 'staged' : 'unstaged'
-    const directoryPaths = () => {
-      const sectionObjects = objects()[index]
-      return new Set(sectionObjects.filter((row) => row.kind === 'directory').map((row) => row.path))
-    }
+    const directoryPaths = () => collectChangeDirectoryPaths(sides()[index])
     const selected = (id: string) =>
       selectedIdSet().size
         ? selection().staged === staged && selectedIdSet().has(id)
@@ -953,7 +975,7 @@ export function ChangesView(p: { ui: UI }) {
       right={() => (
         <View class="flex-1">
           <If
-            when={primaryRow()?.kind === 'directory'}
+            when={Boolean(primaryDirectory())}
             else={
               <If when={primary()} else={<Note text={word(desk.loading() ? 'loading' : 'noLocal')} />}>
                 {(file) => (
@@ -976,9 +998,9 @@ export function ChangesView(p: { ui: UI }) {
           >
             <View class="gap-2 p-6 flex-1 items-center justify-center">
               <Icon name="folder-open" size={28} tone="muted-foreground" />
-              <Text class="text-foreground text-sm font-semibold">{primaryRow()?.path ?? ''}</Text>
+              <Text class="text-foreground text-sm font-semibold">{primaryDirectory()?.path ?? ''}</Text>
               <Text class="text-muted-foreground text-xs">
-                {ui.count('nativeFileCount', primaryRow()?.descendantIds.length ?? 0)}
+                {ui.count('nativeFileCount', primaryDirectory()?.count ?? 0)}
               </Text>
             </View>
           </If>

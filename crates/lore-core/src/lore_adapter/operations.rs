@@ -270,7 +270,41 @@ pub async fn lore_conflict_session(
     repository_path: String,
 ) -> Result<Option<LoreConflictSession>, LoreCommandError> {
     run_lore_task(operation_context, move || {
-        let status_globals = global_args(&repository_path)?;
+        // 冲突会话完全由本地 staged anchor 与本地 Revision 元数据决定，不触发远端网络探测。
+        let mut rev_globals = global_args(&repository_path)?;
+        rev_globals.local = 1;
+        let rev_status = run_operation("conflict.session.revision", move |callback| {
+            lore::runtime().block_on(lore::repository::status(
+                rev_globals,
+                LoreRepositoryStatusArgs {
+                    staged: 1,
+                    scan: 0,
+                    check_dirty: 0,
+                    reset: 0,
+                    sync_point: 0,
+                    revision_only: 1,
+                    count: 0,
+                    paths: LoreArray::default(),
+                },
+                callback,
+            ))
+        })?;
+        ensure_conflict_read_succeeded(&rev_status, "Read conflict revision status")?;
+        let Some((current_revision, staged_revision, incoming_revision)) =
+            conflict_revision_ids(&rev_status.events)
+        else {
+            return Ok(None);
+        };
+        if is_zero_hash(&staged_revision) || staged_revision == current_revision {
+            return Ok(None);
+        }
+        // 已存在 incoming_revision（Merge 会话）时已足以确定需要恢复冲突会话，无需遍历文件节点。
+        if incoming_revision.is_some() {
+            return recover_conflict_session(&repository_path, &rev_status);
+        }
+
+        let mut status_globals = global_args(&repository_path)?;
+        status_globals.local = 1;
         let status = run_operation("conflict.session.status", move |callback| {
             lore::runtime().block_on(lore::repository::status(
                 status_globals,

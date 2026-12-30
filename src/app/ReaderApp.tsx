@@ -136,20 +136,28 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   } catch {
     // 无头测试或非桌面宿主没有原生窗口句柄，跳过窗口焦点监听。
   }
-  // 前台窗口每隔 2.5 秒（历史视图降频至 10 秒）做一次轻量工作区状态探测，确保并排编辑硬盘文件时本地更改列表能自动更新。
-  let pollTick = 0
-  const workspacePoll = setInterval(() => {
+  // 前台窗口按工作区规模与上次扫描耗时自适应轮询，确保并排编辑硬盘文件时本地更改列表能自动更新，
+  // 同时避免上万变更仓库的高频后台全扫与用户暂存操作争抢同一仓库锁。
+  let workspacePollTimer: ReturnType<typeof setTimeout> | undefined
+  const scheduleWorkspacePoll = () => {
     if (!mounted) return
-    const win = windowState()
-    if (!win || !win.focused) return
-    if (options().watch === false) return
-    pollTick = (pollTick + 1) % 4
-    if (tab() === 'history' && pollTick !== 0) return
-    void desk.scanQuiet()
-  }, 2500)
+    workspacePollTimer = setTimeout(() => {
+      void (async () => {
+        try {
+          const win = windowState()
+          if (mounted && win?.focused && options().watch !== false) {
+            await desk.scanQuiet()
+          }
+        } finally {
+          scheduleWorkspacePoll()
+        }
+      })()
+    }, desk.pollIntervalMs())
+  }
+  scheduleWorkspacePoll()
   cleanup(() => {
     mounted = false
-    clearInterval(workspacePoll)
+    if (workspacePollTimer) clearTimeout(workspacePollTimer)
     stopFocusWatch?.()
     updaterController.dispose()
     desk.dispose()

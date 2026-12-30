@@ -3,6 +3,7 @@ import { describe, expect, it } from 'bun:test'
 import type { ChangeFile } from '../../types'
 import {
   buildChangeTreeRows,
+  collectChangeDirectoryPaths,
   collectChangeObjectIds,
   clampStageSplitRatio,
   changeDirectoryObjectId,
@@ -11,6 +12,7 @@ import {
   changeFilePathTransition,
   changeFileObjectId,
   resolveSelectedChangeFiles,
+  resolveSelectedChangeFilesDirect,
   selectChangeContext,
   selectChangeFile
 } from './changeTreeModel'
@@ -276,5 +278,44 @@ describe('local changes multi-selection', () => {
     expect(clampStageSplitRatio(0.95, 400, 100)).toBe(0.75)
     expect(clampStageSplitRatio(0.05, 400, 100)).toBe(0.25)
     expect(clampStageSplitRatio(0.58, 400, 100)).toBe(0.58)
+  })
+
+  it('collects ancestor directories and resolves selections directly without materializing full trees', () => {
+    expect(collectChangeDirectoryPaths(files)).toEqual(new Set(['Content', 'Content/World', 'Content/World/Sub']))
+    const rows = buildChangeTreeRows(files, new Set(), 'unstaged')
+    const selections = [
+      [changeFileObjectId('content-a')],
+      [changeDirectoryObjectId('unstaged', 'Content')],
+      [changeDirectoryObjectId('unstaged', 'Content/World'), changeFileObjectId('root')],
+      [changeDirectoryObjectId('unstaged', 'Content'), changeDirectoryObjectId('unstaged', 'Content/World/Sub')],
+      [changeDirectoryObjectId('staged', 'Content')]
+    ]
+    for (const ids of selections) {
+      expect(resolveSelectedChangeFilesDirect(ids, files, 'unstaged')).toEqual(
+        resolveSelectedChangeFiles(ids, files, rows)
+      )
+    }
+  })
+
+  it('sorts ASCII numbers naturally and short-circuits deeply nested collapsed subtrees', () => {
+    const nested: ChangeFile[] = [
+      { ...files[0], id: 'f10', path: 'assets/a/b/c', name: 'item10.png' },
+      { ...files[0], id: 'f2', path: 'assets/a/b/d', name: 'item2.png' },
+      { ...files[0], id: 'r10', path: '.', name: 'note10.txt' },
+      { ...files[0], id: 'r2', path: '.', name: 'note2.txt' },
+      { ...files[0], id: 'cn', path: '.', name: '说明.txt' }
+    ]
+    const collapsed = buildChangeTreeRows(nested, new Set(['assets']), 'unstaged')
+    expect(collapsed.map((row) => row.path)).toEqual(['assets', '说明.txt', 'note2.txt', 'note10.txt'])
+    const assetsRow = collapsed[0]
+    expect(assetsRow?.kind).toBe('directory')
+    if (assetsRow?.kind === 'directory') {
+      expect(assetsRow.descendantIds).toEqual(['f10', 'f2'])
+      expect(assetsRow.descendantFiles.map((file) => file.id)).toEqual(['f10', 'f2'])
+    }
+
+    const expanded = buildChangeTreeRows(nested, new Set(), 'unstaged')
+    const leafNames = expanded.filter((row) => row.kind === 'file').map((row) => row.name)
+    expect(leafNames).toEqual(['item10.png', 'item2.png', '说明.txt', 'note2.txt', 'note10.txt'])
   })
 })

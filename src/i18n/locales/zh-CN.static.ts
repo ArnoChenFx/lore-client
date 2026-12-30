@@ -95,6 +95,7 @@ const zhCNStatic = {
     lore_repository_view_preview: '预览视图影响',
     lore_repository_view_apply: '应用视图规则',
     lore_repository_status: '仓库状态',
+    lore_repository_status_paths: '局部仓库状态',
     lore_stage: '暂存',
     lore_stage_move: '暂存移动',
     lore_unstage: '取消暂存',

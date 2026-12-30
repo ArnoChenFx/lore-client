@@ -12,7 +12,9 @@ import {
   type Command,
   type StatusSnapshot,
   type ActionSpec,
-  requiresConfirmation
+  mergeScopedStatusSnapshot,
+  requiresConfirmation,
+  sameStatusSnapshot
 } from '../services/lore/nativeGateway'
 import { ReaderError } from '../services/lore/nativeReader'
 import { readString } from '../services/lore/utils'
@@ -150,6 +152,55 @@ interface Activity {
   root: string
   start: number
   detail?: string
+}
+
+/** 只影响本地工作区/暂存区而不改变 HEAD、分支、标签、历史或配置的写入命令。 */
+const WORKSPACE_ONLY_MUTATIONS = new Set<Command>([
+  'lore_stage',
+  'lore_unstage',
+  'lore_stage_move',
+  'lore_discard_workspace_files',
+  'lore_ignore_paths',
+  'lore_file_unmergeable_set'
+])
+
+/** 大仓库小批量暂存/取消暂存启用局部 Status 增量回读的变更规模与目标路径数阈值。 */
+const SCOPED_STATUS_MIN_CHANGES = 200
+const SCOPED_STATUS_MAX_PATHS = 64
+
+function scopedStagePaths(
+  command: Command,
+  args: Values,
+  priorSnapshot: StatusSnapshot | null,
+  owner: string
+): string[] | null {
+  if (command !== 'lore_stage' && command !== 'lore_unstage') return null
+  if (!priorSnapshot || priorSnapshot.root !== owner || priorSnapshot.conflict) return null
+  if (priorSnapshot.changes.length < SCOPED_STATUS_MIN_CHANGES) return null
+  const rawPaths = 'paths' in args && Array.isArray(args.paths) ? args.paths : null
+  if (!rawPaths || !rawPaths.length || rawPaths.length > SCOPED_STATUS_MAX_PATHS) return null
+  const paths: string[] = []
+  for (const item of rawPaths) {
+    if (typeof item !== 'string') return null
+    const normalized = item.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
+    if (!normalized || normalized === '.') return null
+    paths.push(normalized)
+  }
+  const targetSet = new Set(paths)
+  // 删除或移动/重命名可能触发祖先空目录提升或跨路径配对归一化，走工作区全量扫描保证结构状态完全一致。
+  for (const file of priorSnapshot.changes) {
+    if (file.status !== 'deleted' && file.status !== 'renamed') continue
+    const filePath = changeFilePath(file)
+    if (targetSet.has(filePath) || (file.previousPath && targetSet.has(file.previousPath))) {
+      return null
+    }
+    for (const target of paths) {
+      if (filePath.startsWith(target + '/') || file.previousPath?.startsWith(target + '/')) {
+        return null
+      }
+    }
+  }
+  return paths
 }
 
 /** 每个原生窗口持有自己的路由、请求序号和消息流。切换仓库不改变等待确认动作的目标。 */
@@ -426,33 +477,20 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       if (idleDrainTick === 0) drain()
     }
   }, 180)
-  function statusFingerprint(snapshot: StatusSnapshot | null): string {
-    if (!snapshot) return ''
-    return JSON.stringify([
-      snapshot.root,
-      snapshot.head,
-      snapshot.branch,
-      snapshot.stagedRevision,
-      snapshot.conflict?.kind ?? null,
-      snapshot.conflict?.linkConflicts?.length ?? 0,
-      snapshot.changes.map((file) => [
-        file.id,
-        file.status,
-        file.staged,
-        file.conflict,
-        file.conflictUnresolved ?? false,
-        file.contentClassification?.kind ?? '',
-        file.previousPath ?? ''
-      ])
-    ])
-  }
-  let lastStatusFingerprint = ''
   function setStatusSnapshot(next: StatusSnapshot | null): boolean {
-    const nextFp = statusFingerprint(next)
-    if (next !== null && nextFp === lastStatusFingerprint && status() !== null) return false
-    lastStatusFingerprint = nextFp
+    if (sameStatusSnapshot(status(), next)) return false
     status.set(next)
     return true
+  }
+  let lastScanDurationMs = 0
+  function pollIntervalMs(): number {
+    const base = tab() === 'history' ? 10000 : 2500
+    const changeCount = status()?.changes.length ?? 0
+    if (changeCount < 1000 && lastScanDurationMs <= 250) return base
+    // 变更规模达到上千或单次扫描耗时明显上升时按实测耗时自适应降频，
+    // 避免后台轮询与用户主动暂存争抢同一仓库的 Lore 读写锁。
+    const adaptive = Math.max(4000, Math.round(lastScanDurationMs * 4))
+    return Math.min(15000, Math.max(base, adaptive))
   }
   let quietScanInFlight = false
   let pendingForceReloadPreview = false
@@ -467,9 +505,11 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     }
     quietScanInFlight = true
     const ticket = sequence
+    const scanStartedAt = Date.now()
     try {
       const next = await gateway.status(path)
       if (ticket !== sequence || path !== root() || disposed || busy()) return
+      lastScanDurationMs = Date.now() - scanStartedAt
       const shouldForce = Boolean(scanOptions?.forceReloadPreview || pendingForceReloadPreview)
       pendingForceReloadPreview = false
       const changed = setStatusSnapshot(next)
@@ -494,10 +534,12 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (!path) return
     const id = ++sequence
     loading.set(true)
+    const scanStartedAt = Date.now()
     try {
       const next = await gateway.status(path)
       if (id !== sequence || path !== root() || disposed) return
-      // 状态指纹未变化时复用已有快照，避免未变更列表重建与滚动条跳动。
+      lastScanDurationMs = Date.now() - scanStartedAt
+      // 状态未变化时复用已有快照，避免未变更列表重建与滚动条跳动。
       setStatusSnapshot(next)
       conflictByRoot.set(path, Boolean(next.conflict))
       syncCommitDrafts()
@@ -507,6 +549,25 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       if (id === sequence) error.set(failure(e))
     } finally {
       if (id === sequence) loading.set(false)
+    }
+  }
+  /** 仅按受影响路径向 Lore 读取真实局部 Status 并增量合并；若发生漂移或错误则回退全量 scan。 */
+  async function scanScoped(paths: string[], priorSnapshot: StatusSnapshot): Promise<StatusSnapshot | undefined> {
+    const path = root()
+    if (!path || path !== priorSnapshot.root) return scan()
+    const id = ++sequence
+    try {
+      const scoped = await gateway.statusPaths(path, paths)
+      if (id !== sequence || path !== root() || disposed) return
+      const merged = mergeScopedStatusSnapshot(priorSnapshot, scoped, paths)
+      if (!merged) return scan()
+      setStatusSnapshot(merged)
+      conflictByRoot.set(path, Boolean(merged.conflict))
+      syncCommitDrafts()
+      return merged
+    } catch {
+      if (id !== sequence || path !== root() || disposed) return
+      return scan()
     }
   }
   async function refresh() {
@@ -528,6 +589,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     const workspace = state().workspace
     if (!workspace || workspace === previous) return
     ++sequence
+    lastScanDurationMs = 0
     loading.set(false)
     setStatusSnapshot(null)
     fileFocus.set('')
@@ -560,6 +622,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     }
     controller.close()
     ++sequence
+    lastScanDurationMs = 0
     loading.set(false)
     setStatusSnapshot(null)
     repositoryIdentity.set('')
@@ -584,6 +647,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     save({ openRoots: [] })
     controller.close()
     ++sequence
+    lastScanDurationMs = 0
     loading.set(false)
     setStatusSnapshot(null)
     repositoryIdentity.set('')
@@ -654,7 +718,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     notify(null)
     progress.set('')
     busy.set(command)
-    const prior = status()?.conflict
+    const priorSnapshot = status()
+    const prior = priorSnapshot?.conflict
     if (mutates) track(command, 'running', owner, start)
     let openAfterFinish: string | null = null
     let resultToReturn: NativeResult | undefined
@@ -745,7 +810,16 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
           'lore_notification_unsubscribe'
         ].includes(command)
       ) {
-        const next = await refresh()
+        let next: StatusSnapshot | undefined
+        if (WORKSPACE_ONLY_MUTATIONS.has(command)) {
+          // 暂存、丢弃、忽略和合并属性只影响当前工作区，不改变 HEAD/分支/标签/历史；
+          // 跳过重型 controller.open()，并在大仓库小批量暂存时用真实局部 Status 增量回读。
+          const scopedPaths = scopedStagePaths(command, args, priorSnapshot, owner)
+          next = scopedPaths && priorSnapshot ? await scanScoped(scopedPaths, priorSnapshot) : await scan()
+          if (next && root() === owner && !disposed) epoch.update((n) => n + 1)
+        } else {
+          next = await refresh()
+        }
         if (!next || state().error) {
           track(command, 'succeeded', owner, start, 'refresh')
           return response
@@ -781,7 +855,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         track(command, 'failed', owner, start, code)
         // 多步骤操作可能部分成功，失败也要重新向后端获取事实。
         if (owner && root() === owner && 'repositoryPath' in args && args.repositoryPath === owner) {
-          const latest = await refresh()
+          const latest = WORKSPACE_ONLY_MUTATIONS.has(command) ? await scan() : await refresh()
           if (!prior && latest?.conflict) {
             activate('changes')
             fileFocus.set(latest.changes.find((file) => file.conflictUnresolved)?.id ?? '')
@@ -945,6 +1019,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     closeAllTabs,
     scan,
     scanQuiet,
+    pollIntervalMs,
     refresh,
     form,
     makeForm,

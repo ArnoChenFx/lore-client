@@ -212,7 +212,9 @@ impl Action {
                 }
                 return Ok(());
             }
-            Self::lore_workspace_diff { paths, .. } | Self::lore_revision_diff { paths, .. } => {
+            Self::lore_workspace_diff { paths, .. }
+            | Self::lore_revision_diff { paths, .. }
+            | Self::lore_repository_status_paths { paths, .. } => {
                 if paths.is_empty() {
                     return Err(malformed());
                 }

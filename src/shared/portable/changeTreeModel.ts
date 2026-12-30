@@ -47,6 +47,67 @@ const pathCollator = new Intl.Collator('zh-CN', {
   sensitivity: 'base'
 })
 
+function isAsciiString(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) >= 128) return false
+  }
+  return true
+}
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57
+}
+
+function toAsciiLower(code: number): number {
+  return code >= 65 && code <= 90 ? code + 32 : code
+}
+
+/**
+ * 纯 ASCII 文件名走零 ICU 跨越的自然序比较，大目录展开时比 `Intl.Collator` 快一个数量级；
+ * 含非 ASCII 字符（如中文目录名）时回退 `zh-CN` 数值排序保持本地习惯。
+ */
+function comparePathSegmentNames(left: string, right: string): number {
+  if (!isAsciiString(left) || !isAsciiString(right)) {
+    return pathCollator.compare(left, right)
+  }
+  let i = 0
+  let j = 0
+  const leftLen = left.length
+  const rightLen = right.length
+  while (i < leftLen && j < rightLen) {
+    const a = left.charCodeAt(i)
+    const b = right.charCodeAt(j)
+    if (isAsciiDigit(a) && isAsciiDigit(b)) {
+      let iEnd = i + 1
+      while (iEnd < leftLen && isAsciiDigit(left.charCodeAt(iEnd))) iEnd += 1
+      let jEnd = j + 1
+      while (jEnd < rightLen && isAsciiDigit(right.charCodeAt(jEnd))) jEnd += 1
+
+      let iStart = i
+      while (iStart < iEnd && left.charCodeAt(iStart) === 48) iStart += 1
+      let jStart = j
+      while (jStart < jEnd && right.charCodeAt(jStart) === 48) jStart += 1
+
+      const leftDigits = iEnd - iStart
+      const rightDigits = jEnd - jStart
+      if (leftDigits !== rightDigits) return leftDigits - rightDigits
+      for (let k = 0; k < leftDigits; k += 1) {
+        const diff = left.charCodeAt(iStart + k) - right.charCodeAt(jStart + k)
+        if (diff !== 0) return diff
+      }
+      i = iEnd
+      j = jEnd
+      continue
+    }
+    const la = toAsciiLower(a)
+    const lb = toAsciiLower(b)
+    if (la !== lb) return la - lb
+    i += 1
+    j += 1
+  }
+  return leftLen - rightLen
+}
+
 /** 返回 Lore 使用的正斜杠仓库相对路径。 */
 export function changeFilePath(file: RepositoryFileReference): string {
   return file.path === '.' ? file.name : `${file.path}/${file.name}`
@@ -134,32 +195,51 @@ export function buildChangeTreeRows(
   }
 
   for (const file of files) {
-    const directories = file.path === '.' ? [] : file.path.split('/').filter(Boolean)
     let current = root
-    for (const segment of directories) {
-      const path = current.path ? `${current.path}/${segment}` : segment
-      let child = current.directories.get(segment)
-      if (!child) {
-        child = {
-          name: segment,
-          path,
-          directories: new Map(),
-          files: [],
-          descendantFiles: []
+    let stoppedAtCollapsed = false
+    const rawPath = file.path
+    if (rawPath && rawPath !== '.') {
+      let start = 0
+      const len = rawPath.length
+      while (start < len) {
+        while (start < len && rawPath.charCodeAt(start) === 47) start += 1
+        if (start >= len) break
+        let end = rawPath.indexOf('/', start)
+        if (end < 0) end = len
+        const segment = rawPath.slice(start, end)
+        start = end + 1
+
+        const path = current.path ? `${current.path}/${segment}` : segment
+        let child = current.directories.get(segment)
+        if (!child) {
+          child = {
+            name: segment,
+            path,
+            directories: new Map(),
+            files: [],
+            descendantFiles: []
+          }
+          current.directories.set(segment, child)
         }
-        current.directories.set(segment, child)
+        // 每个祖先只追加一次，保留输入快照的顺序供目录动作直接使用。
+        child.descendantFiles.push(file)
+        // 已折叠目录的子树不会渲染为可见行，在此立即停止向下拆分，避免为上万隐藏文件构造数千嵌套目录节点。
+        if (collapsedDirectories.has(path)) {
+          stoppedAtCollapsed = true
+          break
+        }
+        current = child
       }
-      // 每个祖先只追加一次，保留输入快照的顺序供目录动作直接使用。
-      child.descendantFiles.push(file)
-      current = child
     }
-    current.files.push(file)
+    if (!stoppedAtCollapsed) {
+      current.files.push(file)
+    }
   }
 
   const rows: ChangeTreeRow[] = []
   const visit = (directory: MutableDirectory, depth: number) => {
     const directories = [...directory.directories.values()].sort((left, right) =>
-      pathCollator.compare(left.name, right.name)
+      comparePathSegmentNames(left.name, right.name)
     )
     for (const child of directories) {
       const expanded = !collapsedDirectories.has(child.path)
@@ -178,7 +258,7 @@ export function buildChangeTreeRows(
       }
     }
 
-    const sortedFiles = [...directory.files].sort((left, right) => pathCollator.compare(left.name, right.name))
+    const sortedFiles = [...directory.files].sort((left, right) => comparePathSegmentNames(left.name, right.name))
     for (const file of sortedFiles) {
       rows.push({
         id: changeFileObjectId(file.id),
@@ -194,6 +274,70 @@ export function buildChangeTreeRows(
 
   visit(root, 0)
   return rows
+}
+
+/**
+ * 收集一组变更文件中出现的全部目录相对路径，供“全部收起”直接复用，
+ * 无需构造完整展开的树行模型或执行排序。
+ */
+export function collectChangeDirectoryPaths(files: readonly ChangeFile[]): Set<string> {
+  const directories = new Set<string>()
+  for (const file of files) {
+    if (!file.path || file.path === '.') continue
+    let path = file.path.split('/').filter(Boolean).join('/')
+    while (path) {
+      if (directories.has(path)) break
+      directories.add(path)
+      const separator = path.lastIndexOf('/')
+      path = separator < 0 ? '' : path.slice(0, separator)
+    }
+  }
+  return directories
+}
+
+/**
+ * 不构造完整展开树行，直接从同一分区的文件列表中解析独立对象选区对应的真实文件集合。
+ *
+ * 保持与 `resolveSelectedChangeFiles` 完全一致的语义与输入文件顺序，避免上万个折叠变更
+ * 为了响应一次点击或暂存动作而全量展开并排序整棵树。
+ */
+export function resolveSelectedChangeFilesDirect(
+  selectedObjectIds: readonly string[],
+  files: readonly ChangeFile[],
+  scope: ChangeTreeScope
+): ChangeFile[] {
+  if (!selectedObjectIds.length || !files.length) return []
+  const fileIds = new Set<string>()
+  const dirPrefix = `directory:${scope}:`
+  const directoryPaths: string[] = []
+  for (const id of selectedObjectIds) {
+    if (id.startsWith('file:')) {
+      fileIds.add(id.slice(5))
+    } else if (id.startsWith(dirPrefix)) {
+      const dir = id.slice(dirPrefix.length)
+      if (dir) directoryPaths.push(dir)
+    }
+  }
+  if (!fileIds.size && !directoryPaths.length) return []
+  const dirPathSet = directoryPaths.length ? new Set(directoryPaths) : null
+  const matched: ChangeFile[] = []
+  for (const file of files) {
+    if (fileIds.has(file.id)) {
+      matched.push(file)
+      continue
+    }
+    if (!dirPathSet || !file.path || file.path === '.') continue
+    let current = file.path.includes('//') ? file.path.split('/').filter(Boolean).join('/') : file.path
+    while (current) {
+      if (dirPathSet.has(current)) {
+        matched.push(file)
+        break
+      }
+      const separator = current.lastIndexOf('/')
+      current = separator < 0 ? '' : current.slice(0, separator)
+    }
+  }
+  return matched
 }
 
 /**

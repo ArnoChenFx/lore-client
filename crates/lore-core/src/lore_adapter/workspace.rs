@@ -31,7 +31,40 @@ struct LoreFilePreviewStreamHeader {
 fn reset_legacy_dirty_only_anchor_before_stage(
     repository_path: &str,
 ) -> Result<(), LoreCommandError> {
-    let inspect_globals = global_args(repository_path)?;
+    // 先用 `revision_only: 1` + `local = 1` 做零树遍历探针，确认没有 staged anchor 时立即返回，
+    // 避免每次 Stage 都发起远端网络探测或遍历上万个工作区状态节点。
+    let mut rev_globals = global_args(repository_path)?;
+    rev_globals.local = 1;
+    let rev_status = run_operation("repository.status.pre-stage-revision", move |callback| {
+        lore::runtime().block_on(lore::repository::status(
+            rev_globals,
+            LoreRepositoryStatusArgs {
+                staged: 1,
+                scan: 0,
+                check_dirty: 0,
+                reset: 0,
+                sync_point: 0,
+                revision_only: 1,
+                count: 0,
+                paths: LoreArray::default(),
+            },
+            callback,
+        ))
+    })?;
+    ensure_operation_success(&rev_status, "Inspect staged anchor before Stage")?;
+
+    let has_staged_anchor = rev_status
+        .events
+        .iter()
+        .find(|event| event["tagName"] == "repositoryStatusRevision")
+        .and_then(|event| event["data"]["revisionStaged"].as_str())
+        .is_some_and(|revision| !is_zero_hash(revision));
+    if !has_staged_anchor {
+        return Ok(());
+    }
+
+    let mut inspect_globals = global_args(repository_path)?;
+    inspect_globals.local = 1;
     let status = run_operation("repository.status.pre-stage-inspect", move |callback| {
         lore::runtime().block_on(lore::repository::status(
             inspect_globals,
@@ -50,16 +83,6 @@ fn reset_legacy_dirty_only_anchor_before_stage(
     })?;
     ensure_operation_success(&status, "Inspect staged state before Stage")?;
 
-    let has_staged_anchor = status
-        .events
-        .iter()
-        .find(|event| event["tagName"] == "repositoryStatusRevision")
-        .and_then(|event| event["data"]["revisionStaged"].as_str())
-        .is_some_and(|revision| !is_zero_hash(revision));
-    if !has_staged_anchor {
-        return Ok(());
-    }
-
     let has_explicit_state = status.events.iter().any(|event| {
         if event["tagName"] != "repositoryStatusFile" {
             return false;
@@ -72,7 +95,8 @@ fn reset_legacy_dirty_only_anchor_before_stage(
         return Ok(());
     }
 
-    let reset_globals = global_args(repository_path)?;
+    let mut reset_globals = global_args(repository_path)?;
+    reset_globals.local = 1;
     let reset = run_operation("repository.status.pre-stage-reset", move |callback| {
         lore::runtime().block_on(lore::repository::status(
             reset_globals,

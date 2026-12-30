@@ -95,6 +95,7 @@ const enUSStatic = {
     lore_repository_view_preview: 'Preview view changes',
     lore_repository_view_apply: 'Apply view',
     lore_repository_status: 'Status',
+    lore_repository_status_paths: 'Scoped status',
     lore_stage: 'Stage',
     lore_stage_move: 'Stage move',
     lore_unstage: 'Unstage',
