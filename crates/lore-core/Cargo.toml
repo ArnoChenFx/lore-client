@@ -1,6 +1,6 @@
 [package]
 name = "lore-core"
-version = "0.3.0"
+version = "0.3.1"
 description = "Embedded Lore core adapter library for Lore Client"
 authors = ["Lore Client Contributors"]
 edition = "2021"
