@@ -583,7 +583,6 @@ const enUSStatic = {
   nativeBrowseDescription:
     'Open a local repository to explore branches, tags, history and file diffs. Your working copy stays unchanged.',
   nativeFolder: 'Choose folder',
-  nativeFolderPrompt: 'Full path to a repository or a folder inside it',
   nativeOpen: 'Open repository',
   nativeSwitch: 'Switch repository',
   nativeRecent: 'Last opened',

@@ -2,8 +2,9 @@ import { test, open, expect } from 'nsh/test'
 
 test('opens the full account settings from the launcher and merges only matching identities', async () => {
   const app = await open('./fixtures/Settings.tsx', { width: 1280, height: 720 })
-  await app.waitFor('id:accounts')
-  await app.press('id:accounts')
+  await app.waitFor('id:settings')
+  await app.press('id:settings')
+  await app.press('id:settings-accounts')
   await app.waitFor('id:account-row-1')
   expect(app.count('id:settings-integrations')).toBe(1)
   expect(app.count('id:account-row-2')).toBe(0)
@@ -87,8 +88,9 @@ test('edits two independent presets and exercises native list selection', async 
 })
 test('clears one use credentials on failed requests, never leaking into the panel', async () => {
   const app = await open('./fixtures/Settings.tsx', { width: 1280, height: 720 })
-  await app.waitFor('id:accounts')
-  await app.press('id:accounts')
+  await app.waitFor('id:settings')
+  await app.press('id:settings')
+  await app.press('id:settings-accounts')
   await app.waitFor('id:account-row-1')
   await app.press('id:account-add')
   await app.type('id:account-secret', 'sample-input-for-rejection')
@@ -99,8 +101,9 @@ test('clears one use credentials on failed requests, never leaking into the pane
 })
 test('closes a binding picker and confirms clearing accounts separately', async () => {
   const app = await open('./fixtures/Settings.tsx', { width: 1280, height: 720 })
-  await app.waitFor('id:accounts')
-  await app.press('id:accounts')
+  await app.waitFor('id:settings')
+  await app.press('id:settings')
+  await app.press('id:settings-accounts')
   await app.waitFor('id:account-row-1')
   await app.press('id:detail-repositories')
   await app.press('id:account-bind-0')

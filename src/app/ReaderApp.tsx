@@ -1,6 +1,6 @@
 import i18next from 'i18next'
 import { Image, Text, View, cleanup, computed, locale, setColorScheme, signal, token } from 'nsh'
-import { Input, ResizablePanel, ResizablePanelGroup } from 'nsh/base'
+import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { currentWindow, FileDialog, windowState } from 'nsh/desktop'
 
 import type icon from '../../assets/lore.png'
@@ -100,16 +100,13 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     justNow: () => tr.t('status.justNow', { lng: language() }),
     count: (name, count) => tr.t('status.' + name, { lng: language(), count })
   }
-  const path = signal('')
   const switching = desk.showingPicker
   const { root, options, tab, busy } = desk
   const showWelcome = () => !root() || switching()
   const open = async (directory: string) => {
     await desk.open(directory)
-    if (!state().error && !switching()) path.set('')
-    else if (state().error === 'reader_unmanaged') {
+    if (state().error === 'reader_unmanaged') {
       // 只对探测结果明确为普通目录的路径给出初始化表单，不自动执行写入。
-      path.set(directory)
       controller.dismiss()
       desk.form('lore_repository_initialize', { directoryPath: directory })
     }
@@ -373,48 +370,8 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                 {t('ordinaryDirectoriesAskConfirmationFirst_9abc')}
               </Text>
             </View>
-            <View class="gap-2 flex-row items-center" style={{ width: 480, marginTop: 10 }}>
-              <Input
-                testID="repo-path"
-                value={path()}
-                placeholder={t('nativeFolderPrompt')}
-                accessibilityLabel={t('nativeFolderPrompt')}
-                style={{
-                  flex: 1,
-                  height: 31,
-                  fontSize: 12,
-                  borderWidth: 1,
-                  paddingHorizontal: 9,
-                  borderRadius: 3,
-                  borderColor: token('border'),
-                  color: token('foreground'),
-                  backgroundColor: token('input')
-                }}
-                onChange={(e) => path.set(e.value)}
-                onSubmit={(e) => void open(e.text)}
-                focusStyle={{ borderColor: token('focus') }}
-                hoverStyle={{ borderColor: token('focus') }}
-              />
-              <Action
-                id="open"
-                label={word('open')}
-                disabled={!state().ready || !path() || disable()}
-                onPress={() => void open(path())}
-              />
-            </View>
-            <View class="gap-2 flex-row items-center">
-              <Action
-                id="initialize"
-                label={word('initialize')}
-                onPress={() => desk.form('lore_repository_initialize', { directoryPath: path() })}
-              />
-              <Action id="clone" label={word('clone')} onPress={() => desk.form('lore_repository_clone')} />
-              <Action
-                id="accounts"
-                label={word('accounts')}
-                onPress={() => desk.popup.set({ kind: 'settings', page: 'accounts' })}
-              />
-              <If when={root()}>
+            <If when={root()}>
+              <View style={{ marginTop: 6 }}>
                 <Action
                   id="cancel-switch"
                   label={t('cancel')}
@@ -423,8 +380,8 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                     switching.set(false)
                   }}
                 />
-              </If>
-            </View>
+              </View>
+            </If>
             <If when={options().recentRoots.length}>
               <View style={{ marginTop: 6, width: 480, gap: 4 }}>
                 <Text style={{ fontSize: 11, color: token('muted-foreground') }}>{word('recent')}</Text>

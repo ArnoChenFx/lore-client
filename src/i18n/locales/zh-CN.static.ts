@@ -578,7 +578,6 @@ const zhCNStatic = {
   nativeBrowseTitle: '浏览 Lore 仓库',
   nativeBrowseDescription: '打开本地仓库，查看分支、标签和文件差异。浏览历史不会改变工作区。',
   nativeFolder: '选择文件夹',
-  nativeFolderPrompt: '仓库或其子目录的完整路径',
   nativeOpen: '打开仓库',
   nativeSwitch: '切换仓库',
   nativeRecent: '上次打开',
