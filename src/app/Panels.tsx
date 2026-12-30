@@ -813,18 +813,8 @@ function About(p: { ui: UI }) {
   }
   return (
     <View testID="about-panel" style={{ paddingHorizontal: 22, paddingVertical: 20, gap: 16 }}>
-      <View
-        class="gap-3 flex-row items-center"
-        style={{ paddingBottom: 14, borderBottomWidth: 1, borderColor: token('border') }}
-      >
-        <Image src={icon} style={{ width: 64, height: 64 }} />
-        <View class="gap-1 flex-1">
-          <Text class="text-foreground font-semibold" style={{ fontSize: 18 }}>
-            {appInfo().name}
-          </Text>
-          <Text class="text-muted-foreground text-xs">{appInfo().version}</Text>
-          <Text class="text-muted-foreground text-xs">{t('nativeDesktopClientLoreNsh')}</Text>
-        </View>
+      <View class="items-center justify-center" style={{ paddingVertical: 4 }}>
+        <Image testID="about-logo" src={icon} style={{ width: 64, height: 64 }} />
       </View>
       <View class="gap-2" style={{ padding: 12, borderWidth: 1, borderColor: token('border'), borderRadius: 4 }}>
         <View class="gap-2 flex-row">

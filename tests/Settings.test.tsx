@@ -143,13 +143,17 @@ test('expands update release notes to fill dialog height above footer actions', 
   await app.waitFor('id:about-menu')
   expect(app.count('id:operations')).toBe(0)
   await app.press('id:about-menu')
+  await app.waitFor('id:about-logo')
   await app.waitFor('id:about-nsh-version')
   await app.waitFor('id:about-actions')
   const aboutDialog = app.layout('id:dialog-body')!
+  const aboutLogo = app.layout('id:about-logo')!
   const aboutProject = app.layout('id:project')!
   const aboutReleases = app.layout('id:releases')!
+  const logoMid = aboutLogo.x + aboutLogo.width / 2
   const buttonsMid = (aboutProject.x + aboutReleases.x + aboutReleases.width) / 2
   const dialogMid = aboutDialog.x + aboutDialog.width / 2
+  expect(Math.abs(logoMid - dialogMid)).toBeLessThanOrEqual(2)
   expect(Math.abs(buttonsMid - dialogMid)).toBeLessThanOrEqual(2)
   expect(aboutReleases.y + aboutReleases.height).toBeLessThan(aboutDialog.y + aboutDialog.height - 10)
   expect(app.texts().join(' ')).toContain('Native Shell')

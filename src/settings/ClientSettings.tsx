@@ -280,7 +280,7 @@ function General(p: { ui: UI }) {
           </View>
         </View>
         <SectionDivider />
-        <View class="gap-2 flex-row items-center" style={{ flexWrap: 'wrap' }}>
+        <View class="gap-2 flex-row items-center justify-end" style={{ flexWrap: 'wrap' }}>
           <Action
             id="color-scheme-import"
             compact
