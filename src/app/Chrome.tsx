@@ -771,8 +771,7 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
               desk.popup.set({ kind: 'update' })
               void p.ui.updater.check({ quiet: false })
             }
-          },
-          { id: 'operations', label: t('viewOperationHistory'), run: () => popup('activity') }
+          }
         ]
       case 'create':
         return [

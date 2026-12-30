@@ -270,12 +270,6 @@ function General(p: { ui: UI }) {
             }
           </Each>
         </View>
-        <Check
-          id="setting-sidebar"
-          label={t('showBranchSidebar')}
-          active={state().prefs.sidebar}
-          set={(sidebar) => controller.configure({ sidebar })}
-        />
       </View>
 
       <Legend label={t('codeColorSchemes')} />

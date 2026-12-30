@@ -16,6 +16,7 @@ export interface UI {
   colorSchemes: ColorSchemeStore
   updater: {
     state: () => UpdaterState
+    nshVersion: () => string
     check: (options?: { quiet?: boolean; openDialogOnAvailable?: boolean }) => Promise<AppUpdateInfo | null>
     downloadAndInstall: (mode: 'restart' | 'quit') => Promise<boolean>
     cancelDownload: () => void

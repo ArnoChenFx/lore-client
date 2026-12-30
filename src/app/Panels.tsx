@@ -753,7 +753,7 @@ export function Panels(p: { ui: UI }) {
                                 : panel().kind === 'tagDetails'
                                   ? 360
                                   : panel().kind === 'about'
-                                    ? 480
+                                    ? 410
                                     : panel().kind === 'update'
                                       ? 480
                                       : 534,
@@ -900,22 +900,18 @@ export function Panels(p: { ui: UI }) {
 }
 
 function About(p: { ui: UI }) {
-  const { word, t, gateway, desk } = p.ui
+  const { word, t, gateway, desk, updater } = p.ui
+  const nshVersion = () => updater.nshVersion()
   const info = useRead(
     () => true,
-    async () => ({
-      runtime: (await gateway.call('lore_runtime_info', {})).value as {
+    async () =>
+      (await gateway.call('lore_runtime_info', {})).value as {
         libraryVersion: string
         integrationMode?: string
         sourceRevision: string
-      },
-      logs: await gateway.device<{ directoryPath?: string; directory?: string }>('application_log_info')
-    })
+      }
   )
-  async function link(
-    action:
-      'application_log_open_directory' | 'application_open_project_repository' | 'application_open_project_releases'
-  ) {
+  async function link(action: 'application_open_project_repository' | 'application_open_project_releases') {
     try {
       await gateway.device(action)
     } catch {
@@ -947,24 +943,36 @@ function About(p: { ui: UI }) {
             {appInfo().version}
           </Text>
         </View>
+        <If when={nshVersion()}>
+          {(version) => (
+            <View class="gap-2 flex-row" testID="about-nsh-version">
+              <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
+                Native Shell
+              </Text>
+              <Text class="text-foreground text-xs" style={{ flex: 1 }}>
+                {version()}
+              </Text>
+            </View>
+          )}
+        </If>
         <If when={info.value()}>
-          {(data) => (
+          {(runtime) => (
             <>
               <View class="gap-2 flex-row">
                 <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
                   Lore Core
                 </Text>
                 <Text class="text-foreground text-xs" style={{ flex: 1 }}>
-                  {data().runtime.libraryVersion}
+                  {runtime().libraryVersion}
                 </Text>
               </View>
-              <If when={data().runtime.integrationMode}>
+              <If when={runtime().integrationMode}>
                 <View class="gap-2 flex-row">
                   <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
                     {p.ui.field('integrationMode')}
                   </Text>
                   <Text class="text-foreground text-xs" style={{ flex: 1 }}>
-                    {data().runtime.integrationMode}
+                    {runtime().integrationMode}
                   </Text>
                 </View>
               </If>
@@ -973,15 +981,7 @@ function About(p: { ui: UI }) {
                   {t('sourceRevision')}
                 </Text>
                 <Text class="text-foreground text-xs" style={{ flex: 1, fontFamily: 'monospace' }}>
-                  {data().runtime.sourceRevision.slice(0, 12)}
-                </Text>
-              </View>
-              <View class="gap-2 flex-row">
-                <Text class="text-muted-foreground text-xs" style={{ width: 130 }}>
-                  {word('logs')}
-                </Text>
-                <Text class="text-foreground text-xs" style={{ flex: 1, userSelect: 'text' }}>
-                  {data().logs.directoryPath ?? data().logs.directory ?? ''}
+                  {runtime().sourceRevision.slice(0, 12)}
                 </Text>
               </View>
             </>
@@ -1000,21 +1000,6 @@ function About(p: { ui: UI }) {
           glyph="external-link"
           label={word('releases')}
           onPress={() => void link('application_open_project_releases')}
-        />
-        <Action
-          id="logs"
-          glyph="folder-open"
-          label={word('logs')}
-          onPress={() => void link('application_log_open_directory')}
-        />
-        <Action
-          id="updates"
-          glyph="refresh-cw"
-          label={word('update')}
-          onPress={() => {
-            p.ui.desk.popup.set({ kind: 'update' })
-            void p.ui.updater.check({ quiet: false })
-          }}
         />
       </View>
     </Scroll>

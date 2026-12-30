@@ -63,6 +63,13 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   updaterState.set(updaterController.getState())
   const updater: UI['updater'] = {
     state: () => updaterState(),
+    nshVersion: () => {
+      try {
+        return updaterAdapter.shellInfo().nshVersion || ''
+      } catch {
+        return ''
+      }
+    },
     check: async (checkOptions) => {
       const found = await updaterController.check({
         quiet: checkOptions?.quiet,
