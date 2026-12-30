@@ -38,7 +38,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libfontconfig1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libfontconfig1-dev pkg-config lld
+          echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
@@ -65,15 +66,44 @@ jobs:
           irm https://nsh.dev/install.ps1 | iex
           "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Verify NSH installation
-        run: nsh --version
+      - name: Verify NSH installation and record toolchain versions
+        id: toolchain
+        shell: bash
+        run: |
+          nsh --version
+          rustc --version
+          nsh_ver="$(nsh --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
+          rustc_ver="$(rustc --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
+          echo "nsh=${nsh_ver}" >> "$GITHUB_OUTPUT"
+          echo "rustc=${rustc_ver}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
 
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
         with:
+          cache-on-failure: true
           workspaces: |
             ./crates/lore-core -> target
             ./ext/loreclient-native -> target
+
+      - name: Cache NSH build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.nsh/target
+            ~/.nsh/builds
+            ~/.nsh/nshms
+          key: nsh-ci-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('nsh.json', 'nsh.lock', '.cargo/config.toml', 'crates/lore-core/Cargo.lock', 'ext/loreclient-native/Cargo.lock') }}
+          restore-keys: |
+            nsh-ci-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-
+            nsh-ci-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-
 
       - name: Install JS tooling dependencies
         run: bun install --frozen-lockfile
@@ -87,6 +117,7 @@ jobs:
           cargo fmt --manifest-path ext/loreclient-native/Cargo.toml -- --check
 
       - name: Check lore-core crate
+        if: runner.os != 'Linux'
         run: cargo check --manifest-path crates/lore-core/Cargo.toml --locked
 
       - name: Run lore-core unit tests
@@ -107,3 +138,12 @@ jobs:
 
       - name: Run NSH headless UI tests
         run: bun run test:native
+
+      - name: Prune oversized debug symbols before caching
+        if: always()
+        shell: bash
+        run: |
+          if [ -d "$HOME/.nsh/target" ]; then
+            find "$HOME/.nsh/target" -type f -name '*.pdb' -delete 2>/dev/null || true
+            find "$HOME/.nsh/target" -type d -name 'incremental' -exec rm -rf {} + 2>/dev/null || true
+          fi
