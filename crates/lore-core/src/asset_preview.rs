@@ -9,7 +9,6 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::OnceLock;
 
 const MAX_DIRECTORY_ENTRIES: usize = 500;
 const MAX_DECLARED_ENTRIES: usize = 100_000;
@@ -2212,15 +2211,16 @@ pub fn prepare_preview_payload(
 /// usvg 的默认字符串解析器会把 href 当成本地路径读取，因此这里必须同时拒绝字符串
 /// 与 data URL 资源；脚本、链接和事件属性不会进入渲染树。最终 WebView 只收到 PNG。
 fn rasterize_svg_preview(bytes: &[u8]) -> Result<(&'static str, Vec<u8>), AssetPreviewError> {
-    static FONT_RESOLVER: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
-
+    // FontdbResolver::system() 内部延迟扫描系统字体，不放入全局静态 OnceLock，
+    // 这样无文字 SVG 零字体开销，含文字 SVG 渲染完毕后也能立即释放系统字体数据库内存。
+    let font_resolver = resvg::usvg::FontdbResolver::system();
     let options = resvg::usvg::Options::default();
     let resolvers = resvg::usvg::Resolvers {
         image_href: resvg::usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _, _| None),
             resolve_string: Box::new(|_, _, _| None),
         },
-        font: FONT_RESOLVER.get_or_init(resvg::usvg::FontdbResolver::system),
+        font: &font_resolver,
     };
 
     let tree = resvg::usvg::Tree::from_data(bytes, &options, &resolvers).map_err(|error| {

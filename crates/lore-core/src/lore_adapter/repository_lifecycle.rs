@@ -63,7 +63,7 @@ pub(super) fn initialize_repository(
         // 单一仓库名只有在 offline/local 模式下才是 Lore 的合法 Create 输入。
         offline: 1,
         store_keep_alive: 1,
-        store_keep_alive_seconds: 30,
+        store_keep_alive_seconds: 15,
         ..Default::default()
     };
     globals.identity = repository_identity.clone().unwrap_or_default().into();

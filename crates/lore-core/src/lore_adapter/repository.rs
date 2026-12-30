@@ -625,7 +625,7 @@ pub async fn lore_repository_clone(
             repository_path: destination.clone().into(),
             working_directory: destination.into(),
             store_keep_alive: 1,
-            store_keep_alive_seconds: 30,
+            store_keep_alive_seconds: 15,
             identity: user_id.unwrap_or_default().into(),
             ..Default::default()
         };
@@ -904,7 +904,7 @@ struct CachedClassificationEntry {
     classification: FileContentClassification,
 }
 
-const MAX_CLASSIFICATION_CACHE_ENTRIES: usize = 16_384;
+const MAX_CLASSIFICATION_CACHE_ENTRIES: usize = 4_096;
 /// 列表阶段同步前缀采样的未暂存文件数上限。
 ///
 /// 仓库出现数千至上万个未暂存变更（如大型游戏资产目录）时，逐项 canonicalize 并打开文件
@@ -916,6 +916,17 @@ pub(super) const MAX_EAGER_WORKSPACE_CLASSIFICATION_FILES: usize = 512;
 fn workspace_classification_cache() -> &'static Mutex<HashMap<PathBuf, CachedClassificationEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedClassificationEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 切换或关闭仓库时清理该仓库在工作区分类缓存中的残留条目并收缩哈希表容量。
+pub(super) fn prune_workspace_classification_cache(repository_root: &Path) {
+    if let Ok(mut cache) = workspace_classification_cache().lock() {
+        let before = cache.len();
+        cache.retain(|path, _| !path.starts_with(repository_root));
+        if cache.len() < before {
+            cache.shrink_to_fit();
+        }
+    }
 }
 
 fn metadata_modified_nanos(metadata: &fs::Metadata) -> Option<u128> {

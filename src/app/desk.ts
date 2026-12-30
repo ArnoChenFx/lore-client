@@ -615,6 +615,9 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     await controller.open(path)
     const workspace = state().workspace
     if (!workspace || workspace === previous) return
+    if (previous && previous.root !== workspace.root) {
+      void gateway.releaseRepository(previous.root)
+    }
     ++sequence
     lastScanDurationMs = 0
     loading.set(false)
@@ -645,9 +648,11 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     save({ openRoots: roots })
     if (root() !== path) {
       syncCommitDrafts(roots)
+      void gateway.releaseRepository(path)
       return
     }
     controller.close()
+    void gateway.releaseRepository(path)
     ++sequence
     lastScanDurationMs = 0
     loading.set(false)
@@ -661,18 +666,26 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   }
   async function closeOtherTabs(path: string) {
     if (!path || busy() || state().busy === 'opening') return
+    const removedRoots = options().openRoots.filter((item) => item !== path)
     for (const key of [...conflictByRoot.keys()]) {
       if (key !== path) conflictByRoot.delete(key)
     }
     save({ openRoots: [path] })
     syncCommitDrafts([path])
+    for (const removed of removedRoots) {
+      void gateway.releaseRepository(removed)
+    }
     if (root() !== path) await open(path)
   }
   function closeAllTabs() {
     if (busy() || state().busy === 'opening') return
+    const removedRoots = [...new Set([...options().openRoots, ...(root() ? [root()] : [])])]
     conflictByRoot.clear()
     save({ openRoots: [] })
     controller.close()
+    for (const removed of removedRoots) {
+      void gateway.releaseRepository(removed)
+    }
     ++sequence
     lastScanDurationMs = 0
     loading.set(false)
@@ -991,12 +1004,14 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   function dispose() {
     disposed = true
     ++sequence
+    const activeRoot = root()
     clearInterval(timer)
     clearInterval(minute)
     if (detectionTimer) clearTimeout(detectionTimer)
     if (noticeTimer) clearTimeout(noticeTimer)
     if (refreshTimer) clearTimeout(refreshTimer)
     flushLayout()
+    if (activeRoot) void gateway.releaseRepository(activeRoot)
     void watch()
   }
   return {

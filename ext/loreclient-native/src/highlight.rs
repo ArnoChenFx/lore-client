@@ -74,11 +74,13 @@ struct CompiledTheme {
     rules: Vec<TokenRule>,
 }
 
-fn syntax_set() -> &'static SyntaxSet {
+/// 仅包含 Godot 专有语法（GDScript / GDShader）的轻量级语法集（< 200 KiB）。
+/// 与 `two-face` 全量语法集彻底分离，既避免 `.into_builder().build()` 重链接 180+ 种语法带来的
+/// 巨额堆峰值与碎片，也让 Godot 项目查看 `.gd`/`.gdshader` 时完全无需解压 `two-face`。
+fn godot_syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(|| {
-        // two-face 未内置 Godot 的 GDScript / GDShader 语法，在标准语法集基础上追加内置定义。
-        let mut builder = two_face::syntax::extra_newlines().into_builder();
+        let mut builder = syntect::parsing::SyntaxSetBuilder::new();
         for (label, source) in [
             (
                 "GDScript",
@@ -95,6 +97,12 @@ fn syntax_set() -> &'static SyntaxSet {
         }
         builder.build()
     })
+}
+
+/// 直接复用 `two-face` 预链接的语法二进制转储，不再调用 `.into_builder().build()` 全量反解与重建。
+fn extra_syntax_set() -> &'static SyntaxSet {
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
 fn builtin_theme_json(id: &str) -> Option<&'static str> {
@@ -495,7 +503,9 @@ fn resolve_scope_style<'a>(theme: &'a CompiledTheme, stack: &ScopeStack) -> (Opt
     (best_fg, best_font)
 }
 
-fn find_syntax<'a>(set: &'a SyntaxSet, language_or_path: &str) -> Option<&'a SyntaxReference> {
+fn resolve_syntax(
+    language_or_path: &str,
+) -> Option<(&'static SyntaxSet, &'static SyntaxReference)> {
     let trimmed = language_or_path.trim();
     if trimmed.is_empty() {
         return None;
@@ -511,9 +521,53 @@ fn find_syntax<'a>(set: &'a SyntaxSet, language_or_path: &str) -> Option<&'a Syn
         _ => stripped,
     };
     let path = Path::new(clean);
+    let lower_token = clean.to_ascii_lowercase();
+    if matches!(
+        lower_token.as_str(),
+        "gd" | "gdscript" | "gdshader" | "gdshaderinc"
+    ) {
+        let godot = godot_syntax_set();
+        let ext = if lower_token.starts_with("gdshader") {
+            "gdshader"
+        } else {
+            "gd"
+        };
+        if let Some(found) = godot
+            .find_syntax_by_extension(ext)
+            .or_else(|| godot.find_syntax_by_token(ext))
+        {
+            return Some((godot, found));
+        }
+    }
+    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+        let ext_lower = ext.to_ascii_lowercase();
+        // 纯文本/无语法文件直接跳过，不触发全量 two-face 语法集解压。
+        if matches!(ext_lower.as_str(), "txt" | "log" | "csv" | "tsv" | "uid") {
+            return None;
+        }
+        if matches!(
+            ext_lower.as_str(),
+            "gd" | "gdscript" | "gdshader" | "gdshaderinc"
+        ) {
+            let godot = godot_syntax_set();
+            let mapped = if ext_lower.starts_with("gdshader") {
+                "gdshader"
+            } else {
+                "gd"
+            };
+            if let Some(found) = godot
+                .find_syntax_by_extension(mapped)
+                .or_else(|| godot.find_syntax_by_token(mapped))
+            {
+                return Some((godot, found));
+            }
+        }
+    }
+
+    let set = extra_syntax_set();
     if let Some(file_name) = path.file_name().and_then(|s| s.to_str()) {
         if let Some(found) = set.find_syntax_by_token(file_name) {
-            return Some(found);
+            return Some((set, found));
         }
     }
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
@@ -524,21 +578,19 @@ fn find_syntax<'a>(set: &'a SyntaxSet, language_or_path: &str) -> Option<&'a Syn
             "inl" | "ipp" => "cpp",
             "hlsl" | "fx" | "ush" | "usf" => "hlsl",
             "glsl" | "vert" | "frag" | "comp" => "glsl",
-            "gd" | "gdscript" => "gd",
-            "gdshader" | "gdshaderinc" => "gdshader",
             "uproject" | "uplugin" => "json",
             "meta" | "asset" | "prefab" | "unity" | "mat" => "yaml",
             "tscn" | "tres" | "cfg" | "ini" => "ini",
             _ => ext,
         };
         if let Some(found) = set.find_syntax_by_extension(mapped) {
-            return Some(found);
+            return Some((set, found));
         }
         if let Some(found) = set.find_syntax_by_token(mapped) {
-            return Some(found);
+            return Some((set, found));
         }
     }
-    set.find_syntax_by_token(clean)
+    set.find_syntax_by_token(clean).map(|found| (set, found))
 }
 
 struct SpanBuilder<'a> {
@@ -705,15 +757,21 @@ pub fn highlight_code(
     text: &str,
 ) -> HighlightOutput {
     let theme = resolve_theme(scheme_id, appearance);
-    let set = syntax_set();
-    let mut builder = SpanBuilder::new(&theme);
-    let Some(syntax) = find_syntax(set, language_or_path) else {
+    if text.is_empty() {
+        return HighlightOutput {
+            palette: theme.palette.clone(),
+            colors: Vec::new(),
+            spans: Vec::new(),
+        };
+    }
+    let Some((set, syntax)) = resolve_syntax(language_or_path) else {
         return HighlightOutput {
             palette: theme.palette.clone(),
             colors: Vec::new(),
             spans: Vec::new(),
         };
     };
+    let mut builder = SpanBuilder::new(&theme);
 
     let mut state = ParseState::new(syntax);
     let mut stack = ScopeStack::new();
@@ -780,15 +838,24 @@ pub fn highlight_diff(
     patch: Option<&str>,
 ) -> HighlightOutput {
     let theme = resolve_theme(scheme_id, appearance);
-    let set = syntax_set();
-    let mut builder = SpanBuilder::new(&theme);
-    let Some(syntax) = find_syntax(set, language_or_path) else {
+    let has_content = old_text.is_some_and(|s| !s.is_empty())
+        || new_text.is_some_and(|s| !s.is_empty())
+        || patch.is_some_and(|s| !s.is_empty());
+    if !has_content {
+        return HighlightOutput {
+            palette: theme.palette.clone(),
+            colors: Vec::new(),
+            spans: Vec::new(),
+        };
+    }
+    let Some((set, syntax)) = resolve_syntax(language_or_path) else {
         return HighlightOutput {
             palette: theme.palette.clone(),
             colors: Vec::new(),
             spans: Vec::new(),
         };
     };
+    let mut builder = SpanBuilder::new(&theme);
 
     if old_text.is_some() || new_text.is_some() {
         for (side, content) in [
@@ -1084,5 +1151,16 @@ mod tests {
                 && output.spans.iter().any(|s| s[0] == 1 && s[1] == 1),
             "hunk should continue past deleted `-- ` / added `++ ` body lines"
         );
+    }
+
+    #[test]
+    fn skips_syntax_parsing_for_plain_text_and_empty_inputs() {
+        let plain = highlight_code("docs/notes.txt", "lore-diff-dark", "dark", "hello world\n");
+        assert!(plain.spans.is_empty());
+        assert_eq!(plain.palette.scheme_id, "lore-diff-dark");
+
+        let empty = highlight_diff("src/main.rs", "dracula", "dark", None, None, Some(""));
+        assert!(empty.spans.is_empty());
+        assert_eq!(empty.palette.scheme_id, "dracula");
     }
 }

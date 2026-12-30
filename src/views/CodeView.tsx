@@ -55,11 +55,6 @@ export function CodeView(p: { ui: UI; content: string; filePath: string; testID?
   })
   const decorations = computed<EditorDecoration[]>(() => spansToEditorDecorations(currentHighlight()))
   const styles = computed(() => buildEditorStyles(activePalette()))
-  const hasNativeHighlight = computed(() => {
-    if (currentHighlight() !== null) return true
-    const state = highlight()
-    return Boolean(state && state.baseKey === baseKey() && state.output !== null)
-  })
 
   return (
     <View class="flex-1" testID={p.testID ?? 'code-view'}>
@@ -72,7 +67,7 @@ export function CodeView(p: { ui: UI; content: string; filePath: string; testID?
         indentGuides
         activeLine={false}
         scrollBeyondLastLine={false}
-        highlighting={!hasNativeHighlight()}
+        highlighting={false}
         decorations={decorations()}
         styles={styles()}
         fontFamily="monospace"

@@ -90,7 +90,7 @@ struct Scene {
     face_textures: Vec<Option<(usize, [[f32; 2]; 3])>>,
 }
 type Cache = Mutex<VecDeque<(String, Arc<Scene>)>>;
-const MAX_CACHED_SCENES: usize = 8;
+const MAX_CACHED_SCENES: usize = 4;
 fn cache() -> &'static Cache {
     static CACHE: OnceLock<Cache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -133,6 +133,14 @@ pub fn release(key: &str) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|(id, _)| id != key)
+}
+
+/// 切换或关闭仓库时释放已缓存的 3D 模型场景（含解码贴图），避免切换项目后继续占满内存。
+pub fn clear_scenes() {
+    if let Ok(mut models) = cache().lock() {
+        models.clear();
+        models.shrink_to_fit();
+    }
 }
 
 #[derive(Clone, Copy)]

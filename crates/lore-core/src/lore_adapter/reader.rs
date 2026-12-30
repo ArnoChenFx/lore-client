@@ -209,6 +209,24 @@ pub async fn open(directory: String, limit: u32) -> Result<ReaderWorkspace, Lore
     })
 }
 
+/// 切换或关闭仓库标签时主动释放 Lore keep-alive 上下文与分类缓存，避免多仓库切换叠加常驻内存。
+pub async fn release_repository(root: String) -> Result<(), LoreCommandError> {
+    if root.trim().is_empty() {
+        return Ok(());
+    }
+    let ctx = context(None);
+    run_lore_task(ctx, move || {
+        let Ok(canonical) = validate_existing_directory(&root, "Repository directory") else {
+            return Ok(());
+        };
+        repository::prune_workspace_classification_cache(&canonical);
+        // 若该路径从未打开过或上下文已自然过期，释放失败不阻塞前端切仓。
+        let _ = repository_lifecycle::release_repository_cache(&canonical);
+        Ok(())
+    })
+    .await
+}
+
 /// 只接受明确的修订 ID。分支与标签菜单都先解析精确指针，查询不会改变附着态。
 pub async fn history(
     root: String,

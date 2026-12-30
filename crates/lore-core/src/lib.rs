@@ -21,6 +21,10 @@ fn initialize_lore() {
         #[cfg(not(test))]
         // SAFETY: 仅在应用首次初始化 Lore Store 前执行一次。
         std::env::set_var("LORE_STORE_RETAIN", "1");
-        let _ = lore::set_thread_limit(8);
+        // 控制 Lore 后台工作线程上限，减少每线程栈与分配器 arena 常驻占用，同时保证本地扫描与同步吞吐。
+        let limit = std::thread::available_parallelism()
+            .map(|n| n.get().clamp(2, 4))
+            .unwrap_or(4);
+        let _ = lore::set_thread_limit(limit);
     });
 }

@@ -88,13 +88,22 @@ fn looks_encrypted_pdf(bytes: &[u8]) -> bool {
             .any(|w| w == b"/Encrypt")
 }
 
-/// 进程级有界 PDF 文档 LRU 缓存（4 槽），翻页时直接复用已解析文档，避免每次翻页重复解析整份 PDF。
+/// 进程级有界 PDF 文档 LRU 缓存（2 槽，对应对比视图前后两侧），翻页时复用已解析文档，
+/// 避免缓存多份数 MB 的原始 PDF 字节常驻内存。
 type PdfCache = Mutex<VecDeque<(u64, Arc<hayro::hayro_syntax::Pdf>)>>;
-const MAX_CACHED_PDFS: usize = 4;
+const MAX_CACHED_PDFS: usize = 2;
 
 fn pdf_cache() -> &'static PdfCache {
     static CACHE: OnceLock<PdfCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
+}
+
+/// 切换或关闭仓库时清空已缓存的 PDF 文档并收缩容器容量。
+pub fn clear_pdf_cache() {
+    if let Ok(mut cache) = pdf_cache().lock() {
+        cache.clear();
+        cache.shrink_to_fit();
+    }
 }
 
 fn fnv1a_bytes_key(bytes: &[u8]) -> u64 {

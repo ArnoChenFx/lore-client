@@ -1386,11 +1386,6 @@ export function TextPatch(p: {
     spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : (headerFileKey() ?? patchFileKey()))
   )
   const styles = computed(() => buildDiffViewStyles(activePalette()))
-  const hasNativeHighlight = computed(() => {
-    if (activeHighlight() !== null) return true
-    const state = highlight()
-    return Boolean(state && state.schemeKey === schemeKey() && state.output !== null)
-  })
 
   const overviewContentKey = computed(() => {
     const full = activeFull()?.value
@@ -1750,7 +1745,7 @@ export function TextPatch(p: {
               indicators="bars"
               inline="wordAlt"
               softWrap
-              highlighting={!hasNativeHighlight()}
+              highlighting={false}
               decorations={decorations()}
               language={cleanPath()}
               fontFamily="monospace"

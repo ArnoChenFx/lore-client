@@ -158,7 +158,6 @@ export function ConflictView(p: {
   })
 
   const styles = computed(() => buildEditorStyles(activeHighlight()?.palette ?? null))
-  const hasNativeHighlight = computed(() => activeHighlight() !== null)
 
   function applyChoice(blockId: string, choice: PortableConflictChoice) {
     const result = parsed()
@@ -200,7 +199,7 @@ export function ConflictView(p: {
           indentGuides={false}
           activeLine={false}
           scrollBeyondLastLine={false}
-          highlighting={!hasNativeHighlight()}
+          highlighting={false}
           decorations={decorations()}
           blocks={blocks()}
           renderBlock={(block) => (

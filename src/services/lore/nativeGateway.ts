@@ -88,6 +88,7 @@ export interface NativeBinding {
   events(): string
   modelFrame(id: string, yaw: number, pitch: number, zoom: number, side: number, wire: boolean): Promise<string>
   releaseModel(id: string): void
+  releaseRepository?(root: string): Promise<string>
   highlightCode?(language: string, schemeId: string, appearance: string, text: string): Promise<string>
   highlightDiff?(
     language: string,
@@ -310,7 +311,8 @@ export function createGateway(binding: NativeBinding) {
   const highlightCodeQueue = new LatestTaskQueue()
   const highlightDiffQueue = new LatestTaskQueue()
   const highlightCache = new Map<string, NativeHighlightOutput | null>()
-  const MAX_HIGHLIGHT_CACHE = 24
+  const MAX_HIGHLIGHT_CACHE = 8
+  const MAX_CACHED_HIGHLIGHT_SPANS = 8_000
 
   function highlightKeyHash(text: string): string {
     let hash = 0x811c9dc5
@@ -331,6 +333,7 @@ export function createGateway(binding: NativeBinding) {
   }
 
   function writeHighlightCache(key: string, value: NativeHighlightOutput | null) {
+    if (value && value.spans.length > MAX_CACHED_HIGHLIGHT_SPANS) return
     if (highlightCache.has(key)) highlightCache.delete(key)
     else if (highlightCache.size >= MAX_HIGHLIGHT_CACHE) {
       const oldest = highlightCache.keys().next().value
@@ -655,6 +658,15 @@ export function createGateway(binding: NativeBinding) {
       return null
     }
   }
+  async function releaseRepository(root: string): Promise<void> {
+    highlightCache.clear()
+    if (!root || !binding.releaseRepository) return
+    try {
+      await binding.releaseRepository(root)
+    } catch {
+      // 仓库缓存可能已过期或目录已删除，释放失败不阻塞前端切仓或关闭标签。
+    }
+  }
   const listColorSchemes = () => device<CustomColorSchemeListResult>('color_schemes_list')
   const importColorScheme = (sourcePath: string) => device<CustomColorScheme>('color_schemes_import', [sourcePath])
   const deleteColorScheme = (id: string) => device<null>('color_schemes_delete', [id])
@@ -676,6 +688,7 @@ export function createGateway(binding: NativeBinding) {
     device,
     dependencies,
     openModel,
+    releaseRepository,
     highlightCode,
     highlightDiff,
     themePalette,

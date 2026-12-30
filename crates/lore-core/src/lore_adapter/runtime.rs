@@ -177,7 +177,7 @@ pub(super) fn global_args(repository_path: &str) -> Result<LoreGlobalArgs, LoreC
         working_directory: repository_path.into(),
         identity: identity.into(),
         store_keep_alive: 1,
-        store_keep_alive_seconds: 30,
+        store_keep_alive_seconds: 15,
         ..Default::default()
     })
 }

@@ -71,6 +71,13 @@ impl LoreReader {
         renderer::release(&id)
     }
 
+    /// 切换或关闭仓库标签时释放 Lore keep-alive 上下文、工作区分类缓存与原生 PDF/3D 预览缓存。
+    pub async fn release_repository(root: String) -> Result<String, String> {
+        assets::clear_pdf_cache();
+        renderer::clear_scenes();
+        encode(reader::release_repository(root).await).await
+    }
+
     /// 由 Rust 命令白名单完成反序列化、确认校验与同仓库排队。
     pub async fn execute(request: String) -> String {
         lore_core::native::execute_json(request).await
