@@ -130,13 +130,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.nsh/target
-            ~/.nsh/builds
+            ~/.nsh/cache
             ~/.nsh/nshms
-          key: nsh-release-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('nsh.json', 'nsh.lock', '.cargo/config.toml', 'crates/lore-core/Cargo.lock', 'ext/loreclient-native/Cargo.lock') }}
+          key: nsh-release-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('nsh.json', 'nsh.lock', '.cargo/config.toml', 'crates/lore-core/Cargo.lock', 'ext/loreclient-native/Cargo.lock') }}
           restore-keys: |
-            nsh-release-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-
-            nsh-release-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-
+            nsh-release-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-
+            nsh-release-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -222,15 +221,6 @@ jobs:
           name: release-${{ matrix.target }}
           path: release-assets/*
           if-no-files-found: error
-
-      - name: Prune oversized debug symbols before caching
-        if: always()
-        shell: bash
-        run: |
-          if [ -d "$HOME/.nsh/target" ]; then
-            find "$HOME/.nsh/target" -type f -name '*.pdb' -delete 2>/dev/null || true
-            find "$HOME/.nsh/target" -type d -name 'incremental' -exec rm -rf {} + 2>/dev/null || true
-          fi
 
   publish:
     name: Sign Manifest and Publish GitHub Release
