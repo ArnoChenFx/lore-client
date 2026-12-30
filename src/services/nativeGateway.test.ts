@@ -9,6 +9,7 @@ import { nativePolicy } from './lore/nativeCalls'
 import { nativeFields, scopedCommands } from './lore/nativeFields'
 import {
   createGateway,
+  hasExternalRevisionDrift,
   mergeScopedStatusSnapshot,
   requiresConfirmation,
   sameStatusSnapshot,
@@ -336,5 +337,25 @@ describe('native command contracts', () => {
     expect(scoped.stagedRevision).toBe('staged1')
     expect(scoped.changes).toHaveLength(1)
     expect(scoped.changes[0].staged).toBe(true)
+  })
+  it('detects external CLI commits, branch switches, and local latest pointer advances', () => {
+    const workspace = { root: '/repo', head: 'rev1', branch: 'main' }
+    const base: StatusSnapshot = {
+      root: '/repo',
+      head: 'rev1',
+      branch: 'main',
+      stagedRevision: '',
+      localLatest: 'rev1',
+      conflict: null,
+      changes: []
+    }
+    expect(hasExternalRevisionDrift(workspace, base, base)).toBe(false)
+    expect(hasExternalRevisionDrift(workspace, base, { ...base, head: 'rev2', localLatest: 'rev2' })).toBe(true)
+    expect(hasExternalRevisionDrift(workspace, base, { ...base, branch: 'feature' })).toBe(true)
+    expect(hasExternalRevisionDrift(workspace, base, { ...base, localLatest: 'rev2' })).toBe(true)
+    expect(hasExternalRevisionDrift({ root: '/repo', head: '', branch: 'main' }, null, base)).toBe(true)
+    expect(
+      hasExternalRevisionDrift({ root: '/other', head: 'rev1', branch: 'main' }, base, { ...base, head: 'rev2' })
+    ).toBe(false)
   })
 })

@@ -144,7 +144,11 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       const workspace = await api.open(directory, limit)
       if (!current(id)) return
       const isSameRoot = previous?.root === workspace.root
-      const preferred = isSameRoot ? previousRevision?.revision : workspace.head
+      // 同仓库刷新且 HEAD 发生推进时，若用户原本停留在旧 HEAD（而非刻意浏览历史旧修订），
+      // 自动跟随新 HEAD，确保外部 CLI 提交或本地提交后历史列表与详情同步到最新修订。
+      const headAdvanced = Boolean(isSameRoot && previous?.head !== workspace.head && workspace.head)
+      const followNewHead = headAdvanced && (!previousRevision || previousRevision.revision === previous?.head)
+      const preferred = isSameRoot && !followNewHead ? previousRevision?.revision : workspace.head
       const nextRevision = workspace.entries.find((e) => e.revision === preferred) ?? workspace.entries[0]
       if (state.prefs.lastRoot !== workspace.root) configure({ lastRoot: workspace.root })
       // 同一仓库刷新且仍在查看同一个不可变修订时，保留已加载的变更/文件树/Diff，避免历史差异面板闪空重载。

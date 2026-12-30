@@ -107,6 +107,31 @@ export interface StatusSnapshot {
   changes: ChangeFile[]
   conflict: ConflictSession | null
   stagedRevision: string
+  /** 当前本地分支最新修订 ID（来自 `repositoryStatusRevision.revisionLocal`），用于感知外部 CLI 提交或重置。 */
+  localLatest?: string
+}
+
+/**
+ * 判断只读 Status 扫描是否检测到外部进程（如 Lore CLI）提交、切换分支或重置带来的修订漂移。
+ */
+export function hasExternalRevisionDrift(
+  workspace: { root: string; head?: string | null; branch?: string | null } | null,
+  priorStatus: StatusSnapshot | null,
+  nextStatus: StatusSnapshot
+): boolean {
+  if (!workspace || workspace.root !== nextStatus.root) return false
+  if (nextStatus.head && nextStatus.head !== (workspace.head ?? '')) return true
+  if (nextStatus.branch !== (workspace.branch ?? '')) return true
+  if (
+    priorStatus &&
+    priorStatus.root === nextStatus.root &&
+    priorStatus.localLatest &&
+    nextStatus.localLatest &&
+    priorStatus.localLatest !== nextStatus.localLatest
+  ) {
+    return true
+  }
+  return false
 }
 
 /**
@@ -120,6 +145,7 @@ export function sameStatusSnapshot(prev: StatusSnapshot | null, next: StatusSnap
     prev.head !== next.head ||
     prev.branch !== next.branch ||
     prev.stagedRevision !== next.stagedRevision ||
+    (prev.localLatest ?? '') !== (next.localLatest ?? '') ||
     (prev.conflict?.kind ?? null) !== (next.conflict?.kind ?? null) ||
     (prev.conflict?.incomingRevision ?? '') !== (next.conflict?.incomingRevision ?? '') ||
     (prev.conflict?.linkConflicts?.length ?? 0) !== (next.conflict?.linkConflicts?.length ?? 0) ||
@@ -174,6 +200,7 @@ export function mergeScopedStatusSnapshot(
     prior.root !== scoped.root ||
     prior.head !== scoped.head ||
     prior.branch !== scoped.branch ||
+    (prior.localLatest && scoped.localLatest && prior.localLatest !== scoped.localLatest) ||
     prior.conflict ||
     scoped.conflict ||
     scoped.changes.some((file) => file.conflict)
@@ -216,6 +243,7 @@ export function mergeScopedStatusSnapshot(
     head: scoped.head,
     branch: scoped.branch,
     stagedRevision: scoped.stagedRevision,
+    localLatest: scoped.localLatest ?? prior.localLatest,
     conflict: null,
     changes: nextChanges
   }
@@ -360,7 +388,8 @@ export function createGateway(binding: NativeBinding) {
       head: readRevisionId(fact.revision),
       branch: readString(fact.branchName),
       conflict,
-      stagedRevision
+      stagedRevision,
+      localLatest: readRevisionId(fact.revisionLocal)
     }
   }
 

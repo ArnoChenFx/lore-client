@@ -136,23 +136,25 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   } catch {
     // 无头测试或非桌面宿主没有原生窗口句柄，跳过窗口焦点监听。
   }
-  // 前台窗口按工作区规模与上次扫描耗时自适应轮询，确保并排编辑硬盘文件时本地更改列表能自动更新，
-  // 同时避免上万变更仓库的高频后台全扫与用户暂存操作争抢同一仓库锁。
+  // 可见窗口按工作区规模与上次扫描耗时自适应轮询：聚焦与并排可见终端时均可感知外部 CLI 提交与磁盘变更，
+  // 最小化或隐藏时停止轮询，同时避免上万变更仓库的高频后台全扫与用户暂存争抢同一仓库锁。
   let workspacePollTimer: ReturnType<typeof setTimeout> | undefined
   const scheduleWorkspacePoll = () => {
     if (!mounted) return
+    const currentWin = windowState()
+    const interval = desk.pollIntervalMs(Boolean(currentWin?.focused))
     workspacePollTimer = setTimeout(() => {
       void (async () => {
         try {
           const win = windowState()
-          if (mounted && win?.focused && options().watch !== false) {
+          if (mounted && win && (win.focused || (win.visible && !win.minimized)) && options().watch !== false) {
             await desk.scanQuiet()
           }
         } finally {
           scheduleWorkspacePoll()
         }
       })()
-    }, desk.pollIntervalMs())
+    }, interval)
   }
   scheduleWorkspacePoll()
   cleanup(() => {

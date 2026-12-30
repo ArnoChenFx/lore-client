@@ -203,6 +203,36 @@ describe('native repository reader', () => {
     expect(read().patch).toBe(initialPatch)
   })
 
+  it('follows the new HEAD on refresh when previously viewing old HEAD but keeps an older browsed revision', async () => {
+    let head = 'first'
+    let entries = [item('first'), item('older')]
+    const { app, read } = await fixture({
+      open: async (root) => ({
+        ...workspace(root),
+        head,
+        anchor: head,
+        entries
+      })
+    })
+    await app.open('project')
+    expect(read().revision?.revision).toBe('first')
+
+    head = 'second'
+    entries = [item('second', ['first']), item('first'), item('older')]
+    await app.open('project')
+    expect(read().revision?.revision).toBe('second')
+
+    await app.browse('older')
+    expect(read().revision?.revision).toBe('older')
+
+    head = 'third'
+    entries = [item('third', ['second']), item('second', ['first']), item('first'), item('older')]
+    await app.open('project')
+    expect(read().workspace?.head).toBe('third')
+    expect(read().workspace?.entries[0]?.revision).toBe('third')
+    expect(read().revision?.revision).toBe('older')
+  })
+
   it('maps native failures to stable codes without returning demo content', async () => {
     const bind = async () => JSON.stringify({ Err: { code: 'reader_permission_denied', message: 'native details' } })
     const api = nativeReader({

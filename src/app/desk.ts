@@ -12,6 +12,7 @@ import {
   type Command,
   type StatusSnapshot,
   type ActionSpec,
+  hasExternalRevisionDrift,
   mergeScopedStatusSnapshot,
   requiresConfirmation,
   sameStatusSnapshot
@@ -393,7 +394,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     overview.set(null)
     tab.set(view)
     if (options().view !== view) save({ view })
-    if (view === 'changes' && root() && !busy()) void scanQuiet()
+    if (root() && !busy()) void scanQuiet()
   }
   function clearHistory() {
     history.set(history().filter((item) => ['queued', 'running', 'streaming'].includes(item.phase)))
@@ -483,21 +484,37 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     return true
   }
   let lastScanDurationMs = 0
-  function pollIntervalMs(): number {
-    const base = tab() === 'history' ? 10000 : 2500
+  function pollIntervalMs(focused = true): number {
+    const base = focused ? (tab() === 'history' ? 4000 : 2500) : 5000
     const changeCount = status()?.changes.length ?? 0
     if (changeCount < 1000 && lastScanDurationMs <= 250) return base
     // 变更规模达到上千或单次扫描耗时明显上升时按实测耗时自适应降频，
     // 避免后台轮询与用户主动暂存争抢同一仓库的 Lore 读写锁。
-    const adaptive = Math.max(4000, Math.round(lastScanDurationMs * 4))
+    const multiplier = focused ? 4 : 6
+    const adaptive = Math.max(focused ? 4000 : 5000, Math.round(lastScanDurationMs * multiplier))
     return Math.min(15000, Math.max(base, adaptive))
   }
   let quietScanInFlight = false
   let pendingForceReloadPreview = false
-  /** 后台静默扫描工作区状态：仅在磁盘变更实际变化或窗口重新获得焦点时更新状态与预览 epoch，避免打断当前交互。 */
+  let syncingExternalRevision = false
+  async function syncWorkspaceAfterExternalRevisionChange(path: string) {
+    if (syncingExternalRevision || disposed || path !== root()) return
+    syncingExternalRevision = true
+    try {
+      await controller.open(path)
+      if (path !== root() || disposed) return
+      epoch.update((n) => n + 1)
+      void authors()
+      void loadRepositoryIdentity(path)
+      void watch()
+    } finally {
+      syncingExternalRevision = false
+    }
+  }
+  /** 后台静默扫描工作区状态：检测外部 CLI 提交/切分支与磁盘变更，避免打断当前交互。 */
   async function scanQuiet(scanOptions?: { forceReloadPreview?: boolean }) {
     const path = root()
-    if (!path || disposed || busy() || loading() || popup()) return
+    if (!path || disposed || busy() || loading() || popup() || state().busy === 'opening') return
     if (quietScanInFlight) {
       // 若窗口重新聚焦的强制刷新恰好遇上在途轮询，记下标记待本次扫描结束立即补刷预览，不丢失焦点刷新。
       if (scanOptions?.forceReloadPreview) pendingForceReloadPreview = true
@@ -512,12 +529,18 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       lastScanDurationMs = Date.now() - scanStartedAt
       const shouldForce = Boolean(scanOptions?.forceReloadPreview || pendingForceReloadPreview)
       pendingForceReloadPreview = false
+      const revisionDrifted = hasExternalRevisionDrift(state().workspace, status(), next)
       const changed = setStatusSnapshot(next)
-      if (changed) {
+      if (changed || revisionDrifted) {
         conflictByRoot.set(path, Boolean(next.conflict))
         syncCommitDrafts()
-        epoch.update((n) => n + 1)
         if (next.conflict && tab() !== 'changes') activate('changes')
+      }
+      if (revisionDrifted) {
+        // 外部 Lore CLI 提交、切分支或重置推进了修订指针，同步刷新历史列表、分支与标签。
+        await syncWorkspaceAfterExternalRevisionChange(path)
+      } else if (changed) {
+        epoch.update((n) => n + 1)
       } else if (shouldForce && (tab() === 'changes' || tab() === 'browse')) {
         // 已修改文件在外部编辑器中再次保存时，路径与状态不变但正文已变；窗口切回前景时刷新 Diff / 文件预览。
         epoch.update((n) => n + 1)
@@ -539,11 +562,15 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       const next = await gateway.status(path)
       if (id !== sequence || path !== root() || disposed) return
       lastScanDurationMs = Date.now() - scanStartedAt
+      const revisionDrifted = hasExternalRevisionDrift(state().workspace, status(), next)
       // 状态未变化时复用已有快照，避免未变更列表重建与滚动条跳动。
       setStatusSnapshot(next)
       conflictByRoot.set(path, Boolean(next.conflict))
       syncCommitDrafts()
       if (next.conflict && tab() !== 'changes') activate('changes')
+      if (revisionDrifted) {
+        await syncWorkspaceAfterExternalRevisionChange(path)
+      }
       return next
     } catch (e) {
       if (id === sequence) error.set(failure(e))
