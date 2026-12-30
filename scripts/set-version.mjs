@@ -5,6 +5,7 @@ const projectRoot = resolve(import.meta.dirname, '..')
 const versionFilePaths = {
   packageJson: resolve(projectRoot, 'package.json'),
   nshConfig: resolve(projectRoot, 'nsh.json'),
+  nshLock: resolve(projectRoot, 'nsh.lock'),
   coreCargoToml: resolve(projectRoot, 'crates', 'lore-core', 'Cargo.toml'),
   coreCargoLock: resolve(projectRoot, 'crates', 'lore-core', 'Cargo.lock'),
   nativeExtCargoToml: resolve(projectRoot, 'ext', 'loreclient-native', 'Cargo.toml'),
@@ -88,13 +89,30 @@ export function updateCargoLockVersion(source, version, packageName = 'lore-core
   return `${source.slice(0, projectPackage.index)}${updatedPackage}${source.slice(projectPackage.index + projectPackage[0].length)}`
 }
 
+/** 更新 `nsh.lock` 中指定本地原生扩展包的版本，保持其余字段和缩进不变。 */
+export function updateNshLockPackageVersion(source, version, packageName = 'loreclient-native') {
+  const parsed = JSON.parse(source)
+  const packages = Array.isArray(parsed?.packages) ? parsed.packages : []
+  const matches = packages.filter((entry) => entry?.name === packageName)
+  if (matches.length !== 1 || typeof matches[0].version !== 'string') {
+    throw new Error(`nsh.lock must contain exactly one ${packageName} package with a string version.`)
+  }
+  const escapedName = packageName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const blockPattern = new RegExp(`("name"\\s*:\\s*"${escapedName}"[\\s\\S]*?"version"\\s*:\\s*")[^"]+(")`, 'm')
+  if (!blockPattern.test(source)) {
+    throw new Error(`Failed to locate ${packageName} version in nsh.lock.`)
+  }
+  return source.replace(blockPattern, `$1${version}$2`)
+}
+
 /** 读取全部输入并完成校验后再写入，避免格式错误时只更新部分文件。 */
 export async function setProjectVersion(rawVersion, paths = versionFilePaths) {
   const version = normalizeVersion(rawVersion)
-  const [packageJson, nshConfig, coreCargoToml, coreCargoLock, nativeExtCargoToml, nativeExtCargoLock] =
+  const [packageJson, nshConfig, nshLock, coreCargoToml, coreCargoLock, nativeExtCargoToml, nativeExtCargoLock] =
     await Promise.all([
       readFile(paths.packageJson, 'utf8'),
       readFile(paths.nshConfig, 'utf8'),
+      readFile(paths.nshLock, 'utf8'),
       readFile(paths.coreCargoToml, 'utf8'),
       readFile(paths.coreCargoLock, 'utf8'),
       readFile(paths.nativeExtCargoToml, 'utf8'),
@@ -111,6 +129,7 @@ export async function setProjectVersion(rawVersion, paths = versionFilePaths) {
   const updatedFiles = {
     packageJson: updateJsonVersion(packageJson, version, 'package.json'),
     nshConfig: updateJsonVersion(nshConfig, version, 'nsh.json'),
+    nshLock: updateNshLockPackageVersion(nshLock, version, 'loreclient-native'),
     coreCargoToml: updateCargoTomlVersion(coreCargoToml, version, 'crates/lore-core/Cargo.toml'),
     coreCargoLock: updateCargoLockVersion(coreCargoLock, version, 'lore-core', 'crates/lore-core/Cargo.lock'),
     nativeExtCargoToml: updateCargoTomlVersion(nativeExtCargoToml, version, 'ext/loreclient-native/Cargo.toml'),
@@ -123,7 +142,7 @@ export async function setProjectVersion(rawVersion, paths = versionFilePaths) {
 
 async function main() {
   const version = await setProjectVersion(process.argv[2])
-  console.log(`Updated project version to ${version} in 6 files.`)
+  console.log(`Updated project version to ${version} in 7 files.`)
 }
 
 if (import.meta.main) {

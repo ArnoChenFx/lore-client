@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 
-import { normalizeVersion, updateCargoLockVersion, updateCargoTomlVersion, updateJsonVersion } from './set-version.mjs'
+import {
+  normalizeVersion,
+  updateCargoLockVersion,
+  updateCargoTomlVersion,
+  updateJsonVersion,
+  updateNshLockPackageVersion
+} from './set-version.mjs'
 
 describe('project version synchronization', () => {
   test('normalizes stable versions with an optional tag prefix', () => {
@@ -37,5 +43,12 @@ describe('project version synchronization', () => {
     expect(() =>
       updateCargoLockVersion('[[package]]\nname = "dependency"\nversion = "1.0.0"\n', '0.2.0', 'lore-core')
     ).toThrow('found 0')
+  })
+
+  test('updates the local native extension version inside nsh.lock without altering schema version', () => {
+    const source = `{\n  "version": 2,\n  "packages": [\n    {\n      "name": "loreclient-native",\n      "version": "0.2.24",\n      "path": "ext/loreclient-native"\n    }\n  ]\n}\n`
+    const result = updateNshLockPackageVersion(source, '0.3.0', 'loreclient-native')
+    expect(result).toContain('"version": 2')
+    expect(result).toContain('"version": "0.3.0"')
   })
 })

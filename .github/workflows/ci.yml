@@ -81,12 +81,6 @@ jobs:
       - name: Run Bun unit tests
         run: bun run test
 
-      - name: Check lint and formatting
-        if: runner.os == 'Linux'
-        run: |
-          bun run lint
-          bun run format:check
-
       - name: Check Rust formatting
         run: |
           cargo fmt --manifest-path crates/lore-core/Cargo.toml -- --check
@@ -104,6 +98,12 @@ jobs:
 
       - name: Run NSH type and Rust extension checks
         run: bun run check
+
+      - name: Check lint and formatting
+        if: runner.os == 'Linux'
+        run: |
+          bun run lint
+          bun run format:check
 
       - name: Run NSH headless UI tests
         run: bun run test:native

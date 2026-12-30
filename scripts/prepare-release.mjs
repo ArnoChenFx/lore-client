@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 const projectRoot = resolve(import.meta.dirname, '..')
 const packageJsonPath = resolve(projectRoot, 'package.json')
 const nshConfigPath = resolve(projectRoot, 'nsh.json')
+const nshLockPath = resolve(projectRoot, 'nsh.lock')
 const coreCargoTomlPath = resolve(projectRoot, 'crates', 'lore-core', 'Cargo.toml')
 const extCargoTomlPath = resolve(projectRoot, 'ext', 'loreclient-native', 'Cargo.toml')
 const ED25519_PKCS8_PREFIX = Buffer.from('302e020100300506032b657004220420', 'hex')
@@ -84,18 +85,24 @@ async function main() {
   const tag = (checkOnly ? args[1] : args[0]) || process.env.GITHUB_REF_NAME || ''
   const tagVersion = parseReleaseTag(tag)
 
-  const [packageJsonText, nshConfigText, coreCargoToml, extCargoToml] = await Promise.all([
+  const [packageJsonText, nshConfigText, nshLockText, coreCargoToml, extCargoToml] = await Promise.all([
     readFile(packageJsonPath, 'utf8'),
     readFile(nshConfigPath, 'utf8'),
+    readFile(nshLockPath, 'utf8'),
     readFile(coreCargoTomlPath, 'utf8'),
     readFile(extCargoTomlPath, 'utf8')
   ])
 
   const nshConfig = JSON.parse(nshConfigText)
+  const nshLock = JSON.parse(nshLockText)
+  const nativeLockPkg = Array.isArray(nshLock?.packages)
+    ? nshLock.packages.find((entry) => entry?.name === 'loreclient-native')
+    : null
   const versions = {
     'Git tag': tagVersion,
     'package.json': JSON.parse(packageJsonText).version,
     'nsh.json': nshConfig.version,
+    'nsh.lock(loreclient-native)': nativeLockPkg?.version ?? 'missing',
     'crates/lore-core/Cargo.toml': readCargoPackageVersion(coreCargoToml, 'crates/lore-core/Cargo.toml'),
     'ext/loreclient-native/Cargo.toml': readCargoPackageVersion(extCargoToml, 'ext/loreclient-native/Cargo.toml')
   }

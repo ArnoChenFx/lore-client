@@ -30,10 +30,9 @@ jobs:
           NSH_UPDATER_SECRET_KEY: ${{ secrets.NSH_UPDATER_SECRET_KEY }}
         run: bun run release:prepare "${{ github.ref_name }}"
 
-      - name: Run unit tests, lint, and formatting checks
+      - name: Run unit tests and formatting checks
         run: |
           bun run test
-          bun run lint
           bun run format:check
 
   build:
@@ -103,6 +102,12 @@ jobs:
 
       - name: Verify release version
         run: bun run release:prepare --check "${{ github.ref_name }}"
+
+      - name: Run NSH type check and lint
+        if: matrix.target == 'linux'
+        run: |
+          bun run check
+          bun run lint
 
       - name: Package Windows native artifacts
         if: matrix.target == 'windows'
@@ -213,6 +218,11 @@ jobs:
           previous_tag="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
 
           {
+            if [ -f "docs/releases/${CURRENT_TAG}.md" ]; then
+              cat "docs/releases/${CURRENT_TAG}.md"
+              echo
+              echo
+            fi
             echo "## Changes"
             echo
             if [ -n "$previous_tag" ]; then
