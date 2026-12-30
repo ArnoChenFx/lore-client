@@ -1711,6 +1711,7 @@ const zhCNStatic = {
   conflictContentInvalidHint: '文件内容可能不完整或已在读取后发生变化；请刷新本地更改，或使用外部合并工具。',
   diffMoreUnchangedContext: '可能还有更多未修改上下文',
   diffExpandAll: '展开全部',
+  diffOverviewRuler: '差异概览标尺',
   diffNoNewlineAtEnd: '文件末尾没有换行符',
   diffCurrentChangeMarker: '（当前更改）',
   diffIncomingChangeMarker: '（传入更改）',

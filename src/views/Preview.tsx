@@ -1,13 +1,33 @@
-import { AudioPlayer, Image, Scroll, Text, View, cleanup, computed, effect, signal, token } from 'nsh'
-import { DataTable, DiffView, Slider, type DataTableColumn, type DiffViewRef } from 'nsh/base'
+import { AudioPlayer, Canvas, Image, Scroll, Text, View, cleanup, computed, effect, signal, token } from 'nsh'
+import {
+  DataTable,
+  DiffView,
+  Slider,
+  type DataTableColumn,
+  type DiffHunk,
+  type DiffHunkBounds,
+  type DiffStats,
+  type DiffViewRef
+} from 'nsh/base'
 
 import { buildDiffViewStyles, spansToDiffDecorations } from '../app/colorSchemes'
 import { failure } from '../app/desk'
 import type { AssetData, NativeHighlightOutput } from '../services/lore/nativeGateway'
-import { SupersededTaskError, formatBytes, normalizePatchPath, parseCsvPreview } from '../shared/portable'
+import {
+  SupersededTaskError,
+  buildDiffOverviewMarkRects,
+  computeDiffOverviewMarks,
+  computeDiffOverviewViewport,
+  computeScrollOffsetForMark,
+  computeScrollOffsetForRulerY,
+  formatBytes,
+  hitTestDiffOverviewMark,
+  normalizePatchPath,
+  parseCsvPreview
+} from '../shared/portable'
 import type { StructuredAssetPreview as StructuredAssetPreviewData } from '../types'
 import { Icon } from '../ui/Surface'
-import { Action, Note, type Label, type UI } from '../ui/ui'
+import { Action, Hint, Note, type Label, type UI } from '../ui/ui'
 
 /** 快速 32 位 FNV-1a 内容签名，用于精准判断文本/补丁正文是否变化，避免仅截前缀漏判或内容未变时误重算高亮。 */
 export function textSignature(text: string): string {
@@ -1027,10 +1047,18 @@ export function TextPatch(p: {
   const fullFiles = signal<{ key: string; fileKey: string; value?: FullFileDiffSource; error?: string } | null>(null)
   const highlight = signal<{ key: string; schemeKey: string; output: NativeHighlightOutput | null } | null>(null)
   const patchFileKey = signal<string | null>(null)
+  const hunkBounds = signal<DiffHunkBounds[]>([])
+  const hunks = signal<DiffHunk[]>([])
+  const diffStats = signal<DiffStats | null>(null)
+  const scrollMetrics = signal({ offsetY: 0, contentHeight: 0, viewportHeight: 0 })
+  const rulerHeight = signal(0)
+  const hoveredRuler = signal<{ key: string; y: number } | null>(null)
+  const draggingRulerKey = signal<string | null>(null)
 
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
   const wantExpand = computed(() => !!p.ui.desk.options().expandFullFile && !!p.loadFullFiles)
   const contextLines = computed(() => p.ui.desk.options().contextLines)
+  const layoutMode = computed<'split' | 'unified'>(() => (p.ui.state().prefs.split ? 'split' : 'unified'))
   const fileKey = computed(() => JSON.stringify([cleanPath(), p.contextKey ?? '']))
   const patchSig = computed(() => textSignature(p.patch))
   const loadKey = computed(() =>
@@ -1187,6 +1215,129 @@ export function TextPatch(p: {
     return Boolean(state && state.schemeKey === schemeKey() && state.output !== null)
   })
 
+  const overviewContentKey = computed(() => {
+    const full = activeFull()?.value
+    return JSON.stringify([
+      fileKey(),
+      full ? `full:${textSignature(full.oldText)}:${textSignature(full.newText)}` : `patch:${patchSig()}`,
+      layoutMode(),
+      contextLines(),
+      ignoreAnyWhitespace()
+    ])
+  })
+
+  let hunkTicket = 0
+  let hunksStale = true
+  function refreshHunks(ref = diffRef()) {
+    if (!ref) return
+    const current = ++hunkTicket
+    void ref.hunks().then(
+      (list) => {
+        if (current === hunkTicket) {
+          hunksStale = false
+          hunks.set(list)
+        }
+      },
+      () => {
+        // DiffView 卸载或重建期间忽略陈旧的异步 hunk 查询。
+      }
+    )
+  }
+
+  // 切换文件、补丁正文、展开全文或布局模式时标记 hunk 元数据待同步（悬停/拖拽态按 key 自动失效，避免在 effect 内写信号）。
+  effect(() => {
+    void overviewContentKey()
+    hunksStale = true
+    const ref = diffRef()
+    if (ref) refreshHunks(ref)
+  })
+
+  const hoveredRulerY = computed(() => {
+    const hovered = hoveredRuler()
+    return hovered && hovered.key === overviewContentKey() ? hovered.y : null
+  })
+  const draggingRuler = computed(() => draggingRulerKey() === overviewContentKey())
+
+  const overviewMarks = computed(() => {
+    const metrics = scrollMetrics()
+    const height = rulerHeight() || metrics.viewportHeight
+    return computeDiffOverviewMarks(
+      hunkBounds().map((item) => ({
+        index: item.index,
+        top: item.bounds.origin.y,
+        height: item.bounds.size.height
+      })),
+      hunks(),
+      metrics.contentHeight,
+      height,
+      3
+    )
+  })
+
+  const overviewViewport = computed(() => {
+    const metrics = scrollMetrics()
+    const height = rulerHeight() || metrics.viewportHeight
+    return computeDiffOverviewViewport(metrics.offsetY, metrics.viewportHeight, metrics.contentHeight, height, 18)
+  })
+
+  const hoveredMark = computed(() => {
+    const y = hoveredRulerY()
+    if (y === null) return null
+    return hitTestDiffOverviewMark(overviewMarks(), y, 4)
+  })
+
+  const showOverviewRuler = computed(() => {
+    const stats = diffStats()
+    if (hunkBounds().length > 0) return true
+    if (stats !== null && stats.hunks === 0) return false
+    return Boolean(p.patch || activeFull()?.value)
+  })
+
+  const overviewPalette = computed(() => {
+    const palette = activePalette()
+    const customSurface = Boolean(palette && !palette.isDefault)
+    return {
+      trackBg: customSurface && palette?.gutterBackground ? palette.gutterBackground : token('subtle'),
+      added: customSurface && palette?.indicatorAdded ? palette.indicatorAdded : token('success'),
+      deleted: customSurface && palette?.indicatorDeleted ? palette.indicatorDeleted : token('destructive')
+    }
+  })
+
+  const overviewTooltip = computed(() => {
+    const marks = overviewMarks()
+    const totalHunks = marks.length || diffStats()?.hunks || hunks().length
+    const hit = hoveredMark()
+    if (hit) {
+      return p.ui.fmt('status.diffOverviewHunk', {
+        current: hit.ordinal,
+        total: Math.max(totalHunks, hit.ordinal),
+        added: hit.newLines,
+        deleted: hit.oldLines
+      })
+    }
+    const stats = diffStats()
+    const added = stats?.added ?? hunks().reduce((sum, item) => sum + item.newLines, 0)
+    const deleted = stats?.deleted ?? hunks().reduce((sum, item) => sum + item.oldLines, 0)
+    if (!totalHunks) return p.ui.t('diffOverviewRuler')
+    return p.ui.fmt('status.diffOverviewSummary', {
+      count: totalHunks,
+      added,
+      deleted
+    })
+  })
+
+  function jumpRulerTo(pointerY: number, snapToMark: boolean) {
+    const ref = diffRef()
+    const metrics = scrollMetrics()
+    const height = rulerHeight() || metrics.viewportHeight
+    if (!ref || metrics.contentHeight <= 0 || height <= 0) return
+    const hit = snapToMark ? hitTestDiffOverviewMark(overviewMarks(), pointerY, 4) : null
+    const targetY = hit
+      ? computeScrollOffsetForMark(hit, metrics.contentHeight, metrics.viewportHeight)
+      : computeScrollOffsetForRulerY(pointerY, height, metrics.contentHeight, metrics.viewportHeight)
+    ref.setScrollOffset({ x: 0, y: targetY })
+  }
+
   return (
     <View class="flex-1">
       <If when={activeFull()?.error}>
@@ -1207,56 +1358,157 @@ export function TextPatch(p: {
         )}
       </If>
       <If when={p.patch || activeFull()?.value} else={<Note text={p.ui.word('noDiff')} />}>
-        <DiffView
-          ref={(ref) => diffRef.set(ref)}
-          testID="text-diff"
-          oldValue={activeFull()?.value?.oldText}
-          newValue={activeFull()?.value?.newText}
-          patch={activeFull()?.value ? undefined : p.patch}
-          expandAll={!!activeFull()?.value}
-          contextLines={contextLines()}
-          ignoreWhitespace={ignoreAnyWhitespace()}
-          indicators="bars"
-          inline="wordAlt"
-          softWrap
-          highlighting={!hasNativeHighlight()}
-          decorations={decorations()}
-          language={cleanPath()}
-          fontFamily="monospace"
-          contentInset={{ top: 7 }}
-          styles={styles()}
-          renderSeparator={(sep) => (
-            <View
-              role="button"
-              focusable
-              onPress={() => diffRef()?.expand(sep.gap, 'all')}
-              class="gap-2 px-3 flex-row items-center"
+        <View class="flex-1 flex-row">
+          <DiffView
+            ref={(ref) => diffRef.set(ref)}
+            testID="text-diff"
+            oldValue={activeFull()?.value?.oldText}
+            newValue={activeFull()?.value?.newText}
+            patch={activeFull()?.value ? undefined : p.patch}
+            expandAll={!!activeFull()?.value}
+            contextLines={contextLines()}
+            ignoreWhitespace={ignoreAnyWhitespace()}
+            indicators="bars"
+            inline="wordAlt"
+            softWrap
+            highlighting={!hasNativeHighlight()}
+            decorations={decorations()}
+            language={cleanPath()}
+            fontFamily="monospace"
+            contentInset={{ top: 7 }}
+            styles={styles()}
+            renderSeparator={(sep) => (
+              <View
+                role="button"
+                focusable
+                onPress={() => diffRef()?.expand(sep.gap, 'all')}
+                class="gap-2 px-3 flex-row items-center"
+                style={{
+                  height: 24,
+                  backgroundColor: token('subtle'),
+                  borderTopWidth: 1,
+                  borderBottomWidth: 1,
+                  borderColor: token('lineSoft')
+                }}
+                hoverStyle={{ backgroundColor: token('hover') }}
+              >
+                <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
+                  {sep.lines > 0 ? p.ui.fmt('status.diffUnmodifiedLines', { count: sep.lines }) : sep.header || '⋯'}
+                </Text>
+                <If when={sep.lines > 0}>
+                  <Text style={{ fontSize: 10, color: token('brand') }}>{p.ui.t('diffExpandAll')}</Text>
+                </If>
+              </View>
+            )}
+            onStatsChange={(e) => {
+              diffStats.set(e.stats)
+              p.onStats?.({ additions: e.stats.added, deletions: e.stats.deleted })
+              refreshHunks()
+            }}
+            onScroll={(e) => {
+              scrollMetrics.set({
+                offsetY: e.offset.y,
+                contentHeight: e.contentSize.height,
+                viewportHeight: e.size.height
+              })
+            }}
+            onHunkBoundsChange={(e) => {
+              hunkBounds.set(e.hunkBounds)
+              const currentHunks = hunks()
+              if (hunksStale || e.hunkBounds.length !== currentHunks.length) {
+                refreshHunks()
+              }
+            }}
+            layout={layoutMode()}
+            lineNumbers
+            fontSize={12}
+            lineHeight={20}
+            style={{ flex: 1 }}
+          />
+          <If when={showOverviewRuler()}>
+            <Canvas
+              testID="diff-overview-ruler"
+              accessibilityLabel={p.ui.t('diffOverviewRuler')}
+              tooltip={<Hint text={overviewTooltip()} />}
               style={{
-                height: 24,
-                backgroundColor: token('subtle'),
-                borderTopWidth: 1,
-                borderBottomWidth: 1,
+                width: 14,
+                alignSelf: 'stretch',
+                flexShrink: 0,
+                backgroundColor: overviewPalette().trackBg,
+                borderLeftWidth: 1,
                 borderColor: token('lineSoft')
               }}
-              hoverStyle={{ backgroundColor: token('hover') }}
-            >
-              <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
-                {sep.lines > 0 ? p.ui.fmt('status.diffUnmodifiedLines', { count: sep.lines }) : sep.header || '⋯'}
-              </Text>
-              <If when={sep.lines > 0}>
-                <Text style={{ fontSize: 10, color: token('brand') }}>{p.ui.t('diffExpandAll')}</Text>
-              </If>
-            </View>
-          )}
-          onStatsChange={(e) => {
-            p.onStats?.({ additions: e.stats.added, deletions: e.stats.deleted })
-          }}
-          layout={p.ui.state().prefs.split ? 'split' : 'unified'}
-          lineNumbers
-          fontSize={12}
-          lineHeight={20}
-          style={{ flex: 1 }}
-        />
+              onLayout={(e) => {
+                const nextHeight = e.bounds.size.height
+                if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
+              }}
+              onPressDown={(e) => {
+                const key = overviewContentKey()
+                hoveredRuler.set({ key, y: e.position.y })
+                draggingRulerKey.set(key)
+                jumpRulerTo(e.position.y, true)
+              }}
+              onMouseMove={(e) => {
+                const key = overviewContentKey()
+                hoveredRuler.set({ key, y: e.position.y })
+                if (draggingRuler()) {
+                  if (e.pressedButton === 'left') jumpRulerTo(e.position.y, false)
+                  else draggingRulerKey.set(null)
+                }
+              }}
+              onMouseUp={() => draggingRulerKey.set(null)}
+              onMouseLeave={() => {
+                draggingRulerKey.set(null)
+                hoveredRuler.set(null)
+              }}
+              onWheel={(e) => {
+                const ref = diffRef()
+                const metrics = scrollMetrics()
+                const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
+                if (!ref || maxScroll <= 0) return
+                const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
+                const nextY = Math.max(0, Math.min(maxScroll, metrics.offsetY + delta))
+                ref.setScrollOffset({ x: 0, y: nextY })
+              }}
+              draw={(cx, size) => {
+                if (size.width <= 0 || size.height <= 0) return
+                const marks = overviewMarks()
+                const viewport = overviewViewport()
+                const palette = overviewPalette()
+                const layout = layoutMode()
+                const activeHover = hoveredMark()
+                const pointerActive = hoveredRulerY() !== null || draggingRuler()
+
+                // 先绘制当前视口位置指示带，再叠加红/绿差异格子，避免视口半透明层冲淡差异色。
+                if (viewport.scrollable) {
+                  cx.globalAlpha = pointerActive ? 0.14 : 0.08
+                  cx.fillStyle = token('foreground')
+                  cx.fillRect(0, viewport.top, size.width, viewport.height)
+                  cx.globalAlpha = pointerActive ? 0.45 : 0.28
+                  cx.fillStyle = token('muted-foreground')
+                  cx.fillRect(0, viewport.top, size.width, 1)
+                  cx.fillRect(0, Math.max(viewport.top, viewport.top + viewport.height - 1), size.width, 1)
+                }
+
+                for (const mark of marks) {
+                  const isHovered = activeHover?.index === mark.index
+                  if (isHovered) {
+                    cx.globalAlpha = 0.2
+                    cx.fillStyle = token('foreground')
+                    cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
+                  }
+                  cx.globalAlpha = isHovered ? 1 : 0.88
+                  const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
+                  for (const rect of rects) {
+                    cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
+                    cx.fillRect(rect.x, rect.y, rect.width, rect.height)
+                  }
+                }
+                cx.globalAlpha = 1
+              }}
+            />
+          </If>
+        </View>
       </If>
     </View>
   )

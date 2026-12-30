@@ -1806,6 +1806,7 @@ const enUSStatic = {
     'The file may be incomplete or may have changed after it was read. Refresh local changes or use an external merge tool.',
   diffMoreUnchangedContext: 'More unchanged context may be available',
   diffExpandAll: 'Expand all',
+  diffOverviewRuler: 'Diff overview ruler',
   diffNoNewlineAtEnd: 'No newline at end of file',
   diffCurrentChangeMarker: '(Current Change)',
   diffIncomingChangeMarker: '(Incoming Change)',
