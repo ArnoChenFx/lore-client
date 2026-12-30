@@ -258,7 +258,7 @@ test('keeps local diff mounted without flashing loading state on refresh', async
   expect(diffBox).not.toBeNull()
   expect(rulerBox).not.toBeNull()
   expect(rulerBox!.width).toBe(14)
-  expect(Math.abs(rulerBox!.x - (diffBox!.x + diffBox!.width))).toBeLessThanOrEqual(2)
+  expect(Math.abs(rulerBox!.x + rulerBox!.width - (diffBox!.x + diffBox!.width))).toBeLessThanOrEqual(2)
   expect(Math.abs(rulerBox!.height - diffBox!.height)).toBeLessThanOrEqual(2)
   await app.press('id:diff-next-hunk')
   await app.press('id:diff-prev-hunk')

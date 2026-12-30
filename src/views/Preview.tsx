@@ -1604,7 +1604,7 @@ export function TextPatch(p: {
           when={p.patch || activeFull()?.value}
           else={<Note text={p.patchLoading ? p.ui.word('loading') : p.ui.word('noDiff')} />}
         >
-          <View class="flex-1 flex-row">
+          <View class="flex-1" style={{ position: 'relative' }}>
             <DiffView
               ref={(ref) => diffRef.set(ref)}
               testID="text-diff"
@@ -1621,7 +1621,7 @@ export function TextPatch(p: {
               decorations={decorations()}
               language={cleanPath()}
               fontFamily="monospace"
-              contentInset={{ top: 7 }}
+              contentInset={{ top: 7, right: showOverviewRuler() ? 14 : 0 }}
               styles={styles()}
               renderSeparator={(sep) => (
                 <View
@@ -1673,89 +1673,100 @@ export function TextPatch(p: {
               style={{ flex: 1 }}
             />
             <If when={showOverviewRuler()}>
-              <Canvas
-                testID="diff-overview-ruler"
-                accessibilityLabel={p.ui.t('diffOverviewRuler')}
-                tooltip={activeDrag() ? undefined : <Hint text={overviewTooltip()} />}
+              {/* 差异概览标尺已承担视口滑条与拖拽定位，直接覆盖 DiffView 右侧 14px 默认滚动条轨道（配合 contentInset.right 避让正文），避免出现双滚动条。 */}
+              <View
                 style={{
+                  position: 'absolute',
+                  top: 0,
+                  bottom: 0,
+                  right: 0,
                   width: 14,
-                  alignSelf: 'stretch',
-                  flexShrink: 0,
-                  backgroundColor: overviewPalette().trackBg,
-                  borderLeftWidth: 1,
-                  borderColor: token('lineSoft')
+                  zIndex: 2,
+                  backgroundColor: token('subtle')
                 }}
-                onLayout={(e) => {
-                  const nextHeight = e.bounds.size.height
-                  if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
-                }}
-                onStartShouldSetResponder={() => true}
-                onResponderTerminationRequest={() => false}
-                onResponderGrant={(e) => {
-                  startRulerDrag(e.locationY, e.pageY)
-                  return true
-                }}
-                onResponderMove={(e) => {
-                  moveRulerDrag(e.pageY)
-                }}
-                onResponderRelease={() => finishRulerDrag()}
-                onResponderTerminate={() => finishRulerDrag()}
-                onMouseMove={(e) => {
-                  if (activeDrag()) return
-                  hoveredRuler.set({ key: overviewContentKey(), y: e.position.y })
-                }}
-                onMouseLeave={() => {
-                  hoveredRuler.set(null)
-                }}
-                onWheel={(e) => {
-                  if (activeDrag()) return
-                  const ref = diffRef()
-                  const metrics = scrollMetrics()
-                  const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
-                  if (!ref || maxScroll <= 0) return
-                  const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
-                  const nextY = Math.max(0, Math.min(maxScroll, metrics.offsetY + delta))
-                  ref.setScrollOffset({ x: 0, y: nextY })
-                }}
-                draw={(cx, size) => {
-                  if (size.width <= 0 || size.height <= 0) return
-                  const marks = overviewMarks()
-                  const viewport = overviewViewport()
-                  const palette = overviewPalette()
-                  const layout = layoutMode()
-                  const activeHover = hoveredMark()
-                  const currentActive = activeHunkIndex()
-                  const pointerActive = hoveredRulerY() !== null || Boolean(activeDrag())
+              >
+                <Canvas
+                  testID="diff-overview-ruler"
+                  accessibilityLabel={p.ui.t('diffOverviewRuler')}
+                  tooltip={activeDrag() ? undefined : <Hint text={overviewTooltip()} />}
+                  style={{
+                    flex: 1,
+                    backgroundColor: overviewPalette().trackBg,
+                    borderLeftWidth: 1,
+                    borderColor: token('lineSoft')
+                  }}
+                  onLayout={(e) => {
+                    const nextHeight = e.bounds.size.height
+                    if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
+                  }}
+                  onStartShouldSetResponder={() => true}
+                  onResponderTerminationRequest={() => false}
+                  onResponderGrant={(e) => {
+                    startRulerDrag(e.locationY, e.pageY)
+                    return true
+                  }}
+                  onResponderMove={(e) => {
+                    moveRulerDrag(e.pageY)
+                  }}
+                  onResponderRelease={() => finishRulerDrag()}
+                  onResponderTerminate={() => finishRulerDrag()}
+                  onMouseMove={(e) => {
+                    if (activeDrag()) return
+                    hoveredRuler.set({ key: overviewContentKey(), y: e.position.y })
+                  }}
+                  onMouseLeave={() => {
+                    hoveredRuler.set(null)
+                  }}
+                  onWheel={(e) => {
+                    if (activeDrag()) return
+                    const ref = diffRef()
+                    const metrics = scrollMetrics()
+                    const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
+                    if (!ref || maxScroll <= 0) return
+                    const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
+                    const nextY = Math.max(0, Math.min(maxScroll, metrics.offsetY + delta))
+                    ref.setScrollOffset({ x: 0, y: nextY })
+                  }}
+                  draw={(cx, size) => {
+                    if (size.width <= 0 || size.height <= 0) return
+                    const marks = overviewMarks()
+                    const viewport = overviewViewport()
+                    const palette = overviewPalette()
+                    const layout = layoutMode()
+                    const activeHover = hoveredMark()
+                    const currentActive = activeHunkIndex()
+                    const pointerActive = hoveredRulerY() !== null || Boolean(activeDrag())
 
-                  // 先绘制当前视口位置指示带，再叠加红/绿差异格子，避免视口半透明层冲淡差异色。
-                  if (viewport.scrollable) {
-                    cx.globalAlpha = pointerActive ? 0.14 : 0.08
-                    cx.fillStyle = token('foreground')
-                    cx.fillRect(0, viewport.top, size.width, viewport.height)
-                    cx.globalAlpha = pointerActive ? 0.45 : 0.28
-                    cx.fillStyle = token('muted-foreground')
-                    cx.fillRect(0, viewport.top, size.width, 1)
-                    cx.fillRect(0, Math.max(viewport.top, viewport.top + viewport.height - 1), size.width, 1)
-                  }
-
-                  for (const mark of marks) {
-                    const isHovered = activeHover?.index === mark.index
-                    const isActive = currentActive === mark.index
-                    if (isHovered || isActive) {
-                      cx.globalAlpha = isHovered ? 0.22 : 0.14
+                    // 先绘制当前视口位置指示带，再叠加红/绿差异格子，避免视口半透明层冲淡差异色。
+                    if (viewport.scrollable) {
+                      cx.globalAlpha = pointerActive ? 0.14 : 0.08
                       cx.fillStyle = token('foreground')
-                      cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
+                      cx.fillRect(0, viewport.top, size.width, viewport.height)
+                      cx.globalAlpha = pointerActive ? 0.45 : 0.28
+                      cx.fillStyle = token('muted-foreground')
+                      cx.fillRect(0, viewport.top, size.width, 1)
+                      cx.fillRect(0, Math.max(viewport.top, viewport.top + viewport.height - 1), size.width, 1)
                     }
-                    cx.globalAlpha = isHovered || isActive ? 1 : 0.88
-                    const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
-                    for (const rect of rects) {
-                      cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
-                      cx.fillRect(rect.x, rect.y, rect.width, rect.height)
+
+                    for (const mark of marks) {
+                      const isHovered = activeHover?.index === mark.index
+                      const isActive = currentActive === mark.index
+                      if (isHovered || isActive) {
+                        cx.globalAlpha = isHovered ? 0.22 : 0.14
+                        cx.fillStyle = token('foreground')
+                        cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
+                      }
+                      cx.globalAlpha = isHovered || isActive ? 1 : 0.88
+                      const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
+                      for (const rect of rects) {
+                        cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
+                        cx.fillRect(rect.x, rect.y, rect.width, rect.height)
+                      }
                     }
-                  }
-                  cx.globalAlpha = 1
-                }}
-              />
+                    cx.globalAlpha = 1
+                  }}
+                />
+              </View>
             </If>
           </View>
         </If>
