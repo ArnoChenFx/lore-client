@@ -29,6 +29,10 @@ jobs:
           - name: macOS
             platform: macos-latest
     runs-on: ${{ matrix.platform }}
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: "sccache"
+      CARGO_INCREMENTAL: "0"
 
     steps:
       - name: Check out source
@@ -50,6 +54,9 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Install NSH (Unix)
         if: runner.os != 'Windows'
@@ -73,9 +80,7 @@ jobs:
           nsh --version
           rustc --version
           nsh_ver="$(nsh --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
-          rustc_ver="$(rustc --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
           echo "nsh=${nsh_ver}" >> "$GITHUB_OUTPUT"
-          echo "rustc=${rustc_ver}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Bun packages
         uses: actions/cache@v4
@@ -85,24 +90,19 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
 
-      - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            ./crates/lore-core -> target
-            ./ext/loreclient-native -> target
-
-      - name: Cache NSH build artifacts
+      # 仅缓存源码/模块下载缓存（体积小、避免撑爆 10 GB 配额）；Rust 编译产物统一交由 sccache 按单 crate 粒度共享复用。
+      - name: Cache Cargo registry and NSH modules
         uses: actions/cache@v4
         with:
           path: |
-            ~/.nsh/cache
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             ~/.nsh/nshms
-          key: nsh-ci-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('nsh.json', 'nsh.lock', '.cargo/config.toml', 'crates/lore-core/Cargo.lock', 'ext/loreclient-native/Cargo.lock') }}
+          key: deps-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ hashFiles('nsh.lock', 'crates/lore-core/Cargo.lock', 'ext/loreclient-native/Cargo.lock') }}
           restore-keys: |
-            nsh-ci-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-
-            nsh-ci-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-
+            deps-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-
+            deps-v1-${{ runner.os }}-
 
       - name: Install JS tooling dependencies
         run: bun install --frozen-lockfile

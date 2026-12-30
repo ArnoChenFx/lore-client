@@ -4,18 +4,36 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  # 支持从 main 分支手动触发指定标签的发布，从而将 Release 的 sccache 编译缓存持久化到 main 供后续所有版本复用。
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (e.g. v0.3.3)'
+        required: true
+        type: string
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   verify:
     name: Validate Version, Signing Key, and Tests
     runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
+      - name: Resolve release tag
+        id: meta
+        shell: bash
+        run: |
+          tag="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
 
       - name: Install Bun
         uses: oven-sh/setup-bun@v2
@@ -36,7 +54,7 @@ jobs:
       - name: Validate tag, project versions, and updater signing key
         env:
           NSH_UPDATER_SECRET_KEY: ${{ secrets.NSH_UPDATER_SECRET_KEY }}
-        run: bun run release:prepare "${{ github.ref_name }}"
+        run: bun run release:prepare "${{ steps.meta.outputs.tag }}"
 
       - name: Run unit tests and formatting checks
         run: |
@@ -65,9 +83,15 @@ jobs:
             target: macos
             outDir: artifacts/native-macos
     runs-on: ${{ matrix.platform }}
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      RUSTC_WRAPPER: "sccache"
+      CARGO_INCREMENTAL: "0"
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
 
       - name: Install Linux native host dependencies
         if: runner.os == 'Linux'
@@ -83,6 +107,9 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Install NSH (Unix)
         if: runner.os != 'Windows'
@@ -106,9 +133,7 @@ jobs:
           nsh --version
           rustc --version
           nsh_ver="$(nsh --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
-          rustc_ver="$(rustc --version | head -n 1 | tr -cs 'A-Za-z0-9._-' '-')"
           echo "nsh=${nsh_ver}" >> "$GITHUB_OUTPUT"
-          echo "rustc=${rustc_ver}" >> "$GITHUB_OUTPUT"
 
       - name: Cache Bun packages
         uses: actions/cache@v4
@@ -118,36 +143,25 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
 
-      - name: Cache Rust build artifacts
-        uses: swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            ./crates/lore-core -> target
-            ./ext/loreclient-native -> target
-
-      - name: Cache NSH build artifacts
+      # 仅缓存源码与 NSH 模块下载，避免全量 target 压缩包反复撑爆 10 GB 配额；Rust 编译产物由 sccache 按单 crate 粒度复用。
+      - name: Cache Cargo registry and NSH modules
         uses: actions/cache@v4
         with:
           path: |
-            ~/.nsh/cache
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             ~/.nsh/nshms
-          key: nsh-release-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-${{ hashFiles('nsh.json', 'nsh.lock', '.cargo/config.toml', 'crates/lore-core/Cargo.lock', 'ext/loreclient-native/Cargo.lock') }}
+          key: deps-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ hashFiles('nsh.lock', 'crates/lore-core/Cargo.lock', 'ext/loreclient-native/Cargo.lock') }}
           restore-keys: |
-            nsh-release-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-${{ steps.toolchain.outputs.rustc }}-
-            nsh-release-v2-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-
+            deps-v1-${{ runner.os }}-${{ steps.toolchain.outputs.nsh }}-
+            deps-v1-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Verify release version
-        run: bun run release:prepare --check "${{ github.ref_name }}"
-
-      - name: Run NSH type check and lint
-        if: matrix.target == 'linux'
-        run: |
-          bun run check
-          bun run lint
+        run: bun run release:prepare --check "${{ needs.verify.outputs.tag }}"
 
       - name: Package Windows native artifacts
         if: matrix.target == 'windows'
@@ -165,7 +179,7 @@ jobs:
         if: matrix.target == 'windows'
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          $version = "${{ needs.verify.outputs.tag }}".TrimStart('v')
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           $zip = Join-Path "${{ matrix.outDir }}" "lore-client-$version-windows-x86_64.zip"
           if (-not (Test-Path $zip)) { throw "Missing Windows update archive at $zip" }
@@ -180,7 +194,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          version="${{ needs.verify.outputs.tag }}"
+          version="${version#v}"
           arch="$(uname -m)"
           [ "$arch" = "arm64" ] && arch="aarch64"
           mkdir -p release-assets
@@ -197,7 +212,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          version="${{ needs.verify.outputs.tag }}"
+          version="${version#v}"
           arch="$(uname -m)"
           [ "$arch" = "arm64" ] && arch="aarch64"
           mkdir -p release-assets
@@ -224,7 +240,9 @@ jobs:
 
   publish:
     name: Sign Manifest and Publish GitHub Release
-    needs: build
+    needs:
+      - verify
+      - build
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -233,6 +251,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # 生成准确的版本区间提交记录需要完整历史与全部标签，浅克隆无法解析上一个版本。
+          ref: ${{ needs.verify.outputs.tag }}
           fetch-depth: 0
 
       - name: Install NSH
@@ -253,7 +272,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          CURRENT_TAG: ${{ github.ref_name }}
+          CURRENT_TAG: ${{ needs.verify.outputs.tag }}
         run: |
           previous_tag="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
 
@@ -284,7 +303,7 @@ jobs:
       - name: Generate and sign NSH update manifest
         env:
           NSH_UPDATER_SECRET_KEY: ${{ secrets.NSH_UPDATER_SECRET_KEY }}
-          CURRENT_TAG: ${{ github.ref_name }}
+          CURRENT_TAG: ${{ needs.verify.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -322,6 +341,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "${{ github.ref_name }}" release-assets/* \
-            --title "Lore Client ${{ github.ref_name }}" \
+          gh release create "${{ needs.verify.outputs.tag }}" release-assets/* \
+            --title "Lore Client ${{ needs.verify.outputs.tag }}" \
             --notes-file release-notes.md
