@@ -1085,7 +1085,7 @@ fn collect_missing_unstaged_add_paths(repository_path: &str, events: &[Value]) -
 }
 
 /// 冲突事件包含多个互斥或组合标记；任一个为真都必须跳过结构归一化。
-fn status_event_has_conflict(event: &Value) -> bool {
+pub(super) fn status_event_has_conflict(event: &Value) -> bool {
     event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusFile")
         && [
             "flagConflict",
@@ -1329,7 +1329,7 @@ fn promote_unique_status_moves(
 /// 绑定到 `RepositoryWriteToken`，因此这里重建最小公开执行边界：继续使用绑定账户、
 /// Lore EventDispatcher、结构化错误与 End/Complete 生命周期，只把仓库访问模式固定为
 /// `ReadOnly`。扫描产生的临时 dirty 标记随内存 State 释放，不会写回 staged anchor。
-fn run_read_only_repository_status(
+pub(super) fn run_read_only_repository_status(
     repository_path: PathBuf,
     globals: LoreGlobalArgs,
     paths: Option<Vec<lore_revision::util::path::RelativePath>>,

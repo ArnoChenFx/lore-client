@@ -92,6 +92,265 @@ fn reset_legacy_dirty_only_anchor_before_stage(
     ensure_operation_success(&reset, "Reset legacy dirty-only staged state")
 }
 
+fn is_path_equal_or_under(path: &str, directory: &str) -> bool {
+    path == directory || is_path_strictly_under(path, directory)
+}
+
+fn is_path_strictly_under(path: &str, directory: &str) -> bool {
+    path.strip_prefix(directory)
+        .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+/// 收集请求路径中在磁盘上已经不存在的祖先目录。
+///
+/// 只要某层祖先仍存在于磁盘，其上层目录也必然存在，因此立即停止向上遍历。
+/// 普通修改或新增文件在这里就能直接短路，不会触发额外的 Lore Status 扫描。
+fn collect_absent_ancestor_directories(
+    repository_root: &Path,
+    paths: &[String],
+) -> BTreeSet<String> {
+    let mut absent = BTreeSet::new();
+    let mut present = BTreeSet::new();
+    for path in paths {
+        let mut current = path.as_str();
+        while let Some((parent, _)) = current.rsplit_once('/') {
+            if absent.contains(parent) || present.contains(parent) {
+                break;
+            }
+            match std::fs::symlink_metadata(repository_root.join(parent)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    absent.insert(parent.to_owned());
+                    current = parent;
+                }
+                _ => {
+                    present.insert(parent.to_owned());
+                    break;
+                }
+            }
+        }
+    }
+    absent
+}
+
+/// 从一组目录路径中保留最高层的无重叠集合，避免重复扫描或重复传给 Stage。
+fn topmost_directories(directories: &BTreeSet<String>) -> Vec<String> {
+    directories
+        .iter()
+        .filter(|dir| {
+            let mut current = dir.as_str();
+            while let Some((parent, _)) = current.rsplit_once('/') {
+                if directories.contains(parent) {
+                    return false;
+                }
+                current = parent;
+            }
+            true
+        })
+        .cloned()
+        .collect()
+}
+
+/// 从磁盘已缺失的祖先目录中选出可以一并暂存为删除的最高层目录。
+///
+/// 开启 Selective Sync View 时，Lore Commit 不会自动清理只因文件删除而变空的目录。
+/// 只有当缺失目录没有任何冲突或非删除项，且其下所有未暂存叶子项都被本次操作覆盖时，
+/// 才把该目录提升为删除目标。
+/// 普通 Stage 要求子树内存在至少一条 Status 变更，避免把未跟踪路径误传给 Lore。
+/// Move 成功后源祖先链必然已被跟踪，即使移空后不再产生子项事件也允许清理。
+fn select_deleted_ancestors_for_stage(
+    absent_ancestors: &BTreeSet<String>,
+    status_events: &[Value],
+    require_status_entry: bool,
+    is_unstaged_leaf_covered: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if absent_ancestors.is_empty() || status_events.iter().any(status_event_has_conflict) {
+        return Vec::new();
+    }
+
+    let entries = status_events
+        .iter()
+        .filter(|event| {
+            event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusFile")
+        })
+        .filter_map(|event| {
+            let path = event.pointer("/data/path").and_then(Value::as_str)?;
+            let node_type = event.pointer("/data/type").and_then(Value::as_str)?;
+            let action = event.pointer("/data/action").and_then(Value::as_str)?;
+            let staged = event.pointer("/data/flagStaged").and_then(Value::as_bool) == Some(true);
+            Some((path, node_type, action, staged))
+        })
+        .collect::<Vec<_>>();
+
+    let mut ancestor_dirs = BTreeSet::new();
+    for &(path, _, _, _) in &entries {
+        let mut current = path;
+        while let Some((parent, _)) = current.rsplit_once('/') {
+            ancestor_dirs.insert(parent);
+            current = parent;
+        }
+    }
+
+    let mut promotable = BTreeSet::new();
+    for directory in absent_ancestors {
+        let mut has_tracked_entry = false;
+        let mut eligible = true;
+        for &(path, node_type, action, staged) in &entries {
+            if !is_path_equal_or_under(path, directory) {
+                continue;
+            }
+            has_tracked_entry = true;
+            if (node_type != "file" && node_type != "directory") || action != "delete" {
+                eligible = false;
+                break;
+            }
+            if !staged
+                && (node_type != "directory" || !ancestor_dirs.contains(path))
+                && !is_unstaged_leaf_covered(path)
+            {
+                eligible = false;
+                break;
+            }
+        }
+        if eligible && (!require_status_entry || has_tracked_entry) {
+            promotable.insert(directory.clone());
+        }
+    }
+
+    topmost_directories(&promotable)
+}
+
+/// 将可安全提升的已删除祖先目录合并进本次 Stage 路径，并移除已被该目录覆盖的子路径。
+pub(super) fn resolve_deleted_ancestor_stage_paths(
+    paths: Vec<String>,
+    absent_ancestors: &BTreeSet<String>,
+    status_events: &[Value],
+) -> Vec<String> {
+    let promoted =
+        select_deleted_ancestors_for_stage(absent_ancestors, status_events, true, |leaf| {
+            paths
+                .iter()
+                .any(|requested| is_path_equal_or_under(leaf, requested))
+        });
+    if promoted.is_empty() {
+        return paths;
+    }
+
+    let mut resolved = Vec::with_capacity(paths.len() + promoted.len());
+    for path in paths {
+        if !promoted
+            .iter()
+            .any(|directory| is_path_equal_or_under(&path, directory))
+        {
+            resolved.push(path);
+        }
+    }
+    resolved.extend(promoted);
+    resolved
+}
+
+fn read_scoped_status_for_absent_ancestors(
+    repository_path: &str,
+    absent_ancestors: &BTreeSet<String>,
+) -> Option<Vec<Value>> {
+    let globals = global_args(repository_path).ok()?;
+    let validated_repository_path = lore_revision::util::path::make_absolute_from(
+        globals.repository_path.as_str(),
+        globals.working_directory().map(Path::new),
+    )
+    .ok()?;
+    let scope_paths = topmost_directories(absent_ancestors)
+        .into_iter()
+        .map(lore_revision::util::path::RelativePath::new_from_initial_path)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if scope_paths.is_empty() {
+        return None;
+    }
+    let status = run_operation("repository.status.deleted_ancestors", move |callback| {
+        run_read_only_repository_status(
+            validated_repository_path,
+            globals,
+            Some(scope_paths),
+            callback,
+        )
+    })
+    .ok()?;
+    (status.status == 0).then_some(status.events)
+}
+
+fn promote_deleted_ancestor_stage_paths(repository_path: &str, paths: Vec<String>) -> Vec<String> {
+    if paths.iter().any(|path| path == ".") {
+        return paths;
+    }
+    let Ok(repository_root) = validate_repository_path(repository_path) else {
+        return paths;
+    };
+    let absent_ancestors = collect_absent_ancestor_directories(&repository_root, &paths);
+    if absent_ancestors.is_empty() {
+        return paths;
+    }
+    let Some(status_events) =
+        read_scoped_status_for_absent_ancestors(repository_path, &absent_ancestors)
+    else {
+        return paths;
+    };
+    resolve_deleted_ancestor_stage_paths(paths, &absent_ancestors, &status_events)
+}
+
+/// 原生 `stage_move` 只接收单个来源和目标路径，无法在同一次调用里附带删除已空源目录。
+///
+/// 移动成功后单独检查缺失的源祖先目录，避免开启 View 时提交后留下待删除空目录。
+fn stage_empty_deleted_ancestors_after_move(repository_path: &str, source_path: &str) {
+    let Ok(repository_root) = validate_repository_path(repository_path) else {
+        return;
+    };
+    let source_paths = [source_path.to_owned()];
+    let absent_ancestors = collect_absent_ancestor_directories(&repository_root, &source_paths);
+    if absent_ancestors.is_empty() {
+        return;
+    }
+    let Some(status_events) =
+        read_scoped_status_for_absent_ancestors(repository_path, &absent_ancestors)
+    else {
+        return;
+    };
+    let promoted =
+        select_deleted_ancestors_for_stage(&absent_ancestors, &status_events, false, |leaf| {
+            is_path_strictly_under(source_path, leaf)
+        });
+    if promoted.is_empty() {
+        return;
+    }
+    let Ok(globals) = global_args(repository_path) else {
+        return;
+    };
+    match run_operation("file.stage.deleted_ancestors", move |callback| {
+        lore::runtime().block_on(lore::file::stage(
+            globals,
+            LoreFileStageArgs {
+                paths: to_lore_array(promoted),
+                case_change: 0,
+                scan: 1,
+            },
+            callback,
+        ))
+    }) {
+        Ok(result) if result.status != 0 => {
+            log::debug!(
+                "Skipping deleted ancestor cleanup after staging move {source_path} (status {})",
+                result.status
+            );
+        }
+        Err(error) => {
+            log::debug!(
+                "Skipping deleted ancestor cleanup after staging move {source_path}: {}",
+                error.message
+            );
+        }
+        Ok(_) => {}
+    }
+}
+
 /// Stage 指定路径；空路径数组表示递归扫描并暂存整个仓库。
 #[tauri::command]
 pub async fn lore_stage(
@@ -102,6 +361,7 @@ pub async fn lore_stage(
     let paths = validate_stage_paths(paths)?;
     run_lore_task(operation_context, move || {
         reset_legacy_dirty_only_anchor_before_stage(&repository_path)?;
+        let paths = promote_deleted_ancestor_stage_paths(&repository_path, paths);
         let globals = global_args(&repository_path)?;
         run_operation("file.stage", move |callback| {
             lore::runtime().block_on(lore::file::stage(
@@ -148,7 +408,8 @@ pub async fn lore_stage_move(
     run_lore_task(operation_context, move || {
         reset_legacy_dirty_only_anchor_before_stage(&repository_path)?;
         let globals = global_args(&repository_path)?;
-        run_operation("file.stage-move", move |callback| {
+        let cleanup_source = source_path.clone();
+        let result = run_operation("file.stage-move", move |callback| {
             lore::runtime().block_on(lore::file::stage_move(
                 globals,
                 LoreFileStageMoveArgs {
@@ -157,7 +418,11 @@ pub async fn lore_stage_move(
                 },
                 callback,
             ))
-        })
+        })?;
+        if result.status == 0 {
+            stage_empty_deleted_ancestors_after_move(&repository_path, &cleanup_source);
+        }
+        Ok(result)
     })
     .await
 }
