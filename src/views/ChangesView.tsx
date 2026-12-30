@@ -26,7 +26,14 @@ import { DiffControls, FieldInput, Check } from '../ui/controls'
 import { Tool, Icon, Filter, Count, Badge } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
 import { ConflictView } from './ConflictView'
-import { AssetComparison, TextPatch, useRead, type FullFileDiffSource } from './Preview'
+import {
+  AssetComparison,
+  DiffHunkNavigator,
+  TextPatch,
+  useRead,
+  type FullFileDiffSource,
+  type TextPatchNavigationHandle
+} from './Preview'
 
 const label = {
   added: 'nativeAdded',
@@ -1068,6 +1075,10 @@ function LocalDiff(p: {
 
   const statsKey = computed(() => JSON.stringify([desk.root(), path(), p.file.staged]))
   const diffStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
+  const navHandle = signal<TextPatchNavigationHandle | null>(null)
+  const showHunkNav = computed(
+    () => !inlineConflict() && !binary() && query.value()?.contentClassification?.kind !== 'binary'
+  )
   const counts = computed(() => {
     const live = diffStats()
     if (live && live.key === statsKey()) return live.stats
@@ -1122,6 +1133,9 @@ function LocalDiff(p: {
               <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + v().deletions}</Text>
             </View>
           )}
+        </If>
+        <If when={showHunkNav()}>
+          <DiffHunkNavigator ui={p.ui} handle={navHandle()} />
         </If>
         <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{word('workspaceDiff')}</Text>
         <If when={!inlineConflict()}>
@@ -1182,6 +1196,7 @@ function LocalDiff(p: {
                 watchEpoch
                 loadFullFiles={loadFullFiles}
                 onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
+                onNavigationReady={(handle) => navHandle.set(handle)}
               />
             </If>
           }

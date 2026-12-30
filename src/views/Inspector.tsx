@@ -22,7 +22,13 @@ import { Author } from '../ui/Author'
 import { DiffControls } from '../ui/controls'
 import { Badge, Count, Icon, Filter, Tool } from '../ui/Surface'
 import { Action, Hint, Note, reason, type UI, type Label } from '../ui/ui'
-import { AssetComparison, TextPatch, type FullFileDiffSource } from './Preview'
+import {
+  AssetComparison,
+  DiffHunkNavigator,
+  TextPatch,
+  type FullFileDiffSource,
+  type TextPatchNavigationHandle
+} from './Preview'
 
 const tabs = {
   overview: 'overview',
@@ -526,6 +532,10 @@ function Patch(props: { ui: UI }) {
     JSON.stringify([state().revision?.revision ?? '', compareParent() ?? '', selected()?.path ?? ''])
   )
   const liveStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
+  const navHandle = signal<TextPatchNavigationHandle | null>(null)
+  const showHunkNav = computed(() =>
+    Boolean(selected() && canReadPatch(selected()!, ui.desk.options().binaryDiff) && !patch()?.binary && patch()?.patch)
+  )
   // 只有正文返回后才计算增删，列表阶段不把未知数字显示成零；切换文件时立即淘汰旧统计。
   const stats = computed(() => {
     const live = liveStats()
@@ -605,6 +615,9 @@ function Patch(props: { ui: UI }) {
             {selected()?.path ?? ''}
           </Text>
         </View>
+        <If when={showHunkNav()}>
+          <DiffHunkNavigator ui={ui} handle={navHandle()} />
+        </If>
         <DiffControls
           ui={ui}
           showTextLayoutOptions={Boolean(
@@ -660,6 +673,7 @@ function Patch(props: { ui: UI }) {
             contextKey={JSON.stringify([state().revision?.revision ?? '', compareParent() ?? ''])}
             loadFullFiles={loadFullFiles}
             onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
+            onNavigationReady={(handle) => navHandle.set(handle)}
           />
         )}
       </If>

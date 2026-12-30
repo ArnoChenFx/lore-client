@@ -236,3 +236,95 @@ export function computeScrollOffsetForRulerY(
   const ratio = clamp(pointerY / trackHeight, 0, 1)
   return clamp(ratio * contentHeight - viewportHeight / 2, 0, maxScroll)
 }
+
+/**
+ * `computeDiffOverviewViewport` 的精确反函数：根据视口滑块顶部像素位置反算目标滚动偏移，
+ * 保证无论文件多长（即使滑块命中最小高度限制）拖拽时滑块都与鼠标 1:1 严格跟手。
+ */
+export function computeScrollOffsetForThumbTop(
+  thumbTop: number,
+  thumbHeight: number,
+  trackHeight: number,
+  contentHeight: number,
+  viewportHeight: number
+): number {
+  const maxScroll = Math.max(0, contentHeight - viewportHeight)
+  const travel = trackHeight - thumbHeight
+  if (maxScroll <= 0 || travel <= 0) return 0
+  const ratio = clamp(thumbTop / travel, 0, 1)
+  return ratio * maxScroll
+}
+
+function isMarkNearViewport(mark: DiffOverviewMark, scrollY: number, viewportHeight: number, margin = 40): boolean {
+  if (viewportHeight <= 0) return true
+  const markBottom = mark.contentTop + Math.max(1, mark.contentHeight)
+  return markBottom >= scrollY - margin && mark.contentTop <= scrollY + viewportHeight + margin
+}
+
+/**
+ * 计算当前最贴合视口或最近一次跳转的 1-based 差异块序号（无差异时返回 0）。
+ */
+export function resolveCurrentDiffMarkOrdinal(
+  marks: readonly DiffOverviewMark[],
+  activeMarkIndex: number | null,
+  scrollY: number,
+  viewportHeight: number
+): number {
+  if (!marks.length) return 0
+  if (activeMarkIndex !== null) {
+    const active = marks.find((item) => item.index === activeMarkIndex)
+    if (active && isMarkNearViewport(active, scrollY, viewportHeight, 24)) {
+      return active.ordinal
+    }
+  }
+  if (viewportHeight > 0) {
+    const visible = marks.find(
+      (item) =>
+        item.contentTop + Math.max(1, item.contentHeight) > scrollY && item.contentTop < scrollY + viewportHeight
+    )
+    if (visible) return visible.ordinal
+  }
+  let preceding: DiffOverviewMark | null = null
+  for (const mark of marks) {
+    if (mark.contentTop <= scrollY) preceding = mark
+    else break
+  }
+  return preceding?.ordinal ?? marks[0].ordinal
+}
+
+/**
+ * 计算“上一个 / 下一个差异”目标块：
+ * - 若上次跳转的目标仍在视口附近，则按顺序前后步进并首尾循环；
+ * - 若尚未跳转或用户已手动滚动远离上次目标，则以当前视口上方锚点为基准定位紧邻的上/下一个差异块。
+ */
+export function resolveAdjacentDiffMark(
+  marks: readonly DiffOverviewMark[],
+  activeMarkIndex: number | null,
+  scrollY: number,
+  viewportHeight: number,
+  direction: 'next' | 'previous'
+): DiffOverviewMark | null {
+  if (!marks.length) return null
+  if (marks.length === 1) return marks[0]
+
+  if (activeMarkIndex !== null) {
+    const pos = marks.findIndex((item) => item.index === activeMarkIndex)
+    if (pos >= 0 && isMarkNearViewport(marks[pos], scrollY, viewportHeight, 40)) {
+      const step = direction === 'next' ? 1 : -1
+      return marks[(pos + step + marks.length) % marks.length]
+    }
+  }
+
+  const anchorY = scrollY + Math.min(Math.max(0, viewportHeight) * 0.22, 130)
+  if (direction === 'next') {
+    for (const mark of marks) {
+      if (mark.contentTop > anchorY + 4) return mark
+    }
+    return marks[0]
+  }
+
+  for (let i = marks.length - 1; i >= 0; i -= 1) {
+    if (marks[i].contentTop < anchorY - 4) return marks[i]
+  }
+  return marks[marks.length - 1]
+}

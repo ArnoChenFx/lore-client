@@ -7,7 +7,10 @@ import {
   computeDiffOverviewViewport,
   computeScrollOffsetForMark,
   computeScrollOffsetForRulerY,
-  hitTestDiffOverviewMark
+  computeScrollOffsetForThumbTop,
+  hitTestDiffOverviewMark,
+  resolveAdjacentDiffMark,
+  resolveCurrentDiffMarkOrdinal
 } from './diffOverviewRuler'
 
 describe('diff overview ruler projection', () => {
@@ -87,6 +90,15 @@ describe('diff overview ruler projection', () => {
 
     const bottom = computeDiffOverviewViewport(1500, 500, 2000, 400, 18)
     expect(bottom).toEqual({ top: 300, height: 100, scrollable: true })
+
+    // 超长文件命中 minThumbHeight 时，滑块位置与目标滚动偏移必须互为精确反函数（零漂移跟手）。
+    const clampedThumb = computeDiffOverviewViewport(0, 500, 50000, 400, 18)
+    expect(clampedThumb.height).toBe(18)
+    for (const thumbTop of [0, 45, 191, 382]) {
+      const scrollY = computeScrollOffsetForThumbTop(thumbTop, clampedThumb.height, 400, 50000, 500)
+      const roundTrip = computeDiffOverviewViewport(scrollY, 500, 50000, 400, 18)
+      expect(roundTrip.top).toBeCloseTo(thumbTop, 5)
+    }
   })
 
   it('hit-tests nearest marks within tolerance and computes clamped jump offsets', () => {
@@ -114,5 +126,37 @@ describe('diff overview ruler projection', () => {
     expect(computeScrollOffsetForRulerY(0, 200, 2000, 500)).toBe(0)
     expect(computeScrollOffsetForRulerY(100, 200, 2000, 500)).toBe(750)
     expect(computeScrollOffsetForRulerY(200, 200, 2000, 500)).toBe(1500)
+  })
+
+  it('steps sequentially through adjacent hunks, wraps around, and respects manual scrolling', () => {
+    const marks = computeDiffOverviewMarks(
+      [
+        { index: 0, top: 800, height: 80 },
+        { index: 1, top: 2000, height: 100 },
+        { index: 2, top: 3400, height: 120 }
+      ],
+      [
+        { index: 0, oldLines: 0, newLines: 4 },
+        { index: 1, oldLines: 2, newLines: 3 },
+        { index: 2, oldLines: 6, newLines: 0 }
+      ],
+      4000,
+      400,
+      3
+    )
+
+    // 首次位于文件顶部时，第一个差异块在视口下方，点击“下一个”直接定位到第 1 处而不跳过。
+    expect(resolveAdjacentDiffMark(marks, null, 0, 500, 'next')?.index).toBe(0)
+    expect(resolveAdjacentDiffMark(marks, 0, 700, 500, 'next')?.index).toBe(1)
+    expect(resolveAdjacentDiffMark(marks, 2, 3300, 500, 'next')?.index).toBe(0)
+    expect(resolveAdjacentDiffMark(marks, 0, 700, 500, 'previous')?.index).toBe(2)
+
+    // 用户手动滚到中间空白区（离开上次 active=0）后，按视口锚点定位紧邻的上下差异块。
+    expect(resolveAdjacentDiffMark(marks, 0, 2400, 500, 'next')?.index).toBe(2)
+    expect(resolveAdjacentDiffMark(marks, 0, 2400, 500, 'previous')?.index).toBe(1)
+
+    expect(resolveCurrentDiffMarkOrdinal(marks, null, 0, 500)).toBe(1)
+    expect(resolveCurrentDiffMarkOrdinal(marks, 1, 1900, 500)).toBe(2)
+    expect(resolveCurrentDiffMarkOrdinal(marks, 0, 2400, 500)).toBe(2)
   })
 })
