@@ -2,11 +2,13 @@
 mod assets;
 mod highlight;
 mod renderer;
+mod windows_shell;
 use lore_core::reader;
 use nsh_core::prelude::*;
 
 #[native_module("loreclient-native")]
 fn register(registry: &mut Registry) {
+    windows_shell::ensure_relaunch_properties();
     registry.module::<LoreReader>();
 }
 

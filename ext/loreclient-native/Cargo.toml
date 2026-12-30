@@ -24,3 +24,16 @@ tiny-skia = "0.12"
 # 开启 yaml-load 以装载内置的 GDScript 与 GDShader 语法定义（two-face 未内置这两种 Godot 语法）。
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "dump-load", "yaml-load"] }
 two-face = { version = "0.4", default-features = false, features = ["syntect-fancy"] }
+
+[target.'cfg(windows)'.dependencies]
+# 复用宿主已引入的 windows crate，为打包后的 Windows 窗口补齐 AppUserModel 重启属性，
+# 避免便携运行（无匹配开始菜单快捷方式）时任务栏固定/右键启动报“找不到文件 com.arnochenfx.loreclient”。
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+  "Win32_UI_WindowsAndMessaging",
+] }
