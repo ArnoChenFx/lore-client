@@ -24,6 +24,16 @@ incremental = false
 quinn-proto = { path = "crates/lore-core/vendor/quinn-proto" }
 glob-match = { path = "crates/lore-core/vendor/glob-match" }
 
+# 上游 lore-revision 预编译的 Windows swfs 静态库内嵌了静态 CRT 默认库指令（LIBCMT / libucrt / libvcruntime），
+# 与 Rust 默认动态 CRT（/MD）冲突；MSVC link.exe 仅报 LNK4098，而 lld-link 会直接拒绝链接 __declspec(dllimport) 符号。
+# 统一排除静态 CRT 默认库，让所有目标在 link.exe 与 lld-link 下均解析到一致的动态 CRT。
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = [
+  "-C", "link-arg=/NODEFAULTLIB:libcmt",
+  "-C", "link-arg=/NODEFAULTLIB:libucrt",
+  "-C", "link-arg=/NODEFAULTLIB:libvcruntime",
+]
+
 # 压缩 NSH 发布包（[profile.runner]）的 .text 体积：
 # NSH 生成的 [profile.runner] 继承 release（opt-level = 3），会导致 Lore、Hayro、UFBX
 # 与 NSH 宿主生成大量内联机器码。改为按体积优化（"z"），并为 JS 引擎、布局、压缩与哈希
