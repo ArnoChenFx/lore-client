@@ -845,9 +845,9 @@ function About(p: { ui: UI }) {
     }
   }
   return (
-    <View testID="about-panel" style={{ paddingHorizontal: 22, paddingVertical: 20, gap: 16 }}>
+    <View testID="about-panel" style={{ paddingHorizontal: 22, paddingVertical: 20, gap: 18 }}>
       <View class="items-center justify-center" style={{ paddingVertical: 4 }}>
-        <Image testID="about-logo" src={icon} style={{ width: 64, height: 64 }} />
+        <Image testID="about-logo" src={icon} style={{ width: 96, height: 96 }} />
       </View>
       <View class="gap-2" style={{ padding: 12, borderWidth: 1, borderColor: token('border'), borderRadius: 4 }}>
         <View class="gap-2 flex-row">
