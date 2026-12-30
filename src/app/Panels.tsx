@@ -14,7 +14,7 @@ import {
   token,
   type ListRef
 } from 'nsh'
-import { Dialog, Input } from 'nsh/base'
+import { Dialog, Input, TextView } from 'nsh/base'
 
 import icon from '../../assets/lore.png'
 import { computeUpdatePercent } from '../features/native-reader/updater'
@@ -736,7 +736,7 @@ export function Panels(p: { ui: UI }) {
                                   : panel().kind === 'about'
                                     ? 490
                                     : panel().kind === 'update'
-                                      ? 520
+                                      ? 560
                                       : panel().kind === 'tagDetails'
                                         ? 480
                                         : 630,
@@ -755,7 +755,7 @@ export function Panels(p: { ui: UI }) {
                                   : panel().kind === 'about'
                                     ? 480
                                     : panel().kind === 'update'
-                                      ? 430
+                                      ? 480
                                       : 534,
                       maxHeight:
                         panel().kind === 'settings'
@@ -1026,6 +1026,8 @@ function UpdatePanel(p: { ui: UI }) {
   const currentVersion = () => appInfo().version || '0.0.0'
   const u = () => updater.state()
   const percent = () => computeUpdatePercent(u().progress)
+  // 单独派生发布说明文本，避免下载进度频繁刷新时触发 Markdown 重解析与滚动跳动。
+  const releaseNotes = computed(() => u().update?.notes?.trim() || '')
   const openReleases = () => void gateway.device('application_open_project_releases').catch(() => {})
   return (
     <View testID="update-panel" class="flex-1 gap-3">
@@ -1131,33 +1133,59 @@ function UpdatePanel(p: { ui: UI }) {
         </View>
       </If>
 
-      <If when={u().update?.notes}>
+      {/* 有发布说明时由说明滚动区独占全部剩余高度；仅无说明时用占位视图把底部按钮顶到底边。 */}
+      <If when={releaseNotes()} else={<View class="flex-1" />}>
         {(notes) => (
-          <View class="flex-1 gap-1.5" style={{ minHeight: 110 }}>
+          <View testID="update-release-notes-section" class="flex-1 gap-1.5" style={{ minHeight: 0 }}>
             <Text class="text-muted-foreground font-semibold" style={{ fontSize: 11 }}>
               {t('releaseNotes')}
             </Text>
             <Scroll
+              testID="update-release-notes"
               style={{
                 flex: 1,
+                minHeight: 0,
                 borderWidth: 1,
                 borderRadius: 4,
                 borderColor: token('border'),
                 backgroundColor: token('background')
               }}
-              contentStyle={{ padding: 10 }}
+              contentStyle={{ padding: 12 }}
             >
-              <Text class="text-foreground text-xs" style={{ userSelect: 'text' }}>
-                {notes()}
-              </Text>
+              <TextView
+                testID="update-release-notes-content"
+                markdown={notes()}
+                selectable
+                links="report"
+                renderImage={(img) => (
+                  <Text style={{ fontSize: 11, color: token('muted-foreground') }}>
+                    {img.alt ? `[${img.alt}]` : ''}
+                  </Text>
+                )}
+                styles={{
+                  root: { fontSize: 12, lineHeight: 18, color: token('foreground') },
+                  paragraph: { fontSize: 12, lineHeight: 18, color: token('soft') },
+                  heading: { color: token('foreground'), fontWeight: '600' },
+                  code: {
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                    backgroundColor: token('subtle')
+                  },
+                  codeBlock: {
+                    backgroundColor: token('subtle'),
+                    borderColor: token('border')
+                  },
+                  codeBlockCode: { fontFamily: 'monospace', fontSize: 11 },
+                  link: { color: token('brand') },
+                  blockquote: { borderColor: token('lineStrong') }
+                }}
+              />
             </Scroll>
           </View>
         )}
       </If>
 
-      <View class="flex-1" />
-
-      <View class="gap-2 flex-row items-center justify-end" style={{ flexWrap: 'wrap' }}>
+      <View testID="update-actions" class="gap-2 flex-row items-center justify-end" style={{ flexWrap: 'wrap' }}>
         <If when={u().phase === 'downloading'}>
           <Action id="update-cancel-download" label={t('cancel')} onPress={() => updater.cancelDownload()} />
         </If>

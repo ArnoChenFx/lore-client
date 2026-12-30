@@ -5,6 +5,7 @@ import icon from '../../assets/lore.png'
 import { defaults } from '../../src/app/desk'
 import { ReaderApp } from '../../src/app/ReaderApp'
 import { DEFAULT_READER_PREFERENCES } from '../../src/features/native-reader/model'
+import type { UpdaterAdapter } from '../../src/features/native-reader/updater'
 import { createGateway } from '../../src/services/lore/nativeGateway'
 import type { ReaderApi } from '../../src/services/lore/nativeReader'
 
@@ -17,7 +18,7 @@ const reader: ReaderApi = {
     ...DEFAULT_READER_PREFERENCES,
     language: 'zh-CN',
     theme: 'dark',
-    desktop: { ...defaults, openRoots: ['C:/Projects/Forest', 'C:/Projects/Studio'] }
+    desktop: { ...defaults, autoCheckUpdates: false, openRoots: ['C:/Projects/Forest', 'C:/Projects/Studio'] }
   }),
   save: async () => null,
   open: reject,
@@ -93,8 +94,22 @@ const gateway = createGateway({
     }
   }
 })
+const updater: UpdaterAdapter = {
+  shellInfo: () => ({ version: '0.3.0', build: 1, nshVersion: '0.0.0-test', packages: false }),
+  checkForUpdate: async () => ({
+    version: '0.3.1',
+    url: 'https://github.com/ArnoChenFx/lore-client/releases/tag/v0.3.1',
+    canInstall: true,
+    shell: false,
+    notes:
+      '## Highlights\n\n- **Resilient Repository Opening**: Bounded remote metadata reads.\n- **Cleaner Welcome Screen**: Removed legacy debug inputs.\n\n## Changes\n\n- fix(lore-core): bound remote metadata reads'
+  }),
+  downloadUpdate: async () => {},
+  installAndRestart: async () => {},
+  installOnQuit: async () => {}
+}
 mount(() => (
   <Window id="main" activate={false} titleBar={{ style: 'hidden', controls: 'app', height: 30 }}>
-    {() => <ReaderApp api={reader} gateway={gateway} icon={icon} />}
+    {() => <ReaderApp api={reader} gateway={gateway} icon={icon} updater={updater} />}
   </Window>
 ))
