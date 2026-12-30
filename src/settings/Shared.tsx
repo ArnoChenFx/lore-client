@@ -112,11 +112,11 @@ export function SegmentControl<T extends string>(p: {
               style={{
                 height: 28,
                 borderWidth: 1,
-                borderColor: active() ? token('brandBorder') : 'transparent',
+                borderColor: active() ? token('lineStrong') : 'transparent',
                 borderRadius: 3,
-                backgroundColor: active() ? token('brandSurface') : 'transparent'
+                backgroundColor: active() ? token('accent') : 'transparent'
               }}
-              hoverStyle={{ backgroundColor: active() ? token('brandSurface') : token('hover') }}
+              hoverStyle={{ backgroundColor: active() ? token('accent') : token('hover') }}
               focusVisibleStyle={{ borderColor: token('focus'), outlineWidth: 1, outlineColor: token('focus') }}
             >
               <If when={item().icon}>

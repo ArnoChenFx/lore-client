@@ -296,6 +296,9 @@ test('keeps previous revision inspector and diff mounted while switching revisio
   expect(leftHeader!.height).toBe(44)
   expect(rightHeader!.height).toBe(44)
   expect(leftHeader!.y).toBe(rightHeader!.y)
+  expect(app.count('id:tab-overview')).toBe(0)
+  expect(app.count('id:tab-changes')).toBe(1)
+  expect(app.count('id:tab-files')).toBe(1)
   expect(app.count('id:changes')).toBe(1)
   expect(app.count('id:text-diff')).toBe(1)
 
@@ -312,6 +315,9 @@ test('keeps previous revision inspector and diff mounted while switching revisio
 
   // 切换历史修订期间保留上一修订的变更列表与 Diff 视图，不闪出加载占位。
   await app.press('id:revision-7aa51c94cf7d44e4a461c1a573f3c84d')
+  expect(app.count('id:tab-overview')).toBe(0)
+  expect(app.count('id:tab-changes')).toBe(1)
+  expect(app.count('id:tab-files')).toBe(1)
   expect(app.count('id:changes')).toBe(1)
   expect(app.count('id:text-diff')).toBe(1)
 

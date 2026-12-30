@@ -698,7 +698,8 @@ fn convert_legacy_tauri_preferences(bytes: &[u8]) -> Option<Preferences> {
         _ => None,
     };
     let inspector = match legacy.inspector_tab.as_deref() {
-        Some("overview" | "changes" | "files") => legacy.inspector_tab.unwrap(),
+        Some("changes" | "files") => legacy.inspector_tab.unwrap(),
+        Some("tree") => "files".to_owned(),
         _ => "changes".to_owned(),
     };
     let diff = legacy.diff.unwrap_or_default();
@@ -918,9 +919,13 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
             "Invalid native reader preferences",
         )
     };
-    let value: Preferences = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let mut value: Preferences = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    // 旧版偏好文件可能持久化了已移除的 overview 标签，读取时静默迁移到 changes 保持兼容。
+    if value.inspector == "overview" {
+        value.inspector = "changes".to_owned();
+    }
     if !matches!(value.theme.as_str(), "system" | "light" | "dark")
-        || !matches!(value.inspector.as_str(), "overview" | "changes" | "files")
+        || !matches!(value.inspector.as_str(), "changes" | "files")
         || !matches!(value.language.as_deref(), None | Some("zh-CN" | "en-US"))
         || ![
             value.sidebar_width,

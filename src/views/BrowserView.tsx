@@ -624,6 +624,7 @@ export function BrowserView(p: { ui: UI }) {
                       <If when={isMarkdownFilePath(filePath()) && current().kind === 'text'}>
                         <Action
                           id="toggle-markdown-mode"
+                          compact
                           glyph={markdownRendered() ? 'code' : 'eye'}
                           label={t(markdownRendered() ? 'markdownSourceMode' : 'markdownPreviewMode')}
                           hint={t(markdownRendered() ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
@@ -634,6 +635,7 @@ export function BrowserView(p: { ui: UI }) {
                       <If when={file().change}>
                         <Action
                           id="show-change"
+                          compact
                           glyph="file-diff"
                           label={t('viewInChanges')}
                           onPress={() => showChange(file())}
@@ -641,6 +643,7 @@ export function BrowserView(p: { ui: UI }) {
                       </If>
                       <Action
                         id="open-file"
+                        compact
                         glyph="external-link"
                         label={t('open')}
                         hint={t('openWithDefaultApp')}

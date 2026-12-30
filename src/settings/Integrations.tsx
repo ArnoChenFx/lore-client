@@ -106,10 +106,10 @@ function ToolGroup(p: { ui: UI; mode: ToolMode }) {
                         borderWidth: 1,
                         paddingHorizontal: 10,
                         justifyContent: 'center',
-                        borderColor: token(current()?.id === tool().id ? 'brandBorder' : 'border'),
-                        backgroundColor: token(current()?.id === tool().id ? 'brandSurface' : 'panel')
+                        borderColor: token(current()?.id === tool().id ? 'lineStrong' : 'border'),
+                        backgroundColor: token(current()?.id === tool().id ? 'accent' : 'panel')
                       }}
-                      hoverStyle={{ backgroundColor: token(current()?.id === tool().id ? 'brandSurface' : 'hover') }}
+                      hoverStyle={{ backgroundColor: token(current()?.id === tool().id ? 'accent' : 'hover') }}
                       focusVisibleStyle={{ borderColor: token('focus') }}
                       onPress={() => select(tool().id)}
                     >

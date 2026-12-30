@@ -38,91 +38,9 @@ import {
 } from './Preview'
 
 const tabs = {
-  overview: 'overview',
   changes: 'changes',
   files: 'fileTree'
 } as const satisfies Record<NativeReaderPreferences['inspector'], Label>
-
-function Overview(props: { ui: UI; revision: LoreRevisionHistoryEntry }) {
-  const ui = props.ui
-  const { state, controller, t } = ui
-  const entry = () => props.revision
-  const authorParts = computed(() => {
-    const identity = entry()?.authorIdentity ?? ''
-    const parsed = parseCommitIdentity(identity)
-    const name = ui.desk.authorNames().get(identity) ?? parsed.name
-    const displayName = name || parsed.email || identity || t('unknownAuthor')
-    const displayEmail = shouldDisplayRevisionAuthorEmail(displayName, parsed.email) ? parsed.email : undefined
-    return { name: displayName, email: displayEmail }
-  })
-  const date = () => {
-    const stamp = entry().committedAt
-    return stamp == null ? '—' : new Date(stamp).toLocaleString(ui.language())
-  }
-  const tags = () =>
-    state()
-      .workspace?.tags.filter((tag) => tag.revision === entry()?.revision)
-      .map((tag) => tag.name)
-      .join(', ') ?? ''
-  const pointers = () =>
-    state()
-      .workspace?.branches.filter((b) => !b.archived && b.latest === entry()?.revision)
-      .map((b) => b.name)
-      .join(', ') ?? ''
-  return (
-    <Scroll style={{ flex: 1 }} contentStyle={{ padding: 16, gap: 10 }}>
-      <Text class="text-muted-foreground text-xs">{t('revision')}</Text>
-      <Text class="text-foreground text-sm" style={{ userSelect: 'text' }}>
-        {entry()?.revision ?? ''}
-      </Text>
-      <Text class="text-muted-foreground text-xs">{t('nativeMessage')}</Text>
-      <Text class="text-foreground text-sm" style={{ userSelect: 'text' }}>
-        {entry()?.message || t('nativeNoMessage')}
-      </Text>
-      <Text class="text-muted-foreground text-xs">{t('author')}</Text>
-      <View class="gap-2 flex-row items-center">
-        <Author detail identity={entry()?.authorIdentity ?? ''} online={state().workspace?.remoteState === 'online'} />
-        <View class="flex-1" style={{ minWidth: 0, gap: 1 }}>
-          <Text class="text-foreground text-sm" style={{ userSelect: 'text' }}>
-            {authorParts().name}
-          </Text>
-          <If when={authorParts().email}>
-            {(email) => (
-              <Text class="text-muted-foreground text-xs" style={{ userSelect: 'text' }}>
-                {email()}
-              </Text>
-            )}
-          </If>
-        </View>
-      </View>
-      <Text class="text-muted-foreground text-xs">{date()}</Text>
-      <If when={pointers()}>
-        <Text class="text-muted-foreground text-xs">{t('branch')}</Text>
-        <Text class="text-foreground text-sm">{pointers()}</Text>
-      </If>
-      <If when={tags()}>
-        <Text class="text-muted-foreground text-xs">{t('tags')}</Text>
-        <Text class="text-foreground text-sm">{tags()}</Text>
-      </If>
-      <Text class="text-muted-foreground text-xs">{t('nativeParent')}</Text>
-      <If when={entry()?.parentIds.length === 0}>
-        <Text class="text-foreground text-sm">{t('nativeRoot')}</Text>
-      </If>
-      <Each of={entry()?.parentIds ?? []}>
-        {(id) => (
-          <View class="flex-row">
-            <Action
-              id={'parent-' + id()}
-              label={id().slice(0, 12)}
-              hint={id()}
-              onPress={() => void controller.browse(id())}
-            />
-          </View>
-        )}
-      </Each>
-    </Scroll>
-  )
-}
 
 /** 变更与完整文件树共用同一个虚拟列表。多选和主要路径在目录折叠、视图切换时保持独立。
  * 只有可见项参与 Shift 范围选择。进入完整文件树前记录定位目标，不在中间的空列表上做回退。
@@ -994,7 +912,6 @@ export function Inspector(props: { ui: UI }) {
     const tab = s.prefs.inspector
     const target = s.revision
     if (!target) return { tab, revision: null, compareParentIndex: 0 }
-    if (tab === 'overview') return { tab: 'overview', revision: target, compareParentIndex: s.compareParentIndex }
     if (tab === 'changes') {
       if (
         s.changes !== null &&
@@ -1010,9 +927,6 @@ export function Inspector(props: { ui: UI }) {
         if (s.files !== null && s.filesRevision !== null) {
           return { tab: 'files', revision: s.filesRevision, compareParentIndex: 0 }
         }
-        if (s.previousInspector === 'overview') {
-          return { tab: 'overview', revision: target, compareParentIndex: s.compareParentIndex }
-        }
       }
       return { tab: 'changes', revision: target, compareParentIndex: s.compareParentIndex }
     }
@@ -1025,9 +939,6 @@ export function Inspector(props: { ui: UI }) {
       }
       if (s.changes !== null && s.changesRevision !== null) {
         return { tab: 'changes', revision: s.changesRevision, compareParentIndex: s.changesCompareParentIndex }
-      }
-      if (s.previousInspector === 'overview') {
-        return { tab: 'overview', revision: target, compareParentIndex: s.compareParentIndex }
       }
     }
     return { tab: 'files', revision: target, compareParentIndex: 0 }
@@ -1058,7 +969,7 @@ export function Inspector(props: { ui: UI }) {
   })
   const full = signal(false)
   const revisionActionsAnchor = signal<ViewRef | null>(null)
-  const inspectorTabs = ['overview', 'changes', 'files'] as const
+  const inspectorTabs = ['changes', 'files'] as const
   const tabRefs = new Map<(typeof inspectorTabs)[number], ViewRef>()
   function moveInspectorTab(key: string) {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
@@ -1073,7 +984,6 @@ export function Inspector(props: { ui: UI }) {
     void controller.inspector(next)
     tabRefs.get(next)?.focus()
   }
-  const showOverview = () => void controller.inspector(inspectorTab() === 'overview' ? 'changes' : 'overview')
   const revDiffVisible = computed(() => desk.options().revisionChangesDiffVisible !== false)
   return (
     <View class="flex-1">
@@ -1091,13 +1001,9 @@ export function Inspector(props: { ui: UI }) {
         <Author detail identity={entry()?.authorIdentity ?? ''} />
         <View
           class="flex-1"
-          role="button"
-          focusable
-          accessibilityLabel={t('overview')}
           tooltip={
             <Hint text={authorParts().email ? `${authorParts().name} <${authorParts().email}>` : authorParts().name} />
           }
-          onPress={showOverview}
         >
           <View class="gap-1.5 flex-row items-center">
             <Text class="text-foreground font-semibold text-xs" style={{ numberOfLines: 1 }}>
@@ -1269,9 +1175,6 @@ export function Inspector(props: { ui: UI }) {
                   />
                 </View>
               </View>
-            </If>
-            <If when={shownTab() === 'overview'}>
-              <Overview ui={ui} revision={revision()} />
             </If>
             <If when={shownTab() === 'changes'}>
               <Changes ui={ui} revision={revision()} compareParentIndex={shownCompareParentIndex()} />

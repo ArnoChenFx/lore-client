@@ -95,18 +95,21 @@ describe('native repository reader', () => {
     expect(changes).toHaveBeenCalledWith('project', 'second', 'first')
     expect(read().patch?.patch).toBe('project-second')
   })
-  it('loads each inspector lazily and preserves the primary file through a tab switch', async () => {
+  it('loads each inspector lazily, migrates legacy overview preference, and preserves primary file across tabs', async () => {
     const changes = mock(async () => [text])
     const files = mock(async () => [text])
     const { app, read } = await fixture({
-      preferences: async () => ({ ...DEFAULT_READER_PREFERENCES, inspector: 'overview' }),
+      preferences: async () => ({
+        ...DEFAULT_READER_PREFERENCES,
+        inspector: 'overview' as unknown as NativeReaderPreferences['inspector']
+      }),
       changes,
       files
     })
+    expect(read().prefs.inspector).toBe('changes')
     await app.open('project')
-    expect(changes).not.toHaveBeenCalled()
+    expect(changes).toHaveBeenCalledTimes(1)
     expect(files).not.toHaveBeenCalled()
-    await app.inspector('changes')
     await app.inspector('files')
     await app.inspector('changes')
     expect(changes).toHaveBeenCalledTimes(1)

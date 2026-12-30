@@ -1422,7 +1422,7 @@ export interface NativeReaderPreferences {
   theme: 'light' | 'dark' | 'system'
   sidebar: boolean
   split: boolean
-  inspector: 'overview' | 'changes' | 'files'
+  inspector: 'changes' | 'files'
   tree: boolean
   lastRoot: string | null
   sidebarWidth: number

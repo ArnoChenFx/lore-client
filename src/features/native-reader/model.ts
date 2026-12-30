@@ -158,9 +158,16 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
   async function start() {
     const id = ++version
     try {
-      const prefs = await api.preferences()
+      const loaded = await api.preferences()
       if (!current(id)) return
-      update({ ready: true, prefs: prefs ?? DEFAULT_READER_PREFERENCES })
+      // 兼容旧配置中残留的 overview 标签，启动时统一归并到 changes。
+      const prefs = loaded
+        ? {
+            ...loaded,
+            inspector: loaded.inspector === 'files' ? ('files' as const) : ('changes' as const)
+          }
+        : DEFAULT_READER_PREFERENCES
+      update({ ready: true, prefs })
     } catch (error) {
       if (current(id)) update({ ready: true, prefsError: errorCode(error) })
     }
@@ -262,18 +269,6 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     const parentIndex = state.compareParentIndex
     const sameChanges = state.changesRevision?.revision === target && state.changesCompareParentIndex === parentIndex
     const sameFiles = state.filesRevision?.revision === target
-
-    if (prefs.inspector === 'overview') {
-      // 概览页只依赖修订元数据，立即切换；若留有其它修订的缓存则清理，避免切换回变更/文件树时出现旧修订数据。
-      if (!sameChanges || !sameFiles || state.previousInspector !== null) {
-        update({
-          ...(sameChanges ? {} : clearedChanges),
-          ...(sameFiles ? {} : clearedFiles),
-          previousInspector: null
-        })
-      }
-      return
-    }
 
     const id = ++version
     const { root } = workspace
