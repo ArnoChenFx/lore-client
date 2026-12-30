@@ -1,3 +1,5 @@
+import { platform } from 'os'
+
 import { View, Text, Scroll, Overlay, signal, computed, token, setColorScheme, colorScheme, type ViewRef } from 'nsh'
 import { Input } from 'nsh/base'
 import { currentWindow } from 'nsh/desktop'
@@ -705,10 +707,15 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
         ]
       case 'view':
         return [
-          { id: 'toggle-theme', label: t('toggleDarkLightTheme'), run: () => changeTheme(p.ui) },
           { id: 'sidebar', label: t('showBranchSidebar'), checked: side(), run: pinned },
           { id: 'reset-layout', label: t('restoreDefaultPaneWidths'), run: () => resetLayout(p.ui) },
-          { id: 'palette', separate: true, label: t('openCommandPalette'), run: () => popup('commands') }
+          {
+            id: 'palette',
+            separate: true,
+            label: t('openCommandPalette'),
+            detail: platform() === 'darwin' ? '⌘P' : 'Ctrl+P',
+            run: () => popup('commands')
+          }
         ]
       case 'repository':
         return [

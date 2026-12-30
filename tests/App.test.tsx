@@ -37,6 +37,8 @@ test('changes language and theme and opens remote browser and settings from laun
   const texts = app.texts().join(' ')
   expect(texts).toContain('Choose a project directory')
   expect(texts).toContain('Browse Remote Repositories')
+  expect(texts).not.toContain('Lore Workspace')
+  expect(texts).not.toContain('Ordinary directories ask for confirmation')
 })
 
 test('validates a clone from the add-repository menu without writing any files', async () => {

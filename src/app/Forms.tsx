@@ -5,9 +5,10 @@ import { fieldsFor, formAction, publicFields } from '../features/native-reader/f
 import { nativePolicy } from '../services/lore/nativeCalls'
 import { requiresConfirmation, type ActionSpec, type Command, type NativeResult } from '../services/lore/nativeGateway'
 import { readInstanceId, readString, isRecord } from '../services/lore/utils'
-import { Choice } from '../settings/Shared'
+import { Caption, Choice } from '../settings/Shared'
 import { FieldInput, Check } from '../ui/controls'
-import { Action, Note, reason, type UI } from '../ui/ui'
+import { Icon } from '../ui/Glyph'
+import { Action, Hint, Note, reason, type UI } from '../ui/ui'
 import { useRead } from '../views/Preview'
 import { type Form, type Field, type Values, type Word, failure } from './desk'
 
@@ -126,6 +127,396 @@ export function ResultRows(p: { ui: UI; command: Command; result: NativeResult; 
           </View>
         )}
       </Each>
+    </View>
+  )
+}
+
+export function BranchCreateForm(p: { ui: UI; form: Form }) {
+  const { desk, t, word, state } = p.ui
+  const spec = p.form
+  const ws = () => state().workspace
+  const sourceBranch = signal(readString(spec.values.sourceBranch))
+  const sourceRevision = readString(spec.values.sourceRevision)
+  const branch = signal(readString(spec.values.branch))
+  const scope = signal(readString(spec.values.scope))
+  const validation = signal('')
+  const sourceFixed = spec.fixed.includes('sourceBranch') && Boolean(readString(spec.values.sourceBranch).trim())
+  const sourceHint = () => {
+    const current = ws()
+    if (current && sourceRevision === current.head && sourceBranch().trim() === current.branch) {
+      return t('createFromTheCurrentWorkspaceRevision')
+    }
+    return t('createFromTheSelectedRevision')
+  }
+  async function submit() {
+    if (desk.busy() || desk.root() !== spec.root) return
+    const trimmedBranch = branch().trim()
+    const trimmedSource = sourceBranch().trim()
+    if (!trimmedBranch || !trimmedSource || !sourceRevision) {
+      validation.set('native_invalid_request')
+      return
+    }
+    let action: ActionSpec
+    try {
+      action = formAction(
+        'lore_branch_create_from',
+        {
+          ...spec.values,
+          branch: trimmedBranch,
+          sourceBranch: trimmedSource,
+          sourceRevision,
+          scope: scope().trim() || undefined
+        },
+        ws()
+      )
+    } catch {
+      validation.set('native_invalid_request')
+      return
+    }
+    desk.popup.set(null)
+    // 创建分支弹窗已完整展示起点分支、修订与附着影响，直接提交不再套第二层确认框。
+    await desk.run(action, true, spec.root)
+  }
+  return (
+    <View testID="branch-create-dialog">
+      <View style={{ padding: 18, gap: 16 }}>
+        <View
+          testID="branch-create-source"
+          class="gap-3 flex-row items-center"
+          style={{
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            borderWidth: 1,
+            borderColor: token('border'),
+            borderRadius: 6,
+            backgroundColor: token('subtle')
+          }}
+        >
+          <View
+            class="items-center justify-center"
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 5,
+              borderWidth: 1,
+              borderColor: token('border'),
+              backgroundColor: token('background'),
+              flexShrink: 0
+            }}
+          >
+            <Icon name="git-branch" size={15} />
+          </View>
+          <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('sourceBranch')}</Text>
+            <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1, userSelect: 'text' }}>
+              {sourceBranch().trim() || '—'}
+            </Text>
+            <Text style={{ fontSize: 11, color: token('muted-foreground'), numberOfLines: 1 }}>{sourceHint()}</Text>
+          </View>
+          <View
+            class="items-end"
+            style={{ gap: 3, flexShrink: 0, paddingLeft: 12, borderLeftWidth: 1, borderColor: token('lineSoft') }}
+          >
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('sourceRevision')}</Text>
+            <View
+              tooltip={<Hint text={sourceRevision} />}
+              style={{
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+                borderRadius: 4,
+                borderWidth: 1,
+                borderColor: token('border'),
+                backgroundColor: token('background')
+              }}
+            >
+              <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('brand'), userSelect: 'text' }}>
+                {sourceRevision ? sourceRevision.slice(0, 8) : '—'}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <If when={!sourceFixed}>
+          <View style={{ gap: 5 }}>
+            <Caption text={t('sourceBranch')} strong />
+            <FieldInput
+              id="field-sourceBranch"
+              label={t('sourceBranch')}
+              value={sourceBranch()}
+              set={(v) => {
+                sourceBranch.set(v)
+                validation.set('')
+              }}
+            />
+          </View>
+        </If>
+
+        <View style={{ gap: 5 }}>
+          <Caption text={t('branchName')} strong />
+          <FieldInput
+            id="field-branch"
+            label={t('branchName')}
+            placeholder="feature/scene-streaming"
+            value={branch()}
+            set={(v) => {
+              branch.set(v)
+              validation.set('')
+            }}
+            submit={() => void submit()}
+          />
+          <Caption text={t('creationWorkspaceAttachNewBranch_02b4')} muted />
+        </View>
+
+        <View style={{ gap: 5 }}>
+          <Caption text={t('branchScope')} strong />
+          <FieldInput
+            id="field-scope"
+            label={t('branchScope')}
+            placeholder={t('branchScopeInherit')}
+            value={scope()}
+            set={(v) => {
+              scope.set(v)
+              validation.set('')
+            }}
+            mono
+            submit={() => void submit()}
+          />
+          <Caption text={t('branchScopeHint')} muted />
+        </View>
+
+        <If when={validation()}>
+          <Text style={{ fontSize: 12, color: token('destructive') }}>{word('required') + ' · ' + validation()}</Text>
+        </If>
+      </View>
+
+      <View
+        class="gap-2 flex-row items-center justify-end"
+        style={{
+          paddingHorizontal: 18,
+          paddingVertical: 12,
+          borderTopWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('subtle')
+        }}
+      >
+        <Action id="cancel-form" label={word('cancel')} onPress={() => desk.popup.set(null)} />
+        <Action
+          id="submit-form"
+          primary
+          glyph="plus"
+          label={t('createBranch')}
+          disabled={!!desk.busy() || !branch().trim() || !sourceBranch().trim()}
+          onPress={() => void submit()}
+        />
+      </View>
+    </View>
+  )
+}
+
+export function TagForm(p: { ui: UI; form: Form }) {
+  const { desk, t, word, state } = p.ui
+  const spec = p.form
+  const editing = spec.command === 'lore_tag_update'
+  const ws = () => state().workspace
+  const existingTag = () => (editing ? ws()?.tags.find((item) => item.id === readString(spec.values.tagId)) : undefined)
+  const branch = signal(readString(spec.values.branch) || existingTag()?.branch || '')
+  const revision = () => readString(spec.values.revision) || existingTag()?.revision || ''
+  const name = signal(readString(spec.values.name))
+  const message = signal(readString(spec.values.message))
+  const validation = signal('')
+  const branchFixed = editing || (spec.fixed.includes('branch') && Boolean(readString(spec.values.branch).trim()))
+  const sourceHint = () => {
+    if (editing) return t('editingMoveTagTargetRevision_ff41')
+    const current = ws()
+    if (current && revision() === current.head && branch().trim() === current.branch) {
+      return t('currentWorkspaceRevision')
+    }
+    return t('selectedHistoricalRevision')
+  }
+  async function submit() {
+    if (desk.busy() || desk.root() !== spec.root) return
+    const trimmedName = name().trim()
+    const trimmedBranch = branch().trim()
+    if (!trimmedName || (!editing && (!trimmedBranch || !revision()))) {
+      validation.set('native_invalid_request')
+      return
+    }
+    let action: ActionSpec
+    try {
+      action = formAction(
+        spec.command,
+        editing
+          ? { ...spec.values, name: trimmedName, message: message().trim() }
+          : {
+              ...spec.values,
+              name: trimmedName,
+              branch: trimmedBranch,
+              revision: revision(),
+              message: message().trim()
+            },
+        ws()
+      )
+    } catch {
+      validation.set('native_invalid_request')
+      return
+    }
+    desk.popup.set(null)
+    // 创建/修改标签弹窗已清晰呈现目标修订与远端共享元数据说明，直接提交不再套第二层确认框。
+    await desk.run(action, true, spec.root)
+  }
+  return (
+    <View testID="tag-form-dialog">
+      <View style={{ padding: 18, gap: 16 }}>
+        <View
+          testID="tag-target-source"
+          class="gap-3 flex-row items-center"
+          style={{
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+            borderWidth: 1,
+            borderColor: token('border'),
+            borderRadius: 6,
+            backgroundColor: token('subtle')
+          }}
+        >
+          <View
+            class="items-center justify-center"
+            style={{
+              width: 32,
+              height: 32,
+              borderRadius: 5,
+              borderWidth: 1,
+              borderColor: token('border'),
+              backgroundColor: token('background'),
+              flexShrink: 0
+            }}
+          >
+            <Icon name="tags" size={15} />
+          </View>
+          <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('targetBranch')}</Text>
+            <View class="gap-1.5 flex-row items-center">
+              <Icon name="git-branch" size={12} tone="muted-foreground" />
+              <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1, userSelect: 'text' }}>
+                {branch().trim() || '—'}
+              </Text>
+            </View>
+            <Text style={{ fontSize: 11, color: token('muted-foreground'), numberOfLines: 1 }}>{sourceHint()}</Text>
+          </View>
+          <View
+            class="items-end"
+            style={{ gap: 3, flexShrink: 0, paddingLeft: 12, borderLeftWidth: 1, borderColor: token('lineSoft') }}
+          >
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('targetRevision')}</Text>
+            <View
+              tooltip={<Hint text={revision()} />}
+              style={{
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+                borderRadius: 4,
+                borderWidth: 1,
+                borderColor: token('border'),
+                backgroundColor: token('background')
+              }}
+            >
+              <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('brand'), userSelect: 'text' }}>
+                {revision() ? revision().slice(0, 8) : '—'}
+              </Text>
+            </View>
+          </View>
+        </View>
+
+        <If when={!branchFixed}>
+          <View style={{ gap: 5 }}>
+            <Caption text={t('targetBranch')} strong />
+            <FieldInput
+              id="field-branch"
+              label={t('targetBranch')}
+              value={branch()}
+              set={(v) => {
+                branch.set(v)
+                validation.set('')
+              }}
+            />
+          </View>
+        </If>
+
+        <View style={{ gap: 5 }}>
+          <Caption text={t('tagName')} strong />
+          <FieldInput
+            id="field-name"
+            label={t('tagName')}
+            placeholder="release/meridian-1.0"
+            maxLength={128}
+            value={name()}
+            set={(v) => {
+              name.set(v)
+              validation.set('')
+            }}
+            submit={() => void submit()}
+          />
+          <Caption text={t('supportsChineseCharactersSlashesDots_a63d')} muted />
+        </View>
+
+        <View style={{ gap: 5 }}>
+          <Caption text={t('description')} strong />
+          <FieldInput
+            id="field-message"
+            label={t('description')}
+            placeholder={t('describeReleaseScopeReviewConclusion_a6b3')}
+            multi
+            height={96}
+            maxLength={4096}
+            value={message()}
+            set={(v) => message.set(v)}
+          />
+        </View>
+
+        <View
+          class="gap-2.5 flex-row items-start"
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderWidth: 1,
+            borderColor: token('border'),
+            borderRadius: 5,
+            backgroundColor: token('background')
+          }}
+        >
+          <View style={{ paddingTop: 2 }}>
+            <Icon name="tags" size={14} tone="muted-foreground" />
+          </View>
+          <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
+            <Caption text={t('writeLoreRepositorySharedMetadata')} strong />
+            <Caption text={t('operationRequiresOnlineServerOther_2a36')} muted />
+          </View>
+        </View>
+
+        <If when={validation()}>
+          <Text style={{ fontSize: 12, color: token('destructive') }}>{word('required') + ' · ' + validation()}</Text>
+        </If>
+      </View>
+
+      <View
+        class="gap-2 flex-row items-center justify-end"
+        style={{
+          paddingHorizontal: 18,
+          paddingVertical: 12,
+          borderTopWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('subtle')
+        }}
+      >
+        <Action id="cancel-form" label={word('cancel')} onPress={() => desk.popup.set(null)} />
+        <Action
+          id="submit-form"
+          primary
+          glyph={editing ? 'save' : 'tags'}
+          label={t(editing ? 'saveChanges' : 'createTag')}
+          disabled={!!desk.busy() || !name().trim() || (!editing && !branch().trim())}
+          onPress={() => void submit()}
+        />
+      </View>
     </View>
   )
 }

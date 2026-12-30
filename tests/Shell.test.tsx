@@ -1,3 +1,5 @@
+import { platform } from 'os'
+
 import { test, open, expect } from 'nsh/test'
 
 // 使用与主客户端相同的仓库样例验证原生布局。这里只检查实际控件与边界，不比较文本栅格化产生的抗锯齿像素。
@@ -16,11 +18,13 @@ for (const width of [1280, 1920]) {
     expect(app.count('id:commands')).toBe(0)
     await app.press('id:menu-view')
     await app.waitFor('id:sidebar')
+    expect(app.count('id:toggle-theme')).toBe(0)
     expect(app.count('id:window-minimize')).toBe(0)
     expect(app.count('id:window-maximize')).toBe(0)
+    expect(app.texts().join(' ')).toContain(platform() === 'darwin' ? '⌘P' : 'Ctrl+P')
     const menu = app.layout('id:popup-view')
     expect(menu?.width).toBe(224)
-    expect(menu?.height).toBe(141)
+    expect(menu?.height).toBe(111)
     expect(menu?.x).toBe(app.layout('id:menu-view')?.x)
     await app.press('id:sidebar')
     await app.waitFor('id:pinned-references')
@@ -312,6 +316,27 @@ test('keeps previous revision inspector and diff mounted while switching revisio
   await app.press('id:submit-form')
   await app.waitUntil(() => app.count('id:dialog-body') === 0)
   expect(app.count('id:confirm')).toBe(0)
+
+  // 验证新建分支与新建标签使用紧凑的专用任务弹窗并展示来源/目标摘要卡。
+  await app.press('id:menu-branch')
+  await app.waitFor('id:new-branch')
+  await app.press('id:new-branch')
+  await app.waitFor('id:branch-create-source')
+  const branchDialog = app.layout('id:dialog-body')!
+  expect(branchDialog.width).toBe(500)
+  expect(branchDialog.height).toBeLessThan(440)
+  await app.press('id:cancel-form')
+  await app.waitUntil(() => app.count('id:dialog-body') === 0)
+
+  await app.press('id:menu-branch')
+  await app.waitFor('id:new-tag')
+  await app.press('id:new-tag')
+  await app.waitFor('id:tag-target-source')
+  const tagDialog = app.layout('id:dialog-body')!
+  expect(tagDialog.width).toBe(520)
+  expect(tagDialog.height).toBeLessThan(560)
+  await app.press('id:cancel-form')
+  await app.waitUntil(() => app.count('id:dialog-body') === 0)
 
   // 切换历史修订期间保留上一修订的变更列表与 Diff 视图，不闪出加载占位。
   await app.press('id:revision-7aa51c94cf7d44e4a461c1a573f3c84d')

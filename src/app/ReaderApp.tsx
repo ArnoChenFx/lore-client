@@ -276,6 +276,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                   size={state().prefs.sidebarWidth}
                   minSize={190}
                   maxSize={390}
+                  class="border-border border-r"
                   onResize={(e) => controller.resize({ sidebarWidth: e.size })}
                 >
                   <If when={state().prefs.sidebar}>
@@ -315,9 +316,6 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
         <View class="flex-1 items-center justify-center" testID="welcome">
           <View class="items-center" style={{ width: 600, gap: 10 }}>
             <Image src={props.icon} style={{ width: 96, height: 96, marginBottom: 9 }} />
-            <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
-              {t('loreWorkspace')}
-            </Text>
             <Text class="text-foreground font-semibold" style={{ fontSize: 22 }}>
               {t('openOrInitializeALoreProject')}
             </Text>
@@ -370,12 +368,6 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
                 <Icon name="cloud-cog" size={16} />
                 <Text class="text-foreground text-xs">{t('browseRemoteRepositories')}</Text>
               </View>
-            </View>
-            <View class="gap-1 flex-row items-center">
-              <Icon name="shield-check" size={13} tone="muted-foreground" />
-              <Text style={{ fontSize: 11, color: token('muted-foreground') }}>
-                {t('ordinaryDirectoriesAskConfirmationFirst_9abc')}
-              </Text>
             </View>
             <If when={root()}>
               <View style={{ marginTop: 6 }}>
