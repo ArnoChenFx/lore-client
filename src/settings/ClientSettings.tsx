@@ -8,7 +8,6 @@ import {
   DEFAULT_LIGHT_COLOR_SCHEME
 } from '../app/colorSchemes'
 import type { SettingsPage } from '../app/desk'
-import { resetLayout } from '../app/Workspace'
 import { computeUpdatePercent } from '../features/native-reader/updater'
 import { formatCommitIdentity, parseCommitIdentity, formatBytes } from '../shared/portable'
 import { Author } from '../ui/Author'
@@ -21,11 +20,10 @@ import { Integrations } from './Integrations'
 import { Caption, Choice, Legend } from './Shared'
 import { Storage } from './Storage'
 
-const pages = ['general', 'accounts', 'identity', 'integrations', 'storage', 'maintenance'] as const
+const pages = ['general', 'accounts', 'integrations', 'storage', 'maintenance'] as const
 const labels = {
   general: 'clientSettingsGeneral',
   accounts: 'accounts',
-  identity: 'optionsCommitIdentity',
   integrations: 'clientSettingsIntegrations',
   storage: 'clientSettingsStorage',
   maintenance: 'maintenance'
@@ -33,7 +31,6 @@ const labels = {
 const captions = {
   general: 'clientSettingsGeneralDescription',
   accounts: 'optionsAccountsDescription',
-  identity: 'clientSettingsIdentityDescription',
   integrations: 'clientSettingsIntegrationsDescription',
   storage: 'clientSettingsStorageDescription',
   maintenance: 'clientSettingsMaintenanceDescription'
@@ -41,7 +38,6 @@ const captions = {
 const icons = {
   general: 'sliders-horizontal',
   accounts: 'key-round',
-  identity: 'user-round',
   integrations: 'git-compare-arrows',
   storage: 'database',
   maintenance: 'wrench'
@@ -129,9 +125,6 @@ export function ClientSettings(p: { ui: UI; initial?: SettingsPage }) {
               </If>
               <If when={page() === 'accounts'}>
                 <Accounts ui={p.ui} />
-              </If>
-              <If when={page() === 'identity'}>
-                <Identity ui={p.ui} />
               </If>
               <If when={page() === 'integrations'}>
                 <Integrations ui={p.ui} />
@@ -399,6 +392,9 @@ function General(p: { ui: UI }) {
         </Each>
       </View>
 
+      <Legend label={t('optionsCommitIdentity')} />
+      <Identity ui={p.ui} />
+
       <Legend label={t('binaryPreview')} />
       <View class="gap-2 flex-row items-center" style={{ marginTop: 4 }}>
         <View class="gap-1 flex-1">
@@ -493,10 +489,10 @@ function Maintenance(p: { ui: UI }) {
       }>('application_log_info')
   )
   const failed = signal(false)
-  async function open(action: 'application_log_open_directory' | 'application_open_project_releases') {
+  async function openLogs() {
     try {
       failed.set(false)
-      await gateway.device(action)
+      await gateway.device('application_log_open_directory')
     } catch {
       failed.set(true)
     }
@@ -539,13 +535,6 @@ function Maintenance(p: { ui: UI }) {
   }
   return (
     <View style={{ gap: 16 }}>
-      <View class="flex-row items-center">
-        <View class="flex-1">
-          <Caption text={t('workspacePanes')} strong />
-          <Caption text={t('restoreDefaultSidebarInspectorWidths_875e')} muted />
-        </View>
-        <Action id="reset-layout" glyph="history" label={t('restoreDefaults')} onPress={() => resetLayout(p.ui)} />
-      </View>
       <Legend label={t('applicationLogs')} />
       <View class="gap-2">
         <Caption text={t('logDirectory')} strong />
@@ -587,7 +576,7 @@ function Maintenance(p: { ui: UI }) {
             glyph="folder-open"
             label={t('openLogDirectory')}
             disabled={!logs.value()}
-            onPress={() => void open('application_log_open_directory')}
+            onPress={() => void openLogs()}
           />
         </View>
       </View>
@@ -619,13 +608,6 @@ function Maintenance(p: { ui: UI }) {
                 : t('checkForUpdates')
           }
           onPress={triggerUpdateAction}
-        />
-        <Action id="about-preferences" label={t('aboutLoreClient')} onPress={() => desk.popup.set({ kind: 'about' })} />
-        <Action
-          id="open-releases"
-          glyph="external-link"
-          label={word('releases')}
-          onPress={() => void open('application_open_project_releases')}
         />
       </View>
       <If when={updateSummary()}>

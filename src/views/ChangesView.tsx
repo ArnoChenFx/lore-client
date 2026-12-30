@@ -949,7 +949,7 @@ export function ChangesView(p: { ui: UI }) {
                             desk.popup.set(
                               desk.repositoryIdentity()
                                 ? { kind: 'tools', initial: 0 }
-                                : { kind: 'settings', page: 'identity' }
+                                : { kind: 'settings', page: 'general' }
                             )
                           }
                         >

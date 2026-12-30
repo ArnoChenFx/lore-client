@@ -13,6 +13,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
   const { desk, gateway, t } = p.ui
   const repositoryPath = desk.root()
   const layer = p.layer
+  const prefix = layer ? 'layer' : 'link'
   const add = signal(false)
   const icon = layer ? 'layers' : 'link'
   const details = repositoryQuery(p.ui)
@@ -69,7 +70,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
         trailing={() => (
           <View>
             <Action
-              id="resource-add"
+              id={`${prefix}-add`}
               glyph="plus"
               label={t(layer ? 'addLayer' : 'addLink')}
               disabled={add() || !!desk.busy()}
@@ -84,7 +85,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
             <View class="gap-1 flex-1">
               <Caption text={t(layer ? 'layerMountPath' : 'linkMountPath')} />
               <FieldInput
-                id="mount"
+                id={`${prefix}-mount`}
                 label={t(layer ? 'layerMountPath' : 'linkMountPath')}
                 value={destination()}
                 set={(v) => destination.set(v)}
@@ -93,7 +94,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
             <View class="gap-1 flex-1">
               <Caption text={t(layer ? 'layerSourceRepository' : 'linkRepositoryUrl')} />
               <FieldInput
-                id="source"
+                id={`${prefix}-source`}
                 label={t(layer ? 'layerSourceRepository' : 'linkRepositoryUrl')}
                 value={source()}
                 set={(v) => source.set(v)}
@@ -104,7 +105,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
             <View class="gap-1 flex-1">
               <Caption text={t(layer ? 'layerSourcePath' : 'linkSourcePath')} />
               <FieldInput
-                id="mount-source-path"
+                id={`${prefix}-mount-source-path`}
                 label={t(layer ? 'layerSourcePath' : 'linkSourcePath')}
                 value={sourcePath()}
                 set={(v) => sourcePath.set(v)}
@@ -113,7 +114,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
             <View class="gap-1 flex-1">
               <Caption text={t(layer ? 'layerMetadataOptional' : 'linkPinOptional')} />
               <FieldInput
-                id="mount-option"
+                id={`${prefix}-mount-option`}
                 label={t(layer ? 'layerMetadataOptional' : 'linkPinOptional')}
                 value={option()}
                 set={(v) => option.set(v)}
@@ -129,9 +130,9 @@ export function Resources(p: { ui: UI; layer: boolean }) {
             />
           </If>
           <View class="gap-2 flex-row items-center justify-end">
-            <Action id="cancel-add" label={t('cancel')} onPress={() => add.set(false)} />
+            <Action id={`${prefix}-cancel-add`} label={t('cancel')} onPress={() => add.set(false)} />
             <Action
-              id="confirm-add"
+              id={`${prefix}-confirm-add`}
               primary
               label={t(layer ? 'createLayer' : 'createLink')}
               disabled={!destination() || !source().trim() || !sourcePath() || !!desk.busy()}
@@ -174,7 +175,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
                 />
               </If>
               <Action
-                id="resource-remove"
+                id={`${prefix}-remove`}
                 label={t(layer ? 'removeLayer' : 'removeLink')}
                 danger
                 onPress={() =>
@@ -349,6 +350,17 @@ export function MaintenanceActions(p: { ui: UI }) {
         )}
       />
       <Output ui={p.ui} query={result} />
+    </View>
+  )
+}
+
+/** 合并 Layers 与 Links 到同一组合仓库分类，保持各自独立的数据源、写命令与控件标识。 */
+export function CompositionResources(p: { ui: UI }) {
+  return (
+    <View style={{ gap: 18 }}>
+      <Resources ui={p.ui} layer />
+      <View style={{ height: 1, backgroundColor: token('border') }} />
+      <Resources ui={p.ui} layer={false} />
     </View>
   )
 }

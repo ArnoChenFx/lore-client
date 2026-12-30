@@ -569,7 +569,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
           subRow(
             'lock-manager',
             t('openCollaborativeLockManager'),
-            () => desk.popup.set({ kind: 'tools', initial: 5 }),
+            () => desk.popup.set({ kind: 'tools', initial: 4 }),
             {
               icon: 'settings-2',
               separate: true

@@ -6,20 +6,29 @@ import { BranchSettings, Dependencies } from './Collaboration'
 import { Diagnostics } from './Diagnostics'
 import { Recovery, Metadata } from './Recovery'
 import { RepositoryConfig, ViewRules } from './RepositoryConfig'
-import { Resources, Locks, MaintenanceActions } from './Resources'
+import { CompositionResources, Locks, MaintenanceActions } from './Resources'
+
+/** 合并低频运维动作与高级诊断面板到同一分类，减少仓库设置左侧导航项数。 */
+function MaintenanceAndDiagnostics(p: { ui: UI }) {
+  return (
+    <View style={{ gap: 18 }}>
+      <MaintenanceActions ui={p.ui} />
+      <View style={{ height: 1, backgroundColor: token('border') }} />
+      <Diagnostics ui={p.ui} />
+    </View>
+  )
+}
 
 const pages = [
   ['config', 'configuration', 'settings-2', RepositoryConfig],
   ['viewRules', 'selectiveSyncView', 'sliders-horizontal', ViewRules],
-  ['layers', 'layers', 'layers', ({ ui }: { ui: UI }) => <Resources ui={ui} layer />],
-  ['links', 'links', 'link', ({ ui }: { ui: UI }) => <Resources ui={ui} layer={false} />],
+  ['composition', 'compositionLayersLinks', 'layers', CompositionResources],
   ['dependencies', 'dependencies', 'network', Dependencies],
   ['locks', 'collaborativeLocks', 'lock-keyhole', Locks],
   ['branchTools', 'branchCollaboration', 'cloud-cog', BranchSettings],
   ['revisionTools', 'revisionRecovery', 'history', Recovery],
   ['metadataTools', 'metadata', 'database', Metadata],
-  ['instances', 'advancedDiagnostics', 'stethoscope', Diagnostics],
-  ['maintenance', 'maintenance', 'shield-check', MaintenanceActions]
+  ['maintenance', 'maintenanceAndDiagnostics', 'shield-check', MaintenanceAndDiagnostics]
 ] as const
 
 /** 当前分类只有一份挂载实例。面板切换、刷新或确认完成后重新从仓库读取。
@@ -68,7 +77,7 @@ export function RepositorySettings(p: { ui: UI; initial?: number }) {
             </Each>
           </Scroll>
         </View>
-        <If when={[2, 3, 5].includes(active())}>
+        <If when={[2, 4].includes(active())}>
           <View class="p-2" style={{ borderTopWidth: 1, borderColor: token('border') }}>
             <Action
               id="repository-tools-refresh"

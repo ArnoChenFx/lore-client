@@ -31,119 +31,8 @@ import { Details, FormPanel, ResultRows } from './Forms'
 import { FileLog, ObjectActions } from './Objects'
 import { ServerDialog } from './ServerDialog'
 
-/** 只列有实际入口的工具。依赖所选对象和工作区快照的操作必须从相应上下文启动。 */
-const groups = [
-  ['config', ['lore_repository_config_update', 'lore_repository_rename', 'lore_repository_publish', 'lore_scope']],
-  ['viewRules', ['lore_repository_view_get', 'lore_repository_view_preview', 'lore_repository_view_apply']],
-  ['layers', ['lore_layer_list', 'lore_layer_list_staged', 'lore_layer_add', 'lore_layer_remove']],
-  [
-    'links',
-    [
-      'lore_link_list',
-      'lore_link_list_staged',
-      'lore_link_info',
-      'lore_link_add',
-      'lore_link_update',
-      'lore_link_remove'
-    ]
-  ],
-  [
-    'dependencies',
-    [
-      'lore_file_dependency_list',
-      'lore_file_dependency_add',
-      'lore_file_dependency_remove',
-      'lore_file_unmergeable_show',
-      'lore_file_unmergeable_set'
-    ]
-  ],
-  ['locks', ['lore_lock_file_query', 'lore_lock_file_status', 'lore_lock_file_acquire', 'lore_lock_file_release']],
-  [
-    'branchTools',
-    ['lore_branch_info', 'lore_branch_diff', 'lore_branch_latest_list', 'lore_branch_protection_info', 'lore_tag_list']
-  ],
-  [
-    'revisionTools',
-    ['lore_revision_find', 'lore_revision_history', 'lore_revision_info', 'lore_revision_diff', 'lore_file_history']
-  ],
-  ['metadataTools', ['lore_metadata_list']],
-  [
-    'instances',
-    [
-      'lore_repository_instance_list',
-      'lore_repository_instance_clone',
-      'lore_repository_instance_update_path',
-      'lore_repository_instance_prune',
-      'lore_shared_store_info',
-      'lore_shared_store_list',
-      'lore_shared_store_create',
-      'lore_shared_store_set_use_automatically'
-    ]
-  ],
-  [
-    'maintenance',
-    [
-      'lore_repository_verify',
-      'lore_repository_verify_fragment',
-      'lore_repository_dump',
-      'lore_repository_gc',
-      'lore_runtime_info'
-    ]
-  ],
-  [
-    'server',
-    [
-      'lore_repository_list',
-      'lore_repository_info_remote',
-      'lore_repository_clone',
-      'lore_repository_initialize',
-      'lore_sync',
-      'lore_push'
-    ]
-  ]
-] as const satisfies readonly (readonly [Word, readonly Command[]])[]
-
-function commandDefaults(ui: UI, op: Command) {
-  const { desk, state } = ui
-  const current = state().revision
-  const defaults: Record<string, unknown> = {}
-  if (op === 'lore_scope') defaults.mode = 'info'
-  if (op === 'lore_metadata_list') defaults.scope = 'repository'
-  if (op === 'lore_revision_info' || op === 'lore_revision_diff' || op === 'lore_file_history')
-    defaults.revision = current?.revision
-  if (op === 'lore_revision_diff') {
-    defaults.targetRevision = current?.revision
-    defaults.sourceRevision = current?.parentIds[0]
-  }
-  if (op === 'lore_file_unmergeable_set') defaults.decision = 'auto'
-  if (op === 'lore_repository_instance_clone') defaults.dryRun = true
-  if (op === 'lore_repository_publish') defaults.repositoryName = desk.root().split(/[\\/]/).at(-1)
-  return defaults
-}
-function launch(ui: UI, op: Command) {
-  if (op === 'lore_auth_list') {
-    ui.desk.popup.set({ kind: 'settings', page: 'accounts' })
-    return
-  }
-  ui.desk.form(op, commandDefaults(ui, op))
-}
-const toolIcons = {
-  config: 'settings-2',
-  viewRules: 'sliders-horizontal',
-  layers: 'layers',
-  links: 'link',
-  dependencies: 'network',
-  locks: 'lock-keyhole',
-  branchTools: 'cloud-cog',
-  revisionTools: 'history',
-  metadataTools: 'database',
-  instances: 'activity',
-  maintenance: 'shield-check',
-  server: 'server'
-} satisfies Record<(typeof groups)[number][0], Glyph>
-
 function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
-  const { desk, word, t, command, state, controller } = p.ui
+  const { desk, word, t, state, controller } = p.ui
   const query = signal('')
   const active = signal(0)
   const list = signal<ListRef | null>(null)
@@ -187,15 +76,13 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
         const toolRoutes: ReadonlyArray<[number, Glyph, Parameters<typeof t>[0]]> = [
           [0, 'settings-2', 'configuration'],
           [1, 'sliders-horizontal', 'selectiveSyncView'],
-          [2, 'layers', 'layers'],
-          [3, 'link', 'links'],
-          [4, 'network', 'dependencies'],
-          [5, 'lock-keyhole', 'collaborativeLocks'],
-          [6, 'cloud-cog', 'branchCollaboration'],
-          [7, 'history', 'revisionRecovery'],
-          [8, 'database', 'metadata'],
-          [9, 'stethoscope', 'advancedDiagnostics'],
-          [10, 'shield-check', 'maintenance']
+          [2, 'layers', 'compositionLayersLinks'],
+          [3, 'network', 'dependencies'],
+          [4, 'lock-keyhole', 'collaborativeLocks'],
+          [5, 'cloud-cog', 'branchCollaboration'],
+          [6, 'history', 'revisionRecovery'],
+          [7, 'database', 'metadata'],
+          [8, 'shield-check', 'maintenanceAndDiagnostics']
         ]
         for (const [index, iconName, titleKey] of toolRoutes) {
           add(iconName, t(titleKey), t('repositoryTools'), () => desk.popup.set({ kind: 'tools', initial: index }))
@@ -207,9 +94,6 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
       )
       add('settings-2', t('clientSettings'), t('client'), () => desk.popup.set({ kind: 'settings' }))
       add('bell', t('operationHistory'), t('client'), () => desk.popup.set({ kind: 'activity' }))
-      if (ws)
-        for (const [group, ops] of groups)
-          for (const op of ops) add(toolIcons[group], command(op), word(group), () => launch(p.ui, op))
     }
     if (ws && !palette) {
       // 全局搜索在空输入时展示居中引导空态，不倾倒 150 条混合记录（对齐 Tauri SearchDialog）。

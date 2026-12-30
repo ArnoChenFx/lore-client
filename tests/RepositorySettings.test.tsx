@@ -1,6 +1,6 @@
 import { test, open, expect } from 'nsh/test'
 
-test('keeps the eleven repository sections and disables apply when the working tree is dirty', async () => {
+test('keeps the nine repository sections and disables apply when the working tree is dirty', async () => {
   const app = await open('./fixtures/Parity.tsx', { width: 1280, height: 720 })
   const press = async (id: string) => app.press('id:' + id)
   await app.waitFor('id:history')
@@ -22,14 +22,12 @@ test('keeps the eleven repository sections and disables apply when the working t
   await app.waitFor('id:apply-view')
   expect(app.enabled('id:apply-view')).toBe(false)
   for (const name of [
-    'layers',
-    'links',
+    'composition',
     'dependencies',
     'locks',
     'branchTools',
     'revisionTools',
     'metadataTools',
-    'instances',
     'maintenance'
   ]) {
     await press('tools-' + name)
@@ -42,7 +40,7 @@ test('ties repair permission to the exact path of the last read only preflight',
   await app.waitFor('id:history')
   await app.press('id:menu-repository')
   await app.press('id:repo-settings')
-  await app.press('id:tools-instances')
+  await app.press('id:tools-maintenance')
   await app.waitFor('id:verify-heal')
   expect(app.enabled('id:verify-heal')).toBe(false)
   await app.press('id:verify-read')

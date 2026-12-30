@@ -61,7 +61,7 @@ export interface Form {
   root: string
   preview?: NativeResult
 }
-export type SettingsPage = 'general' | 'accounts' | 'identity' | 'integrations' | 'storage' | 'maintenance'
+export type SettingsPage = 'general' | 'accounts' | 'integrations' | 'storage' | 'maintenance'
 type SettingsPanel = { kind: 'settings'; page?: SettingsPage } | { kind: 'tools'; initial?: number }
 export type Popup =
   | SettingsPanel

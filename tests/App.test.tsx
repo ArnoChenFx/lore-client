@@ -28,7 +28,7 @@ test('changes language and theme and opens remote browser and settings from laun
   await app.press('id:language')
   await app.press('id:settings')
   await app.waitFor('id:settings-general')
-  await app.press('id:settings-identity')
+  expect(app.count('id:settings-identity')).toBe(0)
   await app.waitFor('id:setting-identity')
   await app.press('id:settings-integrations')
   await app.waitFor('id:merge-arguments')

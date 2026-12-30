@@ -668,8 +668,6 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
   const branch = () => state().workspace?.branch || t('noAttachedBranch')
   const side = () => state().prefs.sidebar
   const pinned = () => controller.configure({ sidebar: !side() })
-  const remote = () => state().workspace?.remoteState ?? 'local'
-  const maximize = () => win.setMode(win.state()?.mode === 'maximized' ? 'normal' : 'maximized')
   const popup = (kind: 'settings' | 'about' | 'activity' | 'commands' | 'search' | 'tools') => desk.popup.set({ kind })
   const create = (tag: boolean) => {
     const ws = state().workspace
@@ -710,9 +708,7 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
           { id: 'toggle-theme', label: t('toggleDarkLightTheme'), run: () => changeTheme(p.ui) },
           { id: 'sidebar', label: t('showBranchSidebar'), checked: side(), run: pinned },
           { id: 'reset-layout', label: t('restoreDefaultPaneWidths'), run: () => resetLayout(p.ui) },
-          { id: 'palette', separate: true, label: t('openCommandPalette'), run: () => popup('commands') },
-          { id: 'window-minimize', separate: true, label: t('minimize'), run: () => win.minimize() },
-          { id: 'window-maximize', label: t('maximizeRestore'), run: maximize }
+          { id: 'palette', separate: true, label: t('openCommandPalette'), run: () => popup('commands') }
         ]
       case 'repository':
         return [
@@ -841,32 +837,6 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
             </Text>
           </If>
         </View>
-        <If when={!p.welcome}>
-          <View class="gap-1 px-2 flex-row items-center">
-            <View
-              style={{
-                width: 5,
-                height: 5,
-                borderRadius: 3,
-                backgroundColor: token(
-                  remote() === 'online' ? 'success' : remote() === 'local' ? 'muted-foreground' : 'alert'
-                )
-              }}
-            />
-            <Text style={{ fontSize: 10, color: token('soft') }}>
-              {t(
-                (
-                  {
-                    online: 'remoteAvailable',
-                    local: 'localMode',
-                    unauthorized: 'remoteAuthenticationRequired',
-                    offline: 'offline'
-                  } as const
-                )[remote()]
-              )}
-            </Text>
-          </View>
-        </If>
         <If when={p.welcome}>
           <Tool
             id="language"
@@ -893,13 +863,6 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
             )}
           </If>
         </View>
-        <Tool
-          id="about"
-          icon="circle-question-mark"
-          width={29}
-          label={t('aboutLoreClient')}
-          onPress={() => popup('about')}
-        />
         <If when={p.welcome}>
           <Tool id="settings" label={t('clientSettings')} icon="sliders-horizontal" onPress={() => popup('settings')} />
         </If>
@@ -1104,22 +1067,6 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
             onPress={() => void desk.execute('lore_open_workspace', { repositoryPath: root() })}
           />
           <View style={{ height: 23, width: 1, backgroundColor: token('border'), marginHorizontal: 9 }} />
-          <View
-            testID="commands"
-            role="button"
-            focusable
-            accessibilityLabel={t('openCommandPalette')}
-            class="gap-1 px-2 flex-row items-center"
-            style={{ height: 32, borderRadius: 4 }}
-            hoverStyle={{ backgroundColor: token('hover') }}
-            focusVisibleStyle={{ backgroundColor: token('chosen') }}
-            onPress={() => popup('commands')}
-          >
-            <Icon name="command" size={15} />
-            <Text class="text-xs" style={{ color: token('soft') }}>
-              {t('command')}
-            </Text>
-          </View>
           <Tool
             id="search"
             width={46}
@@ -1227,12 +1174,6 @@ export function StatusBar(p: { ui: UI; pending: string }) {
     >
       <If when={!!desk.root()}>
         <StatusCell
-          icon="git-branch"
-          text={state().workspace?.branch || t('noAttachedBranch')}
-          action={() => desk.showOverview('allBranches')}
-          tone="brand"
-        />
-        <StatusCell
           icon="cloud"
           text={t(
             (
@@ -1258,11 +1199,6 @@ export function StatusBar(p: { ui: UI; pending: string }) {
       />
       <View class="flex-1" />
       <If when={!!desk.root()}>
-        <StatusCell
-          icon="database"
-          text={t('storeIsManagedByLoreCore')}
-          action={() => desk.popup.set({ kind: 'tools' })}
-        />
         <StatusCell icon="lock-keyhole" text={conflictLabel()} action={() => desk.activate('changes')} />
       </If>
       <Text style={{ fontSize: 10, color: token('muted-foreground'), paddingHorizontal: 10 }}>
