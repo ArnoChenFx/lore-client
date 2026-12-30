@@ -224,11 +224,21 @@ export function History(props: { ui: UI }) {
         style={{
           borderRadius: 2,
           borderWidth: 1,
-          borderColor: token(tone).slice(0, 7) + '80',
+          borderColor: token(tone).slice(0, 7) + '66',
           height: 16,
           paddingHorizontal: 4,
           justifyContent: 'center',
           backgroundColor: token(surface)
+        }}
+        hoverStyle={{
+          borderColor: token(tone),
+          outlineWidth: 1,
+          outlineColor: token(tone).slice(0, 7) + '55'
+        }}
+        focusVisibleStyle={{
+          borderColor: token('focus'),
+          outlineWidth: 1,
+          outlineColor: token('focus')
         }}
       >
         <Text
@@ -662,15 +672,15 @@ export function History(props: { ui: UI }) {
                     {row().entry.message.split('\n')[0] || t('nativeNoMessage')}
                   </Text>
                 </View>
-                <View class="flex-row items-center" style={{ gap: 5, height: 16 }}>
+                <View class="flex-row items-center" style={{ gap: 5, height: 18 }}>
                   <Text style={{ fontFamily: 'monospace', fontSize: 10, color: token('muted-foreground') }}>
                     {row().revision.shortId}
                   </Text>
                   <If when={row().revision.branchPointers.length > 0 || row().tags.length > 0}>
                     <Scroll
                       horizontal
-                      style={{ flex: 1, height: 16 }}
-                      contentStyle={{ flexDirection: 'row', gap: 4, alignItems: 'center' }}
+                      style={{ flex: 1, height: 18 }}
+                      contentStyle={{ flexDirection: 'row', gap: 4, alignItems: 'center', paddingHorizontal: 1 }}
                     >
                       <Each of={row().revision.branchPointers} key={(pointer) => pointer.id}>
                         {(b) =>
