@@ -11,11 +11,28 @@ nsh-core = "=0.11.0"
 lore-core = { path = "../../crates/lore-core" }
 serde_json = "1"
 serde = "1"
+log = "0.4"
 # 离线解析器只接收已通过 Lore 路径和大小检查的内存数据，不打开外部资源。
 hayro = "=0.10.0"
 base64 = "0.22.1"
 ufbx = "=0.11.8"
-gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
+gltf = { version = "1.4.1", default-features = false, features = [
+  "utils",
+  "names",
+  "extras",
+  "extensions",
+  "allow_empty_texture",
+  "KHR_lights_punctual",
+  "KHR_materials_emissive_strength",
+  "KHR_materials_ior",
+  "KHR_materials_pbrSpecularGlossiness",
+  "KHR_materials_specular",
+  "KHR_materials_transmission",
+  "KHR_materials_unlit",
+  "KHR_materials_variants",
+  "KHR_materials_volume",
+  "KHR_texture_transform",
+] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 # 不把仓库内字体安装到操作系统，只从内存读取字形轮廓并绘制为 PNG。
 ttf-parser = "0.25"

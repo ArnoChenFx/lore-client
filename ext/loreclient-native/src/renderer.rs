@@ -20,10 +20,16 @@ pub struct Materials {
 }
 
 impl Materials {
-    /// 仅使用嵌入式 PNG/JPEG 等可解码位图，绝不把 URI 交给文件或网络加载器。
+    /// 仅使用嵌入式 PNG/JPEG/WebP 等可解码位图，绝不把外部 URI 交给文件或网络加载器。
+    /// 直接对 `gltf::json::Image` 执行显式边界检查，确保跳过上游严苛校验时也绝不越界 panic。
     /// 单个模型最多缓存四张缩略图，无法解码的贴图保留几何体自身的基色。
-    pub fn load(&mut self, source: gltf::Image<'_>, buffers: &[Vec<u8>]) -> Option<usize> {
-        let key = source.index();
+    pub fn load_json_image(
+        &mut self,
+        key: usize,
+        image: &gltf::json::Image,
+        root: &gltf::json::Root,
+        buffers: &[Vec<u8>],
+    ) -> Option<usize> {
         if self.textures.contains_key(&key) {
             return Some(key);
         }
@@ -31,24 +37,24 @@ impl Materials {
             return None;
         }
         let inline;
-        let bytes = match source.source() {
-            gltf::image::Source::View { view, .. } => {
-                let start = view.offset();
-                buffers
-                    .get(view.buffer().index())?
-                    .get(start..start.checked_add(view.length())?)?
+        let bytes = if let Some(view_index) = image.buffer_view {
+            let view = root.buffer_views.get(view_index.value())?;
+            let buffer = buffers.get(view.buffer.value())?;
+            let start = usize::try_from(view.byte_offset.unwrap_or_default().0).ok()?;
+            let length = usize::try_from(view.byte_length.0).ok()?;
+            buffer.get(start..start.checked_add(length)?)?
+        } else if let Some(uri) = image.uri.as_deref() {
+            let (kind, data) = uri.split_once(',')?;
+            if !kind.starts_with("data:image/")
+                || !kind.ends_with(";base64")
+                || data.len() > 12 * 1024 * 1024
+            {
+                return None;
             }
-            gltf::image::Source::Uri { uri, .. } => {
-                let (kind, data) = uri.split_once(',')?;
-                if !kind.starts_with("data:image/")
-                    || !kind.ends_with(";base64")
-                    || data.len() > 12 * 1024 * 1024
-                {
-                    return None;
-                }
-                inline = STANDARD.decode(data).ok()?;
-                &inline
-            }
+            inline = STANDARD.decode(data.trim()).ok()?;
+            &inline
+        } else {
+            return None;
         };
         if bytes.len() > 9 * 1024 * 1024 {
             return None;
@@ -61,11 +67,11 @@ impl Materials {
         limits.max_image_height = Some(4096);
         limits.max_alloc = Some(48 * 1024 * 1024);
         reader.limits(limits);
-        let image = reader.decode().ok()?;
-        let rgb = if image.width().max(image.height()) > 768 {
-            image.thumbnail(768, 768)
+        let decoded = reader.decode().ok()?;
+        let rgb = if decoded.width().max(decoded.height()) > 768 {
+            decoded.thumbnail(768, 768)
         } else {
-            image
+            decoded
         }
         .into_rgba8();
         if rgb.width() == 0 || rgb.height() == 0 {
