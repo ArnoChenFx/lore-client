@@ -16,7 +16,7 @@ import {
 } from '../features/workspace-files/workspaceFilesModel'
 import { SupersededTaskError, binaryPreviewKind, formatBytes } from '../shared/portable'
 import type { ChangeFile, NativeReaderFile, WorkspaceDirectoryEntry } from '../types'
-import { Icon, Tool, Filter, Badge, type Glyph, type Tone } from '../ui/Surface'
+import { Icon, Tool, Filter, Badge, LockBadge, type Glyph, type Tone } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
 import { CodeView } from './CodeView'
 import { AssetComparison, assetPairEquals, loadAssetPair, useRead, type AssetPairSnapshot } from './Preview'
@@ -515,6 +515,9 @@ export function BrowserView(p: { ui: UI }) {
                   <If when={loading().has(row().entry.path)}>
                     <Text class="text-xs text-muted-foreground">{word('loading')}</Text>
                   </If>
+                  <If when={row().entry.kind === 'file' ? desk.locks().get(row().entry.path) : undefined}>
+                    {(lock) => <LockBadge id={'browse-lock-' + row().entry.path} ui={ui} lock={lock()} compact />}
+                  </If>
                   <If when={marked().has(row().entry.path)}>
                     <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: token('alert') }} />
                   </If>
@@ -607,6 +610,9 @@ export function BrowserView(p: { ui: UI }) {
                           >
                             {t(rowTracking(file()) === 'tracked' ? 'workspaceStateTracked' : 'workspaceStateLocal')}
                           </Text>
+                        </If>
+                        <If when={desk.locks().get(filePath())}>
+                          {(lock) => <LockBadge id="preview-lock-badge" ui={ui} lock={lock()} compact />}
                         </If>
                       </View>
                       <Text

@@ -122,7 +122,7 @@ function InstanceClone(p: { ui: UI }) {
           label={t('startInstanceClone')}
           disabled={!valid() || !allowed() || check.loading()}
           onPress={() => {
-            if (allowed()) void desk.execute('lore_repository_instance_clone', { ...request(), dryRun: false })
+            if (allowed()) void desk.executeDirect('lore_repository_instance_clone', { ...request(), dryRun: false })
           }}
         />
       </View>
@@ -292,7 +292,7 @@ export function Diagnostics(p: { ui: UI }) {
               id="update-instance"
               label={t('updateCurrentInstancePath')}
               disabled={busy()}
-              onPress={() => void desk.execute('lore_repository_instance_update_path', { repositoryPath })}
+              onPress={() => void desk.executeDirect('lore_repository_instance_update_path', { repositoryPath })}
             />
           </View>
           <View class="flex-1" />

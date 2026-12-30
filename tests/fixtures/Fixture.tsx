@@ -96,6 +96,7 @@ export function mountSample(
   const reject = async (): Promise<never> => {
     throw Error('Unexpected test operation')
   }
+  const activeLocks = new Map<string, { path: string; owner: string; lockedAt: number }>()
   const gateway = createGateway({
     events: () => '[]',
     preview: reject,
@@ -110,15 +111,33 @@ export function mountSample(
           return JSON.stringify({ Ok: { libraryVersion: '0.16.1', sourceRevision: 'b878bc10' } })
         const result = (events: unknown[] = []) => JSON.stringify({ Ok: { status: 0, events } })
         if (command === 'lore_detect_external_tools') return JSON.stringify({ Ok: [] })
+        if (command === 'lore_lock_file_query') {
+          return result([...activeLocks.values()].map((entry) => ({ tagName: 'lockFileQuery', data: entry })))
+        }
+        if (command === 'lore_lock_file_acquire') {
+          for (const path of (args.paths as string[]) ?? []) {
+            activeLocks.set(path, { path, owner: 'arno', lockedAt: 1735560000000 })
+          }
+          return result()
+        }
+        if (command === 'lore_lock_file_release') {
+          for (const path of (args.paths as string[]) ?? []) {
+            activeLocks.delete(path)
+          }
+          return result()
+        }
         if (
           [
             'lore_auth_list',
             'lore_layer_list',
             'lore_link_list',
-            'lore_lock_file_query',
             'lore_branch_protection_info',
             'lore_metadata_list',
-            'lore_push'
+            'lore_push',
+            'lore_sync',
+            'lore_file_unmergeable_set',
+            'lore_ignore_paths',
+            'lore_repository_config_update'
           ].includes(command)
         )
           return result()

@@ -29,6 +29,7 @@ const reader: ReaderApi = {
 }
 const first = 'https://auth.studio.example',
   second = 'https://auth.world.example'
+let useSharedStoreAutomatically = false
 function identity(authUrl: string, resource: string, authorizedDomains: string) {
   return {
     tagName: 'authIdentity',
@@ -74,7 +75,7 @@ const gateway = createGateway({
         )
       case 'lore_shared_store_info':
         return ok({
-          useAutomatically: false,
+          useAutomatically: useSharedStoreAutomatically,
           totalSizeBytes: 10485760,
           stores: [
             {
@@ -87,6 +88,9 @@ const gateway = createGateway({
             }
           ]
         })
+      case 'lore_shared_store_set_use_automatically':
+        useSharedStoreAutomatically = Boolean(args.enabled)
+        return ok({ status: 0, events: [] })
       case 'lore_shared_store_list':
         return ok({ stores: [], instancesRequested: args.includeInstances })
       default:

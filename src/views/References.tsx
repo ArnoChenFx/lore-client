@@ -147,7 +147,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
     const b = target.branch
     if (double && b && !b.archived && !b.current && !desk.status()?.conflict) {
       p.dismiss?.()
-      void desk.execute('lore_branch_switch', { repositoryPath: desk.root(), branch: b.name })
+      void desk.executeDirect('lore_branch_switch', { repositoryPath: desk.root(), branch: b.name })
       return
     }
     // 弹出式下拉菜单中单击仅选中分支以便双击检出；点击行尾定位按钮或固定侧栏单击才跳转历史。

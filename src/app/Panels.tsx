@@ -27,7 +27,7 @@ import { Action, Note, type UI } from '../ui/ui'
 import { DependencyView } from '../views/DependencyView'
 import { useRead } from '../views/Preview'
 import type { Word, Popup } from './desk'
-import { BranchCreateForm, Details, FormPanel, ResultRows, TagForm } from './Forms'
+import { BranchCreateForm, Details, FileMergeabilityForm, FormPanel, LockFilesForm, ResultRows, TagForm } from './Forms'
 import { FileLog, ObjectActions } from './Objects'
 import { ServerDialog } from './ServerDialog'
 
@@ -349,6 +349,12 @@ function Body(p: { ui: UI; panel: Popup }) {
     if (panel.form.command === 'lore_tag_create' || panel.form.command === 'lore_tag_update') {
       return <TagForm ui={p.ui} form={panel.form} />
     }
+    if (panel.form.command === 'lore_file_unmergeable_set') {
+      return <FileMergeabilityForm ui={p.ui} form={panel.form} />
+    }
+    if (panel.form.command === 'lore_lock_file_acquire' || panel.form.command === 'lore_lock_file_release') {
+      return <LockFilesForm ui={p.ui} form={panel.form} />
+    }
     return <FormPanel ui={p.ui} form={panel.form} />
   }
   if (panel.kind === 'references') return <ObjectActions ui={p.ui} target={panel.target} />
@@ -536,6 +542,11 @@ export function Panels(p: { ui: UI }) {
   const branchCreatePanel = (panel: Popup) => panel.kind === 'form' && panel.form.command === 'lore_branch_create_from'
   const tagPanel = (panel: Popup) =>
     panel.kind === 'form' && (panel.form.command === 'lore_tag_create' || panel.form.command === 'lore_tag_update')
+  const mergeabilityPanel = (panel: Popup) =>
+    panel.kind === 'form' && panel.form.command === 'lore_file_unmergeable_set'
+  const lockFilesPanel = (panel: Popup) =>
+    panel.kind === 'form' &&
+    (panel.form.command === 'lore_lock_file_acquire' || panel.form.command === 'lore_lock_file_release')
   const pointerPanel = (panel: Popup) => (panel.kind === 'references' && panel.point ? panel : null)
   const hasUpdateNotes = () => Boolean(p.ui.updater.state().update?.notes?.trim())
   const autoHeightPanel = (panel: Popup) =>
@@ -543,6 +554,8 @@ export function Panels(p: { ui: UI }) {
     pushPanel(panel) ||
     branchCreatePanel(panel) ||
     tagPanel(panel) ||
+    mergeabilityPanel(panel) ||
+    lockFilesPanel(panel) ||
     (panel.kind === 'update' && !hasUpdateNotes())
   const wide = (panel: Popup) =>
     panel.kind === 'settings' ||
@@ -552,7 +565,9 @@ export function Panels(p: { ui: UI }) {
     panel.kind === 'activity' ||
     serverPanel(panel) ||
     branchCreatePanel(panel) ||
-    tagPanel(panel)
+    tagPanel(panel) ||
+    mergeabilityPanel(panel) ||
+    lockFilesPanel(panel)
   // 原生对话框栈只允许最上方接收输入。保留下层的组件实例，取消确认才不会丢失草稿、选区和滚动位置。
   const panels = computed(() => {
     const top = desk.popup()
@@ -572,7 +587,9 @@ export function Panels(p: { ui: UI }) {
             ? p.ui.t('newBranch')
             : tagPanel(panel)
               ? p.ui.t(panel.form.command === 'lore_tag_update' ? 'editTag' : 'newTag')
-              : command(panel.form.command)
+              : mergeabilityPanel(panel)
+                ? p.ui.t('setFileUnmergeable')
+                : command(panel.form.command)
       case 'references':
         return word('actions')
       case 'log':
@@ -642,7 +659,9 @@ export function Panels(p: { ui: UI }) {
                                   ? 370
                                   : pushPanel(panel())
                                     ? 460
-                                    : branchCreatePanel(panel())
+                                    : branchCreatePanel(panel()) ||
+                                        mergeabilityPanel(panel()) ||
+                                        lockFilesPanel(panel())
                                       ? 500
                                       : tagPanel(panel())
                                         ? 520
@@ -710,15 +729,19 @@ export function Panels(p: { ui: UI }) {
                                     ? 'git-branch'
                                     : tagPanel(panel())
                                       ? 'tags'
-                                      : panel().kind === 'settings'
-                                        ? 'settings-2'
-                                        : panel().kind === 'tools'
-                                          ? 'database'
-                                          : panel().kind === 'activity'
-                                            ? 'activity'
-                                            : panel().kind === 'update'
-                                              ? 'refresh-cw'
-                                              : 'panels-top-left'
+                                      : mergeabilityPanel(panel())
+                                        ? 'git-merge'
+                                        : lockFilesPanel(panel())
+                                          ? 'lock-keyhole'
+                                          : panel().kind === 'settings'
+                                            ? 'settings-2'
+                                            : panel().kind === 'tools'
+                                              ? 'database'
+                                              : panel().kind === 'activity'
+                                                ? 'activity'
+                                                : panel().kind === 'update'
+                                                  ? 'refresh-cw'
+                                                  : 'panels-top-left'
                               }
                               size={18}
                             />
@@ -733,15 +756,19 @@ export function Panels(p: { ui: UI }) {
                                   ? p.ui.t('pointer').toUpperCase()
                                   : tagPanel(panel())
                                     ? p.ui.t('repositorySharedMetadata').toUpperCase()
-                                    : panel().kind === 'settings'
-                                      ? p.ui.word('clientMark')
-                                      : panel().kind === 'tools'
-                                        ? p.ui.word('toolMark')
-                                        : panel().kind === 'activity'
-                                          ? p.ui.t('session').toUpperCase()
-                                          : panel().kind === 'update'
-                                            ? p.ui.t('updateSectionLabel').toUpperCase()
-                                            : p.ui.word('about').toUpperCase()}
+                                    : mergeabilityPanel(panel())
+                                      ? p.ui.t('workspace').toUpperCase()
+                                      : lockFilesPanel(panel())
+                                        ? p.ui.t('collaborativeLocks').toUpperCase()
+                                        : panel().kind === 'settings'
+                                          ? p.ui.word('clientMark')
+                                          : panel().kind === 'tools'
+                                            ? p.ui.word('toolMark')
+                                            : panel().kind === 'activity'
+                                              ? p.ui.t('session').toUpperCase()
+                                              : panel().kind === 'update'
+                                                ? p.ui.t('updateSectionLabel').toUpperCase()
+                                                : p.ui.word('about').toUpperCase()}
                             </Text>
                           </If>
                           <Text class="text-foreground font-semibold" style={{ fontSize: 15, numberOfLines: 1 }}>
@@ -766,6 +793,8 @@ export function Panels(p: { ui: UI }) {
                           panel().kind === 'update' ||
                           branchCreatePanel(panel()) ||
                           tagPanel(panel()) ||
+                          mergeabilityPanel(panel()) ||
+                          lockFilesPanel(panel()) ||
                           searchPanel(panel()) ||
                           serverPanel(panel())
                             ? 0

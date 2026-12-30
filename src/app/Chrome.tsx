@@ -723,7 +723,14 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
             id: 'menu-sync',
             label: t('syncCurrentRepository'),
             disabled: unavailable || !!desk.status()?.conflict,
-            run: () => desk.form('lore_sync')
+            run: () =>
+              void desk.executeDirect('lore_sync', {
+                repositoryPath: root(),
+                dependencyRootFiles: [],
+                dependencyTags: [],
+                dependencyRecursive: false,
+                dependencyDepthLimit: 0
+              })
           },
           { id: 'menu-push', label: t('pushCurrentBranch'), disabled: unavailable, run: () => desk.form('lore_push') },
           { id: 'refresh', label: t('refresh'), disabled: unavailable, separate: true, run: () => void desk.refresh() },
@@ -1049,7 +1056,19 @@ export function Chrome(p: { ui: UI; welcome: boolean; choose: () => void }) {
                   }}
                   hoverStyle={{ backgroundColor: token('hover') }}
                   focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
-                  onPress={() => desk.form(action() === 'sync' ? 'lore_sync' : 'lore_push')}
+                  onPress={() => {
+                    if (action() === 'sync') {
+                      void desk.executeDirect('lore_sync', {
+                        repositoryPath: root(),
+                        dependencyRootFiles: [],
+                        dependencyTags: [],
+                        dependencyRecursive: false,
+                        dependencyDepthLimit: 0
+                      })
+                      return
+                    }
+                    desk.form('lore_push')
+                  }}
                 >
                   <Icon
                     name={action() === 'sync' ? 'arrow-down' : 'arrow-up'}

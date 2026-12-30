@@ -255,6 +255,43 @@ test('matches Tauri file context menus for revision files and local changes', as
   await app.hover('id:object-save-patch')
   expect(app.count('id:object-menu')).toBe(1)
   expect(app.count('id:object-ignore-repo')).toBe(0)
+
+  // 协作锁获取与释放必须直接执行且无额外确认弹窗，并立即在文件行和差异标题栏显示锁徽章。
+  await app.hover('id:object-lock-menu')
+  await app.waitFor('id:object-lore_lock_file_acquire')
+  await app.press('id:object-lore_lock_file_acquire')
+  await app.waitFor('id:lock-Config/World/StreamingBudget.ini')
+  await app.waitFor('id:local-diff-lock-badge')
+  expect(app.count('id:confirm')).toBe(0)
+  expect(app.count('id:dialog-body')).toBe(0)
+
+  await app.rightClick('id:unstaged-Config/World/StreamingBudget.ini')
+  await app.waitFor('id:object-lock-menu')
+  await app.hover('id:object-lock-menu')
+  await app.waitFor('id:object-lore_lock_file_release')
+  await app.press('id:object-lore_lock_file_release')
+  await app.waitUntil(() => app.count('id:lock-Config/World/StreamingBudget.ini') === 0)
+  expect(app.count('id:confirm')).toBe(0)
+
+  // 合并属性弹窗必须使用紧凑专用表单展示清晰路径列表（无原始 JSON），并且提交后无二次确认。
+  await app.rightClick('id:unstaged-Config/World/StreamingBudget.ini')
+  await app.waitFor('id:object-lore_file_unmergeable_set')
+  await app.press('id:object-lore_file_unmergeable_set')
+  await app.waitFor('id:mergeability-targets')
+  const mergeDialog = app.layout('id:dialog-body')!
+  expect(mergeDialog.width).toBe(500)
+  expect(mergeDialog.height).toBeLessThan(360)
+  expect(app.texts().join(' ')).toContain('Config/World/StreamingBudget.ini')
+  expect(app.texts().join(' ')).not.toContain('"Config/World/StreamingBudget.ini"')
+  await app.press('id:option-unmergeable')
+  await app.press('id:submit-form')
+  await app.waitUntil(() => app.count('id:dialog-body') === 0)
+  expect(app.count('id:confirm')).toBe(0)
+
+  // 工具栏同步与忽略路径动作必须直接生效，不得弹出二次确认。
+  await app.press('id:sync')
+  expect(app.count('id:dialog-body')).toBe(0)
+  expect(app.count('id:confirm')).toBe(0)
 })
 
 test('keeps local diff mounted without flashing loading state on refresh', async () => {

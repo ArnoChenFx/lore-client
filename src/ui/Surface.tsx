@@ -1,6 +1,8 @@
 import { View, Text, Scroll, Overlay, signal, computed, cleanup, type ViewRef, token } from 'nsh'
 import { Input } from 'nsh/base'
 
+import type { FileLockInfo } from '../app/desk'
+import { nativeTimestamp } from '../features/native-reader/layout'
 import { Icon, type Tone, type Glyph } from './Glyph'
 export { Icon, type Tone, type Glyph } from './Glyph'
 import { Hint, focusGroup, type UI } from './ui'
@@ -601,6 +603,46 @@ export function Badge(p: { action: string }) {
       }}
     >
       <Text style={{ fontSize: 10, fontWeight: '600', color: token(tone()) }}>{code()}</Text>
+    </View>
+  )
+}
+
+/** 协作文件锁提示徽章：在本地更改、文件树与预览标题栏统一展示锁所有者与提示型协作说明。 */
+export function LockBadge(p: { id: string; ui: UI; lock: FileLockInfo; compact?: boolean }) {
+  const owner = () => p.lock.owner || p.ui.t('unidentifiedFileLockOwner')
+  const tip = () => {
+    const parts = [p.ui.t('collaborativeLockActive'), owner()]
+    if (p.lock.lockedAt != null) parts.push(nativeTimestamp(p.lock.lockedAt))
+    return `${parts.join(' · ')}\n${p.ui.t('collaborativeLockAdvisoryShort')}`
+  }
+  return (
+    <View
+      testID={p.id}
+      class="gap-1 flex-row items-center"
+      tooltip={<Hint text={tip()} />}
+      style={{
+        height: p.compact ? 17 : 19,
+        paddingHorizontal: p.compact ? 5 : 6,
+        borderRadius: 3,
+        borderWidth: 1,
+        borderColor: token('tag').slice(0, 7) + '66',
+        backgroundColor: token('tagSurface'),
+        flexShrink: 0,
+        maxWidth: p.compact ? 112 : 180
+      }}
+    >
+      <Icon name="lock-keyhole" size={10} tone="tag" />
+      <Text
+        style={{
+          fontSize: 10,
+          fontWeight: '600',
+          color: token('tag'),
+          numberOfLines: 1,
+          textOverflow: 'ellipsis'
+        }}
+      >
+        {owner()}
+      </Text>
     </View>
   )
 }

@@ -15,14 +15,15 @@ export function Resources(p: { ui: UI; layer: boolean }) {
   const layer = p.layer
   const prefix = layer ? 'layer' : 'link'
   const add = signal(false)
+  const version = signal(0)
   const icon = layer ? 'layers' : 'link'
   const details = repositoryQuery(p.ui)
   const listing = useRead(
-    () => repositoryPath,
-    async (path) => {
+    () => `${repositoryPath}:${version()}`,
+    async () => {
       const { events } = layer
-        ? await gateway.call('lore_layer_list', { repositoryPath: path })
-        : await gateway.call('lore_link_list', { repositoryPath: path })
+        ? await gateway.call('lore_layer_list', { repositoryPath })
+        : await gateway.call('lore_link_list', { repositoryPath })
       return events
         .filter((event) => event.tagName === (layer ? 'layerEntry' : 'linkEntry'))
         .map(({ data }) => ({
@@ -39,27 +40,33 @@ export function Resources(p: { ui: UI; layer: boolean }) {
     sourcePath = signal('/'),
     option = signal(''),
     special = signal(false)
-  function submit() {
+  async function submit() {
     const mount = destination(),
       location = source().trim()
     if (!mount || !location || !sourcePath()) return
-    if (layer)
-      void desk.execute('lore_layer_add', {
-        repositoryPath,
-        targetPath: mount,
-        sourceRepository: location,
-        sourcePath: sourcePath(),
-        metadata: option() || null
-      })
-    else
-      void desk.execute('lore_link_add', {
-        repositoryPath,
-        linkPath: mount,
-        link: location,
-        sourcePath: sourcePath(),
-        pin: option() || null,
-        disableBranching: special()
-      })
+    const res = layer
+      ? await desk.executeDirect('lore_layer_add', {
+          repositoryPath,
+          targetPath: mount,
+          sourceRepository: location,
+          sourcePath: sourcePath(),
+          metadata: option() || null
+        })
+      : await desk.executeDirect('lore_link_add', {
+          repositoryPath,
+          linkPath: mount,
+          link: location,
+          sourcePath: sourcePath(),
+          pin: option() || null,
+          disableBranching: special()
+        })
+    if (res) {
+      add.set(false)
+      destination.set('')
+      source.set('')
+      option.set('')
+      version.update((n) => n + 1)
+    }
   }
   return (
     <View class="gap-3">
@@ -136,7 +143,7 @@ export function Resources(p: { ui: UI; layer: boolean }) {
               primary
               label={t(layer ? 'createLayer' : 'createLink')}
               disabled={!destination() || !source().trim() || !sourcePath() || !!desk.busy()}
-              onPress={submit}
+              onPress={() => void submit()}
             />
           </View>
         </Box>
@@ -203,8 +210,9 @@ export function Locks(p: { ui: UI }) {
   const filter = signal(''),
     path = signal('')
   const locks = useRead(
-    () => branch() || null,
-    async (current) => {
+    () => (branch() ? `${branch()}:${desk.lockEpoch()}` : null),
+    async () => {
+      const current = branch()
       const result = await gateway.call('lore_lock_file_query', { repositoryPath, branch: current })
       return result.events
         .filter((event) => event.tagName === 'lockFileQuery')
@@ -256,7 +264,7 @@ export function Locks(p: { ui: UI }) {
               const targetPath = path().trim()
               if (!targetPath) return
               void desk
-                .execute('lore_lock_file_acquire', { repositoryPath, branch: branch(), paths: [targetPath] })
+                .executeDirect('lore_lock_file_acquire', { repositoryPath, branch: branch(), paths: [targetPath] })
                 .then((res) => {
                   if (res) path.set('')
                 })
@@ -299,7 +307,11 @@ export function Locks(p: { ui: UI }) {
                 label={t('release')}
                 disabled={!!desk.busy()}
                 onPress={() =>
-                  void desk.execute('lore_lock_file_release', { repositoryPath, branch: branch(), paths: [row().path] })
+                  void desk.executeDirect('lore_lock_file_release', {
+                    repositoryPath,
+                    branch: branch(),
+                    paths: [row().path]
+                  })
                 }
               />
             </View>

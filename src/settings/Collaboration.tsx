@@ -49,7 +49,7 @@ export function Dependencies(p: { ui: UI }) {
   }
   function sync() {
     if (valid() && !reverse())
-      void desk.execute('lore_sync', {
+      void desk.executeDirect('lore_sync', {
         repositoryPath,
         dependencyRootFiles: paths(),
         dependencyTags: tags(filter()),
@@ -58,12 +58,19 @@ export function Dependencies(p: { ui: UI }) {
       })
   }
   function add() {
-    if (source() && target() && source() !== target())
-      void desk.execute(
-        'lore_file_dependency_add',
-        { repositoryPath, sourcePath: source(), dependencyPath: target(), tags: tags(labels()), force: force() },
-        force() ? 'forceEdgeImpact' : 'writeImpact'
-      )
+    if (!source() || !target() || source() === target()) return
+    const payload = {
+      repositoryPath,
+      sourcePath: source(),
+      dependencyPath: target(),
+      tags: tags(labels()),
+      force: force()
+    }
+    if (force()) {
+      void desk.execute('lore_file_dependency_add', payload, 'forceEdgeImpact')
+      return
+    }
+    void desk.executeDirect('lore_file_dependency_add', payload)
   }
   return (
     <View class="gap-3">
@@ -350,11 +357,15 @@ export function BranchSettings(p: { ui: UI }) {
             disabled={!info.value() || !!desk.busy()}
             label={t(info.value()?.protectedBranch ? 'removeBranchProtection' : 'protectBranch')}
             onPress={() =>
-              void desk.execute('lore_branch_set_protected', {
-                repositoryPath,
-                branch: branch(),
-                protected: !info.value()?.protectedBranch
-              })
+              void desk
+                .executeDirect('lore_branch_set_protected', {
+                  repositoryPath,
+                  branch: branch(),
+                  protected: !info.value()?.protectedBranch
+                })
+                .then((res) => {
+                  if (res) version.update((n) => n + 1)
+                })
             }
           />
         </View>
@@ -435,10 +446,19 @@ export function BranchSettings(p: { ui: UI }) {
                   disabled={!scopeName().trim()}
                   primary
                   onPress={() =>
-                    void desk.execute('lore_scope', {
-                      repositoryPath,
-                      request: { action: 'create', name: scopeName().trim(), id: scopeId() || undefined }
-                    })
+                    void desk
+                      .executeDirect('lore_scope', {
+                        repositoryPath,
+                        request: { action: 'create', name: scopeName().trim(), id: scopeId() || undefined }
+                      })
+                      .then((res) => {
+                        if (res && scope().trim()) {
+                          void lookup.read('lore_scope', {
+                            repositoryPath,
+                            request: { action: 'info', scope: scope().trim() }
+                          })
+                        }
+                      })
                   }
                 />
               }
@@ -457,10 +477,19 @@ export function BranchSettings(p: { ui: UI }) {
                 label={word('scopeRename')}
                 disabled={!scopeName().trim() || scopeName().trim() === currentScope()?.name}
                 onPress={() =>
-                  void desk.execute('lore_scope', {
-                    repositoryPath,
-                    request: { action: 'rename', id: scopeId(), name: scopeName().trim() }
-                  })
+                  void desk
+                    .executeDirect('lore_scope', {
+                      repositoryPath,
+                      request: { action: 'rename', id: scopeId(), name: scopeName().trim() }
+                    })
+                    .then((res) => {
+                      if (res && scope().trim()) {
+                        void lookup.read('lore_scope', {
+                          repositoryPath,
+                          request: { action: 'info', scope: scope().trim() }
+                        })
+                      }
+                    })
                 }
               />
             </If>

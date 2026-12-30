@@ -24,7 +24,7 @@ import {
 } from '../shared/portable'
 import type { ChangeFile, ConflictSession } from '../types'
 import { DiffControls, FieldInput, Check } from '../ui/controls'
-import { Tool, Icon, Filter, Count, Badge } from '../ui/Surface'
+import { Tool, Icon, Filter, Count, Badge, LockBadge } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
 import { ConflictView } from './ConflictView'
 import {
@@ -564,6 +564,9 @@ export function ChangesView(p: { ui: UI }) {
                   <If when={row().kind === 'directory'}>
                     <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{row().descendantIds.length}</Text>
                   </If>
+                  <If when={row().kind === 'file' ? desk.locks().get(row().path) : undefined}>
+                    {(lock) => <LockBadge id={'lock-' + row().path} ui={ui} lock={lock()} compact />}
+                  </If>
                   <If when={row().file?.conflict}>
                     <Text
                       style={{
@@ -659,21 +662,25 @@ export function ChangesView(p: { ui: UI }) {
   const currentDraft = () => desk.commitDraft()
   const message = () =>
     currentDraft().overridden ? currentDraft().message : session() ? sessionMessage() : currentDraft().message
-  function submit() {
-    const root = desk.root()
-    desk.popup.set({
-      kind: 'confirm',
-      root,
-      impact: 'commitImpact',
-      pushBranch:
-        pushAfterCommit() && state().workspace?.branch && state().workspace?.remoteState !== 'local'
-          ? state().workspace?.branch
-          : undefined,
-      action: {
+  async function submit() {
+    if (commitDisabled()) return
+    const targetRoot = desk.root()
+    const pushBranch =
+      pushAfterCommit() && state().workspace?.branch && state().workspace?.remoteState !== 'local'
+        ? state().workspace?.branch
+        : undefined
+    const result = await desk.run(
+      {
         command: 'lore_commit',
-        args: { repositoryPath: root, message: message().trim(), defaultIdentity: desk.options().identity }
-      }
-    })
+        args: { repositoryPath: targetRoot, message: message().trim(), defaultIdentity: desk.options().identity }
+      },
+      true,
+      targetRoot
+    )
+    if (!result || desk.error() || state().error || !pushBranch) return
+    if (desk.root() !== targetRoot || desk.status()?.branch !== pushBranch || desk.status()?.conflict || desk.popup())
+      return
+    await desk.run({ command: 'lore_push', args: { repositoryPath: targetRoot, branch: pushBranch } }, true, targetRoot)
   }
   const commitDisabled = () =>
     !snapshot() ||
@@ -689,11 +696,16 @@ export function ChangesView(p: { ui: UI }) {
     const selectedPaths = changeFileOperationPaths(selectedConflictFiles())
     const paths = action === 'abort' ? [] : selectedPaths
     if (action !== 'abort' && !paths.length) return
-    void desk.execute(
-      'lore_conflict_action',
-      { repositoryPath: desk.root(), operation: c.kind, action, paths },
-      action === 'abort' ? 'abortImpact' : action === 'restart' ? 'restartImpact' : 'writeImpact'
-    )
+    // 只有重置与中止整场冲突会话需要确认；单文件标记已解决/采用己方/采用对方直接生效。
+    if (action === 'abort' || action === 'restart') {
+      void desk.execute(
+        'lore_conflict_action',
+        { repositoryPath: desk.root(), operation: c.kind, action, paths },
+        action === 'abort' ? 'abortImpact' : 'restartImpact'
+      )
+      return
+    }
+    void desk.executeDirect('lore_conflict_action', { repositoryPath: desk.root(), operation: c.kind, action, paths })
   }
 
   const height = signal(500)
@@ -793,7 +805,7 @@ export function ChangesView(p: { ui: UI }) {
                                 label={word(side())}
                                 disabled={!!desk.busy() || activeSession().kind !== 'merge'}
                                 onPress={() =>
-                                  void desk.execute('lore_conflict_action', {
+                                  void desk.executeDirect('lore_conflict_action', {
                                     repositoryPath: desk.root(),
                                     operation: 'merge',
                                     action: side(),
@@ -971,7 +983,7 @@ export function ChangesView(p: { ui: UI }) {
                           id="commit"
                           compact
                           label={t('createRevision')}
-                          onPress={submit}
+                          onPress={() => void submit()}
                           disabled={commitDisabled()}
                           primary
                         />
@@ -1255,9 +1267,14 @@ function LocalDiff(p: {
               onPress={() => p.menu(changeMenuAnchor() ?? undefined, undefined, current().file)}
             />
             <View class="flex-1" onContextMenu={(e) => p.menu(e.pagePosition, undefined, current().file)}>
-              <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
-                {pathName(current().path)}
-              </Text>
+              <View class="gap-1.5 flex-row items-center">
+                <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                  {pathName(current().path)}
+                </Text>
+                <If when={desk.locks().get(current().path)}>
+                  {(lock) => <LockBadge id="local-diff-lock-badge" ui={p.ui} lock={lock()} compact />}
+                </If>
+              </View>
               <Text
                 style={{
                   fontSize: 10,

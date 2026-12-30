@@ -40,6 +40,11 @@ import type {
 export type Word = keyof AppLocale['nativeUi']
 export type Field = keyof AppLocale['nativeFields']
 export type Values = Record<string, unknown>
+export interface FileLockInfo {
+  path: string
+  owner: string
+  lockedAt: number | null
+}
 export type MenuAnchor = ViewRef | { x: number; y: number }
 export type FileMenuSource = 'revision-changes' | 'revision-files' | 'local-changes' | 'workspace-files'
 export type Target = {
@@ -243,6 +248,45 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   const authorNames = signal(new Map<string, string>())
   // 记录当前仓库 .lore/config.toml 中显式配置的提交身份，供本地更改提交栏按“仓库 > 客户端默认”真实优先级展示。
   const repositoryIdentity = signal('')
+  // 按仓库相对路径缓存当前分支的协作文件锁，供本地更改、文件树与右键菜单实时显示锁归属。
+  const locks = signal<Map<string, FileLockInfo>>(new Map())
+  const lockEpoch = signal(0)
+  let lockTicket = 0
+  function normalizeLockPath(raw: string): string {
+    return raw.replaceAll('\\', '/').replace(/^\.\//, '')
+  }
+  async function loadLocks(targetRoot = root(), branch = state().workspace?.branch ?? '', force = false) {
+    const ticket = ++lockTicket
+    if (!targetRoot || !branch) {
+      if (root() === targetRoot) locks.set(new Map())
+      return
+    }
+    if (!force && state().workspace?.remoteState !== 'online') {
+      if (root() === targetRoot) locks.set(new Map())
+      return
+    }
+    try {
+      const { events } = await gateway.call('lore_lock_file_query', { repositoryPath: targetRoot, branch })
+      if (disposed || ticket !== lockTicket || root() !== targetRoot) return
+      const next = new Map<string, FileLockInfo>()
+      for (const event of events) {
+        if (event.tagName !== 'lockFileQuery') continue
+        const path = normalizeLockPath(readString(event.data.path))
+        if (!path) continue
+        const owner = readString(event.data.owner)
+        const lockedAt =
+          typeof event.data.lockedAt === 'number'
+            ? event.data.lockedAt
+            : typeof event.data.timestamp === 'number'
+              ? event.data.timestamp
+              : null
+        next.set(path, { path, owner, lockedAt })
+      }
+      locks.set(next)
+    } catch {
+      // 协作锁查询属于附加在线状态，离线或网络瞬时不可达时静默忽略，不覆盖主错误栏。
+    }
+  }
   let identityTicket = 0
   async function loadRepositoryIdentity(targetRoot = root()) {
     const ticket = ++identityTicket
@@ -506,6 +550,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       epoch.update((n) => n + 1)
       void authors()
       void loadRepositoryIdentity(path)
+      void loadLocks(path, state().workspace?.branch ?? '')
       void watch()
     } finally {
       syncingExternalRevision = false
@@ -605,6 +650,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     epoch.update((n) => n + 1)
     void authors()
     void loadRepositoryIdentity(current)
+    void loadLocks(current, state().workspace?.branch ?? '')
     void watch()
     return scan()
   }
@@ -627,8 +673,10 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     showingPicker.set(false)
     authorNames.set(new Map())
     repositoryIdentity.set('')
+    locks.set(new Map())
     void authors()
     void loadRepositoryIdentity(workspace.root)
+    void loadLocks(workspace.root, workspace.branch)
     const key = workspace.root
     const { openRoots, recentRoots, view } = options()
     save({
@@ -658,6 +706,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     loading.set(false)
     setStatusSnapshot(null)
     repositoryIdentity.set('')
+    locks.set(new Map())
     syncCommitDrafts(roots)
     const next = roots.at(-1)
     controller.configure({ lastRoot: next ?? null })
@@ -691,6 +740,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     loading.set(false)
     setStatusSnapshot(null)
     repositoryIdentity.set('')
+    locks.set(new Map())
     syncCommitDrafts([])
     controller.configure({ lastRoot: null })
     void watch()
@@ -834,7 +884,16 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         }
         if (root()) await refresh()
       }
-      if (
+      if (command === 'lore_lock_file_acquire' || command === 'lore_lock_file_release') {
+        if (owner && root() === owner) {
+          const lockBranch =
+            'branch' in args && typeof args.branch === 'string' && args.branch
+              ? args.branch
+              : (state().workspace?.branch ?? '')
+          await loadLocks(owner, lockBranch, true)
+          lockEpoch.update((n) => n + 1)
+        }
+      } else if (
         mutates &&
         owner &&
         root() === owner &&
@@ -895,13 +954,22 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         track(command, 'failed', owner, start, code)
         // 多步骤操作可能部分成功，失败也要重新向后端获取事实。
         if (owner && root() === owner && 'repositoryPath' in args && args.repositoryPath === owner) {
-          const latest = WORKSPACE_ONLY_MUTATIONS.has(command) ? await scan() : await refresh()
-          if (!prior && latest?.conflict) {
-            activate('changes')
-            fileFocus.set(latest.changes.find((file) => file.conflictUnresolved)?.id ?? '')
-            error.set('')
-            notify('conflictChanged')
-          } else error.set(code)
+          if (command === 'lore_lock_file_acquire' || command === 'lore_lock_file_release') {
+            const lockBranch =
+              'branch' in args && typeof args.branch === 'string' && args.branch
+                ? args.branch
+                : (state().workspace?.branch ?? '')
+            await loadLocks(owner, lockBranch, true)
+            lockEpoch.update((n) => n + 1)
+          } else {
+            const latest = WORKSPACE_ONLY_MUTATIONS.has(command) ? await scan() : await refresh()
+            if (!prior && latest?.conflict) {
+              activate('changes')
+              fileFocus.set(latest.changes.find((file) => file.conflictUnresolved)?.id ?? '')
+              error.set('')
+              notify('conflictChanged')
+            } else error.set(code)
+          }
         }
       }
     } finally {
@@ -938,6 +1006,14 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     }
     const panel = popup()
     const result = await run(action)
+    if (panel && (panel.kind === 'settings' || panel.kind === 'tools') && popup() === panel)
+      failedPanel.set(error() ? panel : null)
+    return result
+  }
+  /** 执行无需二次确认的用户显式操作；若在设置或仓库工具弹层内失败，同步面板内错误提示。 */
+  async function executeDirect<K extends Command>(command: K, args: NativeCalls[K]) {
+    const panel = popup()
+    const result = await run({ command, args }, true)
     if (panel && (panel.kind === 'settings' || panel.kind === 'tools') && popup() === panel)
       failedPanel.set(error() ? panel : null)
     return result
@@ -1031,6 +1107,9 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     authorNames,
     repositoryIdentity,
     loadRepositoryIdentity,
+    locks,
+    lockEpoch,
+    loadLocks,
     status,
     tab,
     overview,
@@ -1066,6 +1145,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     form,
     makeForm,
     execute,
+    executeDirect,
     confirm,
     closePanel,
     context,

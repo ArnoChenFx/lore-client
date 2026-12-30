@@ -173,7 +173,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
       add(
         'checkout',
         branch.remote ? t('switchAndAttachRemoteBranch') : command('lore_branch_switch'),
-        () => void desk.execute('lore_branch_switch', { ...repo, branch: branch.name }),
+        () => void desk.executeDirect('lore_branch_switch', { ...repo, branch: branch.name }),
         {
           disabled: !!conflict || branch.current,
           icon: branch.remote ? 'cloud' : 'git-branch',
@@ -201,7 +201,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         add(
           'push',
           `${command('lore_push')} (${branch.name})`,
-          () => void desk.execute('lore_push', { ...repo, branch: branch.name }),
+          () => void desk.executeDirect('lore_push', { ...repo, branch: branch.name }),
           {
             icon: 'arrow-up',
             separate: true
@@ -241,12 +241,20 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
       },
       { icon: 'file-search' }
     )
-    field(
-      'lore_revision_checkout',
-      { branch: source, revision: target },
-      source ? ['branch', 'revision'] : ['revision'],
-      { disabled: !!conflict || isCurrentHead, icon: 'git-branch', separate: true }
-    )
+    if (source) {
+      add(
+        'lore_revision_checkout',
+        command('lore_revision_checkout'),
+        () => void desk.executeDirect('lore_revision_checkout', { ...repo, branch: source, revision: target }),
+        { disabled: !!conflict || isCurrentHead, icon: 'git-branch', separate: true }
+      )
+    } else {
+      field('lore_revision_checkout', { branch: source, revision: target }, ['revision'], {
+        disabled: !!conflict || isCurrentHead,
+        icon: 'git-branch',
+        separate: true
+      })
+    }
     add(
       'cherry',
       fmt('status.cherryPickOnto', { branch: ws.branch || t('currentBranch') }),
@@ -349,7 +357,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             index === 0 ? 'external' : 'external-' + tool.id,
             t('externalDiff') + ' · ' + tool.name,
             () =>
-              void desk.execute('lore_open_external_diff', {
+              void desk.executeDirect('lore_open_external_diff', {
                 ...repo,
                 tool,
                 before: {
@@ -464,7 +472,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
           index === 0 ? 'external' : 'external-' + tool.id,
           diffs.length === 1 ? t('externalDiff') + ' · ' + tool.name : tool.name,
           () =>
-            void desk.execute('lore_open_external_diff', {
+            void desk.executeDirect('lore_open_external_diff', {
               ...repo,
               tool,
               before: {
@@ -497,7 +505,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
               index === 0 ? 'merge-external' : 'merge-external-' + tool.id,
               merges.length === 1 ? t('externalMerge') + ' · ' + tool.name : tool.name,
               () =>
-                void desk.execute('lore_open_external_merge', {
+                void desk.executeDirect('lore_open_external_merge', {
                   ...repo,
                   path: primaryRelPath,
                   currentRevision: conflict.currentRevision,
@@ -532,7 +540,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
               }
               const destinationPath = await FileDialog.saveFile({ title: t('saveAsPatch') })
               if (destinationPath)
-                await desk.execute('lore_write_patch_file', { destinationPath, patch, replaceExisting: true })
+                await desk.executeDirect('lore_write_patch_file', { destinationPath, patch, replaceExisting: true })
             } catch (e) {
               desk.error.set(failure(e))
             }
@@ -551,20 +559,22 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         icon: 'history',
         separate: true
       })
+      const primaryLock = desk.locks().get(primaryRelPath)
       add('lock-menu', t('collaborativeLocks'), () => {}, {
         icon: 'lock-keyhole',
+        detail: primaryLock ? primaryLock.owner || t('unidentifiedFileLockOwner') : undefined,
         submenu: [
           subRow(
             'lore_lock_file_acquire',
             t('acquireCollaborativeLock'),
-            () => desk.form('lore_lock_file_acquire', { paths: selected, branch: ws.branch }, ['paths', 'branch']),
-            { disabled: allDeleted, icon: 'lock-keyhole' }
+            () => void desk.executeDirect('lore_lock_file_acquire', { ...repo, branch: ws.branch, paths: selected }),
+            { disabled: allDeleted || !ws.branch, icon: 'lock-keyhole' }
           ),
           subRow(
             'lore_lock_file_release',
             t('releaseMyCollaborativeLocks'),
-            () => desk.form('lore_lock_file_release', { paths: selected, branch: ws.branch }, ['paths', 'branch']),
-            { icon: 'lock-keyhole' }
+            () => void desk.executeDirect('lore_lock_file_release', { ...repo, branch: ws.branch, paths: selected }),
+            { disabled: !ws.branch, icon: 'lock-keyhole' }
           ),
           subRow(
             'lock-manager',
@@ -622,7 +632,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             'ignore-repo',
             t('ignoreSelectedPaths'),
             () =>
-              void desk.execute('lore_ignore_paths', {
+              void desk.executeDirect('lore_ignore_paths', {
                 ...repo,
                 paths: selected,
                 byExtension: false,
@@ -634,7 +644,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             'ignore-ext',
             t('ignoreSelectedExtensions'),
             () =>
-              void desk.execute('lore_ignore_paths', {
+              void desk.executeDirect('lore_ignore_paths', {
                 ...repo,
                 paths: selected,
                 byExtension: true,
@@ -646,7 +656,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             'ignore-instance',
             t('ignoreSelectedPathsInstance'),
             () =>
-              void desk.execute('lore_ignore_paths', {
+              void desk.executeDirect('lore_ignore_paths', {
                 ...repo,
                 paths: selected,
                 byExtension: false,
@@ -658,7 +668,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             'ignore-instance-ext',
             t('ignoreSelectedExtensionsInstance'),
             () =>
-              void desk.execute('lore_ignore_paths', {
+              void desk.executeDirect('lore_ignore_paths', {
                 ...repo,
                 paths: selected,
                 byExtension: true,
@@ -711,23 +721,30 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         )
       }
       if (isFile) {
-        field('lore_lock_file_acquire', { paths: [path], branch: ws.branch }, ['paths', 'branch'], {
-          disabled: !!deletedOnly,
-          icon: 'lock-keyhole',
-          separate: true,
-          label: t('acquireCollaborativeLock')
-        })
-        field('lore_lock_file_release', { paths: [path], branch: ws.branch }, ['paths', 'branch'], {
-          icon: 'lock-keyhole',
-          label: t('releaseCollaborativeLock')
-        })
+        const fileLock = desk.locks().get(path)
+        add(
+          'lore_lock_file_acquire',
+          t('acquireCollaborativeLock'),
+          () => void desk.executeDirect('lore_lock_file_acquire', { ...repo, branch: ws.branch, paths: [path] }),
+          { disabled: !!deletedOnly || !ws.branch, icon: 'lock-keyhole', separate: true }
+        )
+        add(
+          'lore_lock_file_release',
+          t('releaseCollaborativeLock'),
+          () => void desk.executeDirect('lore_lock_file_release', { ...repo, branch: ws.branch, paths: [path] }),
+          {
+            disabled: !ws.branch,
+            icon: 'lock-keyhole',
+            detail: fileLock ? fileLock.owner || t('unidentifiedFileLockOwner') : undefined
+          }
+        )
       }
       if (!deletedOnly) {
         add(
           'ignore-repo',
           t('ignoreFilePath'),
           () =>
-            void desk.execute('lore_ignore_paths', {
+            void desk.executeDirect('lore_ignore_paths', {
               ...repo,
               paths: [path],
               byExtension: false,
@@ -740,7 +757,7 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
             'ignore-ext',
             t('ignoreFileExtension'),
             () =>
-              void desk.execute('lore_ignore_paths', {
+              void desk.executeDirect('lore_ignore_paths', {
                 ...repo,
                 paths: [path],
                 byExtension: true,

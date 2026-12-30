@@ -184,7 +184,7 @@ export function ReferenceOverview(p: { ui: UI; tags: boolean }) {
               onPress={(e) => {
                 locate(b().id, b().latest)
                 if (e.clickCount === 2 && !b().current && !desk.status()?.conflict)
-                  void desk.execute('lore_branch_switch', { repositoryPath: desk.root(), branch: b().name })
+                  void desk.executeDirect('lore_branch_switch', { repositoryPath: desk.root(), branch: b().name })
               }}
             >
               <View class="gap-1 flex-row items-center">

@@ -45,7 +45,7 @@ test('edits independent merge and diff templates and keeps the primary tool', as
   expect(app.enabled('id:primary-merge')).toBe(false)
   expect(app.value('id:merge-arguments')).toContain('{merged}')
 })
-test('shows shared storage settings and confirms policy changes before dispatch', async () => {
+test('shows shared storage settings and applies policy toggle directly without confirmation', async () => {
   const app = await open('./fixtures/Settings.tsx', { width: 1280, height: 720 })
   await app.waitFor('id:settings')
   await app.press('id:settings')
@@ -53,9 +53,8 @@ test('shows shared storage settings and confirms policy changes before dispatch'
   await app.waitFor('text:C:/Studio/Shared')
   await app.type('id:store-size', '512')
   await app.press('id:store-auto')
-  await app.waitFor('id:confirm')
-  await app.press('id:cancel')
   await app.waitFor('id:store-refresh')
+  expect(app.count('id:confirm')).toBe(0)
   expect(app.value('id:store-size')).toBe('512')
   await app.press('id:settings-maintenance')
   await app.waitFor('text:C:/Local/Lore Client/logs')

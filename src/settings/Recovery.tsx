@@ -160,7 +160,7 @@ export function Recovery(p: { ui: UI }) {
             label={t('amend')}
             disabled={!canAmend() || !message().trim()}
             onPress={() =>
-              void desk.execute('lore_revision_amend', {
+              void desk.executeDirect('lore_revision_amend', {
                 repositoryPath,
                 branch: workspace()!.branch,
                 expectedRevision: head(),

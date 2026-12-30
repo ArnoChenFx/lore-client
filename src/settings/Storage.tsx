@@ -47,32 +47,22 @@ export function Storage(p: { ui: UI }) {
       chooserError.set(true)
     }
   }
-  function create() {
+  async function create() {
     if (busy() || !allowed()) return
     const storeLimits =
       maxSize().trim() || capacity().trim() ? { maxSizeMib: Number(maxSize()), maxCapacity: Number(capacity()) } : null
-    desk.confirmSettings({
-      kind: 'confirm',
-      root: desk.root(),
-      returnPage: 'storage',
-      impact: 'storeCreateImpact',
-      action: {
-        command: 'lore_shared_store_create',
-        args: { remoteUrl: remote().trim(), parentPath: parent() || null, makeDefault: true, storeLimits }
-      }
+    const res = await desk.executeDirect('lore_shared_store_create', {
+      remoteUrl: remote().trim(),
+      parentPath: parent() || null,
+      makeDefault: true,
+      storeLimits
     })
+    if (res) version.update((v) => v + 1)
   }
-  function policy(enabled: boolean) {
-    desk.confirmSettings({
-      kind: 'confirm',
-      root: desk.root(),
-      returnPage: 'storage',
-      impact: 'storePolicyImpact',
-      action: {
-        command: 'lore_shared_store_set_use_automatically',
-        args: { enabled }
-      }
-    })
+  async function policy(enabled: boolean) {
+    if (busy()) return
+    const res = await desk.executeDirect('lore_shared_store_set_use_automatically', { enabled })
+    if (res) version.update((v) => v + 1)
   }
   return (
     <View style={{ gap: 24 }}>
@@ -96,7 +86,7 @@ export function Storage(p: { ui: UI }) {
           hint={t('sharedStoreAutomaticDescription')}
           active={!!info.value()?.useAutomatically}
           disabled={busy() || !info.value()}
-          set={policy}
+          set={(enabled) => void policy(enabled)}
         />
         <If when={info.loading()}>
           <Caption text={t('loading')} muted />
@@ -268,7 +258,7 @@ export function Storage(p: { ui: UI }) {
             primary
             label={t('createSharedStore')}
             disabled={busy() || !allowed()}
-            onPress={create}
+            onPress={() => void create()}
           />
         </View>
       </SettingSection>

@@ -3,9 +3,9 @@ import { FileDialog } from 'nsh/desktop'
 
 import { fieldsFor, formAction, publicFields } from '../features/native-reader/forms'
 import { nativePolicy } from '../services/lore/nativeCalls'
-import { requiresConfirmation, type ActionSpec, type Command, type NativeResult } from '../services/lore/nativeGateway'
+import { type ActionSpec, type Command, type NativeResult } from '../services/lore/nativeGateway'
 import { readInstanceId, readString, isRecord } from '../services/lore/utils'
-import { Caption, Choice } from '../settings/Shared'
+import { Caption, Choice, SegmentControl } from '../settings/Shared'
 import { FieldInput, Check } from '../ui/controls'
 import { Icon } from '../ui/Glyph'
 import { Action, Hint, Note, reason, type UI } from '../ui/ui'
@@ -521,6 +521,271 @@ export function TagForm(p: { ui: UI; form: Form }) {
   )
 }
 
+function normalizePathList(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+function TargetFilesCard(p: { id: string; paths: string[]; header: string }) {
+  const rows = () => (
+    <Each of={p.paths} key="index">
+      {(filePath) => (
+        <View
+          class="gap-2 flex-row items-center"
+          style={{
+            minHeight: 30,
+            paddingHorizontal: 12,
+            paddingVertical: 5,
+            borderBottomWidth: 1,
+            borderColor: token('lineSoft')
+          }}
+        >
+          <Icon name="file" size={13} tone="muted-foreground" />
+          <Text
+            style={{
+              flex: 1,
+              fontSize: 12,
+              fontFamily: 'monospace',
+              color: token('foreground'),
+              numberOfLines: 1,
+              textOverflow: 'ellipsis-start',
+              userSelect: 'text'
+            }}
+          >
+            {filePath()}
+          </Text>
+        </View>
+      )}
+    </Each>
+  )
+  return (
+    <View
+      testID={p.id}
+      style={{
+        borderWidth: 1,
+        borderColor: token('border'),
+        borderRadius: 6,
+        overflow: 'hidden',
+        backgroundColor: token('subtle')
+      }}
+    >
+      <View
+        class="gap-2 px-3 flex-row items-center"
+        style={{
+          height: 30,
+          borderBottomWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('background')
+        }}
+      >
+        <Text style={{ flex: 1, fontSize: 11, fontWeight: '600', color: token('muted-foreground') }}>{p.header}</Text>
+        <Text style={{ fontSize: 10, fontFamily: 'monospace', color: token('muted-foreground') }}>
+          {p.paths.length}
+        </Text>
+      </View>
+      <If when={p.paths.length > 4} else={<View>{rows()}</View>}>
+        <Scroll style={{ maxHeight: 140 }}>{rows()}</Scroll>
+      </If>
+    </View>
+  )
+}
+
+export function FileMergeabilityForm(p: { ui: UI; form: Form }) {
+  const { desk, t, word, field, state } = p.ui
+  const spec = p.form
+  const paths = normalizePathList(spec.values.paths)
+  const initialDecision = readString(spec.values.decision)
+  const decision = signal<'mergeable' | 'unmergeable' | 'auto'>(
+    initialDecision === 'mergeable' || initialDecision === 'unmergeable' || initialDecision === 'auto'
+      ? initialDecision
+      : 'auto'
+  )
+  const validation = signal('')
+  const decisionHint = () =>
+    decision() === 'mergeable'
+      ? t('fileMergeabilitySetMergeable')
+      : decision() === 'unmergeable'
+        ? t('fileMergeabilitySetUnmergeable')
+        : t('fileMergeabilitySetAuto')
+  async function submit() {
+    if (desk.busy() || desk.root() !== spec.root) return
+    if (!paths.length) {
+      validation.set('native_invalid_request')
+      return
+    }
+    let action: ActionSpec
+    try {
+      action = formAction(
+        'lore_file_unmergeable_set',
+        { ...spec.values, paths, decision: decision() },
+        state().workspace
+      )
+    } catch {
+      validation.set('native_invalid_request')
+      return
+    }
+    desk.popup.set(null)
+    // 设置合并属性弹窗已清晰呈现目标路径与合并策略，直接提交不再弹出二次确认。
+    await desk.run(action, true, spec.root)
+  }
+  return (
+    <View testID="mergeability-form-dialog">
+      <View style={{ padding: 18, gap: 16 }}>
+        <TargetFilesCard id="mergeability-targets" paths={paths} header={field('paths')} />
+        <View style={{ gap: 6 }}>
+          <Caption text={field('decision')} strong />
+          <View class="flex-row" style={{ height: 36 }}>
+            <SegmentControl
+              value={() => decision()}
+              onChange={(next) => {
+                decision.set(next)
+                validation.set('')
+              }}
+              options={() => [
+                {
+                  id: 'option-mergeable',
+                  value: 'mergeable',
+                  icon: 'git-merge',
+                  label: t('fileMergeabilityMergeable')
+                },
+                {
+                  id: 'option-unmergeable',
+                  value: 'unmergeable',
+                  icon: 'shield-alert',
+                  label: t('fileMergeabilityUnmergeable')
+                },
+                { id: 'option-auto', value: 'auto', icon: 'sliders-horizontal', label: t('fileMergeabilityAuto') }
+              ]}
+            />
+          </View>
+          <Caption text={decisionHint()} muted />
+        </View>
+        <If when={validation()}>
+          <Text style={{ fontSize: 12, color: token('destructive') }}>{word('required') + ' · ' + validation()}</Text>
+        </If>
+      </View>
+      <View
+        class="gap-2 flex-row items-center justify-end"
+        style={{
+          paddingHorizontal: 18,
+          paddingVertical: 12,
+          borderTopWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('subtle')
+        }}
+      >
+        <Action id="cancel-form" label={word('cancel')} onPress={() => desk.popup.set(null)} />
+        <Action
+          id="submit-form"
+          primary
+          glyph="git-merge"
+          label={t('setFileUnmergeable')}
+          disabled={!!desk.busy() || !paths.length}
+          onPress={() => void submit()}
+        />
+      </View>
+    </View>
+  )
+}
+
+export function LockFilesForm(p: { ui: UI; form: Form }) {
+  const { desk, t, word, field, command, state } = p.ui
+  const spec = p.form
+  const op = spec.command as 'lore_lock_file_acquire' | 'lore_lock_file_release'
+  const branch = readString(spec.values.branch) || state().workspace?.branch || ''
+  const paths = normalizePathList(spec.values.paths)
+  const validation = signal('')
+  async function submit() {
+    if (desk.busy() || desk.root() !== spec.root) return
+    if (!branch || !paths.length) {
+      validation.set('native_invalid_request')
+      return
+    }
+    let action: ActionSpec
+    try {
+      action = formAction(op, { ...spec.values, branch, paths }, state().workspace)
+    } catch {
+      validation.set('native_invalid_request')
+      return
+    }
+    desk.popup.set(null)
+    await desk.run(action, true, spec.root)
+  }
+  return (
+    <View testID="lock-files-form-dialog">
+      <View style={{ padding: 18, gap: 16 }}>
+        <View
+          class="gap-3 flex-row items-center"
+          style={{
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            borderWidth: 1,
+            borderColor: token('border'),
+            borderRadius: 6,
+            backgroundColor: token('subtle')
+          }}
+        >
+          <View
+            class="items-center justify-center"
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 5,
+              borderWidth: 1,
+              borderColor: token('border'),
+              backgroundColor: token('background'),
+              flexShrink: 0
+            }}
+          >
+            <Icon name="git-branch" size={14} />
+          </View>
+          <View class="flex-1" style={{ gap: 2, minWidth: 0 }}>
+            <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{t('branch')}</Text>
+            <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1, userSelect: 'text' }}>
+              {branch || '—'}
+            </Text>
+            <Text style={{ fontSize: 11, color: token('muted-foreground'), numberOfLines: 1 }}>
+              {t('collaborativeLockAdvisoryShort')}
+            </Text>
+          </View>
+        </View>
+        <TargetFilesCard id="lock-files-targets" paths={paths} header={field('paths')} />
+        <If when={validation()}>
+          <Text style={{ fontSize: 12, color: token('destructive') }}>{word('required') + ' · ' + validation()}</Text>
+        </If>
+      </View>
+      <View
+        class="gap-2 flex-row items-center justify-end"
+        style={{
+          paddingHorizontal: 18,
+          paddingVertical: 12,
+          borderTopWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('subtle')
+        }}
+      >
+        <Action id="cancel-form" label={word('cancel')} onPress={() => desk.popup.set(null)} />
+        <Action
+          id="submit-form"
+          primary
+          glyph="lock-keyhole"
+          label={command(op)}
+          disabled={!!desk.busy() || !branch || !paths.length}
+          onPress={() => void submit()}
+        />
+      </View>
+    </View>
+  )
+}
+
 export function FormPanel(p: { ui: UI; form: Form }) {
   const ui = p.ui
   const { desk, word, field, gateway } = ui
@@ -738,16 +1003,9 @@ export function FormPanel(p: { ui: UI; form: Form }) {
     // 授权值只在当前输入组件中短暂持有，发起原生调用后立即清空。不得写入弹层历史。
     if (op === 'lore_auth_login_with_token') values.set({ ...values(), token: '' })
     desk.popup.set(null)
-    // Push 表单本身已是显式目标选择与提交动作，直接执行推送，不再弹出二次确认框。
-    if (isPush) {
-      await desk.run(action, true, spec.root)
-      return
-    }
-    if (requiresConfirmation(action)) {
-      await desk.execute(action.command, action.args, spec.impact)
-      return
-    }
-    const result = await desk.run(action)
+    // 通用表单弹层本身已展示全部参数与显式提交按钮（必要时还经过预览步骤），
+    // 提交时直接以 confirmed=true 执行，避免再叠一层冗余的二次确认弹窗。
+    const result = await desk.run(action, true, spec.root)
     if (result && op === 'lore_revision_history' && Array.isArray((result.value as { entries?: unknown[] })?.entries)) {
       if (!(result.value as { entries: unknown[] }).entries.length) desk.notify('noResults')
       return

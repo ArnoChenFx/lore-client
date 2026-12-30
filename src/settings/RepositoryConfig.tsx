@@ -184,7 +184,7 @@ export function RepositoryConfig(p: { ui: UI }) {
                       const nextIdentity = identity()
                       const nextRemote = remote().trim()
                       void desk
-                        .execute('lore_repository_config_update', {
+                        .executeDirect('lore_repository_config_update', {
                           repositoryPath,
                           identity: nextIdentity,
                           remoteUrl: nextRemote
@@ -296,7 +296,7 @@ export function RepositoryConfig(p: { ui: UI }) {
                     glyph="upload"
                     label={t('pushCurrentBranch')}
                     disabled={!valid() || changed() || !branch() || !!desk.busy()}
-                    onPress={() => void desk.execute('lore_push', { repositoryPath, branch: branch() })}
+                    onPress={() => void desk.executeDirect('lore_push', { repositoryPath, branch: branch() })}
                   />
                   <Action
                     id="config-publish"
