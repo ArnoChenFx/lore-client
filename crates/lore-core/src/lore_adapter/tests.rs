@@ -16,6 +16,7 @@ use super::{
     workspace::{
         lore_ignore_paths, lore_read_revision_text, lore_revision_changes, lore_revision_files,
         lore_stage, lore_stage_move, lore_unstage, lore_workspace_diff, lore_write_patch_file,
+        resolve_deleted_ancestor_stage_paths,
     },
 };
 
@@ -834,6 +835,589 @@ fn staged_directory_delete_is_replaced_by_its_deleted_files() {
             status_event("Source/Command/Relay.h", "file", "delete", true),
             status_event("Source/Empty", "directory", "delete", true),
         ]
+    );
+}
+
+#[test]
+fn resolve_deleted_ancestor_stage_paths_promotes_only_fully_covered_deleted_directories() {
+    let status_event = |path: &str, node_type: &str, action: &str, staged: bool| {
+        serde_json::json!({
+            "tagName": "repositoryStatusFile",
+            "data": { "path": path, "type": node_type, "action": action, "flagStaged": staged }
+        })
+    };
+
+    // 全部叶子删除都被覆盖时，提升到最高层缺失祖先并保留无关路径。
+    let absent: BTreeSet<String> = ["Parent".to_owned(), "Parent/Child".to_owned()].into();
+    let events = vec![
+        status_event("Parent", "directory", "delete", false),
+        status_event("Parent/Child", "directory", "delete", false),
+        status_event("Parent/Child/a.txt", "file", "delete", false),
+        status_event("Parent/Child/b.txt", "file", "delete", false),
+    ];
+    let baseline = vec![
+        ("Parent/Child/a.txt".to_owned(), 1u64),
+        ("Parent/Child/b.txt".to_owned(), 1u64),
+    ];
+    let promoted = resolve_deleted_ancestor_stage_paths(
+        vec![
+            "README.md".to_owned(),
+            "Parent/Child/a.txt".to_owned(),
+            "Parent/Child/b.txt".to_owned(),
+        ],
+        &absent,
+        &events,
+        &baseline,
+    );
+    assert_eq!(promoted, vec!["README.md".to_owned(), "Parent".to_owned()]);
+
+    // 存在未覆盖的同级删除目录或文件时，只提升已完全覆盖的子目录。
+    let sibling_events = vec![
+        status_event("Parent", "directory", "delete", false),
+        status_event("Parent/Child", "directory", "delete", false),
+        status_event("Parent/Child/a.txt", "file", "delete", false),
+        status_event("Parent/Binaries", "directory", "delete", false),
+        status_event("Parent/Binaries/Win64", "directory", "delete", false),
+    ];
+    let partial = resolve_deleted_ancestor_stage_paths(
+        vec!["Parent/Child/a.txt".to_owned()],
+        &absent,
+        &sibling_events,
+        &[("Parent/Child/a.txt".to_owned(), 1u64)],
+    );
+    assert_eq!(partial, vec!["Parent/Child".to_owned()]);
+
+    // 基线树存在被 View 排除的隐藏文件或 Link 时，不得提升其所在目录。
+    let hidden_baseline = vec![
+        ("Parent/Child/a.txt".to_owned(), 1u64),
+        ("Parent/Child/excluded.target".to_owned(), 1u64),
+    ];
+    let guarded = resolve_deleted_ancestor_stage_paths(
+        vec!["Parent/Child/a.txt".to_owned()],
+        &absent,
+        &[
+            status_event("Parent", "directory", "delete", false),
+            status_event("Parent/Child", "directory", "delete", false),
+            status_event("Parent/Child/a.txt", "file", "delete", false),
+        ],
+        &hidden_baseline,
+    );
+    assert_eq!(guarded, vec!["Parent/Child/a.txt".to_owned()]);
+
+    // 子树内存在已暂存 Add（非 Delete）时拒绝提升，避免误清未提交新增。
+    let staged_add_events = vec![
+        status_event("Fresh/Sub", "directory", "add", true),
+        status_event("Fresh/Sub/new.txt", "file", "add", true),
+    ];
+    let fresh_absent: BTreeSet<String> = ["Fresh".to_owned(), "Fresh/Sub".to_owned()].into();
+    let untouched = resolve_deleted_ancestor_stage_paths(
+        vec!["Fresh/Sub/new.txt".to_owned()],
+        &fresh_absent,
+        &staged_add_events,
+        &[],
+    );
+    assert_eq!(untouched, vec!["Fresh/Sub/new.txt".to_owned()]);
+
+    // 存在冲突时保持原路径不变。
+    let conflict_events = vec![serde_json::json!({
+        "tagName": "repositoryStatusFile",
+        "data": {
+            "path": "Parent/Child/a.txt",
+            "type": "file",
+            "action": "delete",
+            "flagStaged": false,
+            "flagConflict": true
+        }
+    })];
+    let conflict_result = resolve_deleted_ancestor_stage_paths(
+        vec!["Parent/Child/a.txt".to_owned()],
+        &absent,
+        &conflict_events,
+        &[("Parent/Child/a.txt".to_owned(), 1u64)],
+    );
+    assert_eq!(conflict_result, vec!["Parent/Child/a.txt".to_owned()]);
+}
+
+#[test]
+fn staging_deleted_files_under_view_deletes_empty_parent_directories_in_one_commit() {
+    use crate::lore_adapter::test_events::block_on;
+    let _scope = test_operation_scope();
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let path = repo.to_string_lossy().into_owned();
+    initialize_repository(&path, "view-dir-delete", "", "tester", None, false, None).unwrap();
+
+    std::fs::create_dir_all(repo.join("Parent/Child")).unwrap();
+    std::fs::write(repo.join("Parent/Child/a.txt"), "a").unwrap();
+    std::fs::write(repo.join("Parent/Child/b.txt"), "b").unwrap();
+    std::fs::create_dir_all(repo.join("Sequential/Sub")).unwrap();
+    std::fs::write(repo.join("Sequential/Sub/one.txt"), "1").unwrap();
+    std::fs::write(repo.join("Sequential/Sub/two.txt"), "2").unwrap();
+    assert_eq!(
+        block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Initial".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    // 模拟含通配排除规则的 Selective Sync View，促使 Lore 仅按显式 Stage 删除目录。
+    std::fs::write(
+        repo.join(".lore/view"),
+        "*.target\n**/Binaries/Win64/UnrealEditor*\n",
+    )
+    .unwrap();
+    std::fs::remove_dir_all(repo.join("Parent")).unwrap();
+    std::fs::remove_dir_all(repo.join("Sequential")).unwrap();
+
+    // 批量暂存某目录下的全部删除文件。
+    assert_eq!(
+        block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec![
+                "Parent/Child/a.txt".to_owned(),
+                "Parent/Child/b.txt".to_owned(),
+            ],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    // 逐个暂存另一个目录下的删除文件：先暂存一个文件时，另一个文件仍保持未暂存。
+    assert_eq!(
+        block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec!["Sequential/Sub/one.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let mid_status = block_on(lore_repository_status(
+        test_operation_context(),
+        path.clone(),
+    ))
+    .unwrap();
+    assert!(mid_status.events.iter().any(|event| {
+        event["tagName"] == "repositoryStatusFile"
+            && event["data"]["path"] == "Sequential/Sub/two.txt"
+            && event["data"]["flagStaged"] == false
+    }));
+
+    // 暂存最后一个文件时，缺失祖先目录应随之提升并一并提交删除。
+    assert_eq!(
+        block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec!["Sequential/Sub/two.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Delete both directory trees".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    let after_commit = block_on(lore_repository_status(
+        test_operation_context(),
+        path.clone(),
+    ))
+    .unwrap();
+    let remaining_changes = after_commit
+        .events
+        .iter()
+        .filter(|event| event["tagName"] == "repositoryStatusFile")
+        .collect::<Vec<_>>();
+    assert!(
+        remaining_changes.is_empty(),
+        "No deleted folders should remain unstaged after committing all deleted files: {remaining_changes:?}"
+    );
+}
+
+#[test]
+fn staging_deleted_files_with_uncovered_sibling_keeps_parent_directory_unstaged() {
+    use crate::lore_adapter::test_events::block_on;
+    let _scope = test_operation_scope();
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let path = repo.to_string_lossy().into_owned();
+    initialize_repository(&path, "sibling-dir-delete", "", "tester", None, false, None).unwrap();
+
+    std::fs::create_dir_all(repo.join("Parent/Child")).unwrap();
+    std::fs::create_dir_all(repo.join("Parent/Other")).unwrap();
+    std::fs::write(repo.join("Parent/Child/a.txt"), "a").unwrap();
+    std::fs::write(repo.join("Parent/Other/x.txt"), "x").unwrap();
+    assert_eq!(
+        block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Initial".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    std::fs::write(repo.join(".lore/view"), "*.target\n").unwrap();
+    std::fs::remove_dir_all(repo.join("Parent")).unwrap();
+
+    assert_eq!(
+        block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec!["Parent/Child/a.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let mid_status = block_on(lore_repository_status(
+        test_operation_context(),
+        path.clone(),
+    ))
+    .unwrap();
+    assert!(mid_status.events.iter().any(|event| {
+        event["tagName"] == "repositoryStatusFile"
+            && event["data"]["path"] == "Parent/Other/x.txt"
+            && event["data"]["flagStaged"] == false
+    }));
+
+    assert_eq!(
+        block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec!["Parent/Other/x.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Delete Parent completely".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    let after_commit = block_on(lore_repository_status(
+        test_operation_context(),
+        path.clone(),
+    ))
+    .unwrap();
+    let remaining_changes = after_commit
+        .events
+        .iter()
+        .filter(|event| event["tagName"] == "repositoryStatusFile")
+        .collect::<Vec<_>>();
+    assert!(
+        remaining_changes.is_empty(),
+        "Parent should be deleted once all sibling deletions are staged: {remaining_changes:?}"
+    );
+}
+
+#[test]
+fn staging_move_out_of_deleted_directory_under_view_deletes_empty_ancestors_in_one_commit() {
+    use crate::lore_adapter::test_events::block_on;
+    let _scope = test_operation_scope();
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let path = repo.to_string_lossy().into_owned();
+    initialize_repository(&path, "move-dir-delete", "", "tester", None, false, None).unwrap();
+
+    std::fs::create_dir_all(repo.join("Parent/Child")).unwrap();
+    std::fs::write(repo.join("Parent/Child/a.txt"), "move-content").unwrap();
+    std::fs::create_dir_all(repo.join("Moved")).unwrap();
+    std::fs::write(repo.join("Moved/existing.txt"), "keep").unwrap();
+    assert_eq!(
+        block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Initial".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    std::fs::write(repo.join(".lore/view"), "*.target\n").unwrap();
+    std::fs::rename(repo.join("Parent/Child/a.txt"), repo.join("Moved/a.txt")).unwrap();
+    std::fs::remove_dir_all(repo.join("Parent")).unwrap();
+
+    assert_eq!(
+        block_on(lore_stage_move(
+            test_operation_context(),
+            path.clone(),
+            "Parent/Child/a.txt".to_owned(),
+            "Moved/a.txt".to_owned(),
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let staged_status = block_on(lore_repository_status(
+        test_operation_context(),
+        path.clone(),
+    ))
+    .unwrap();
+    assert!(
+        staged_status.events.iter().any(|event| {
+            event["tagName"] == "repositoryStatusFile"
+                && event["data"]["path"] == "Moved/a.txt"
+                && event["data"]["action"] == "move"
+                && event["data"]["fromPath"] == "Parent/Child/a.txt"
+                && event["data"]["flagStaged"] == true
+        }),
+        "The atomic move must remain staged after cleaning up the empty source folders: {:?}",
+        staged_status.events
+    );
+    assert!(
+        staged_status.events.iter().any(|event| {
+            event["tagName"] == "repositoryStatusFile"
+                && event["data"]["path"] == "Parent/Child"
+                && event["data"]["type"] == "directory"
+                && event["data"]["action"] == "delete"
+                && event["data"]["flagStaged"] == true
+        }),
+        "The emptied deleted source directory should appear in staged status: {:?}",
+        staged_status.events
+    );
+
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Move file and drop empty source directories".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let after_commit = block_on(lore_repository_status(
+        test_operation_context(),
+        path.clone(),
+    ))
+    .unwrap();
+    let remaining_changes = after_commit
+        .events
+        .iter()
+        .filter(|event| event["tagName"] == "repositoryStatusFile")
+        .collect::<Vec<_>>();
+    assert!(
+        remaining_changes.is_empty(),
+        "Empty deleted source directories should not remain unstaged after committing a move: {remaining_changes:?}"
+    );
+}
+
+#[test]
+fn staging_deleted_files_under_view_preserves_view_excluded_siblings_in_parent_directory() {
+    use crate::lore_adapter::test_events::block_on;
+    let _scope = test_operation_scope();
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let path = repo.to_string_lossy().into_owned();
+    initialize_repository(
+        &path,
+        "view-excluded-preserve",
+        "",
+        "tester",
+        None,
+        false,
+        None,
+    )
+    .unwrap();
+
+    std::fs::create_dir_all(repo.join("Parent/Child")).unwrap();
+    std::fs::create_dir_all(repo.join("Parent/Binaries")).unwrap();
+    std::fs::write(repo.join("Parent/Child/visible.txt"), "visible").unwrap();
+    std::fs::write(
+        repo.join("Parent/Binaries/hidden.target"),
+        "excluded-payload",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("Parent/Child/also_hidden.target"),
+        "excluded-child",
+    )
+    .unwrap();
+    assert_eq!(
+        block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Initial".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+
+    // 写入 View 规则排除 *.target 与 **/Binaries/**，随后删除本地可见目录树。
+    std::fs::write(repo.join(".lore/view"), "*.target\n**/Binaries/**\n").unwrap();
+    std::fs::remove_dir_all(repo.join("Parent")).unwrap();
+
+    assert_eq!(
+        block_on(lore_stage(
+            test_operation_context(),
+            path.clone(),
+            vec!["Parent/Child/visible.txt".to_owned()],
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let commit = block_on(lore_commit(
+        test_operation_context(),
+        path.clone(),
+        "Delete visible file under view".into(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(commit.status, 0);
+    let new_rev = committed_revision(&commit);
+    let tree = block_on(lore_revision_files(
+        test_operation_context(),
+        path.clone(),
+        new_rev,
+    ))
+    .unwrap();
+    let committed_paths = tree
+        .into_iter()
+        .map(|file| file.path)
+        .collect::<BTreeSet<_>>();
+    assert!(
+        !committed_paths.contains("Parent/Child/visible.txt"),
+        "Deleted visible file must be removed: {committed_paths:?}"
+    );
+    assert!(
+        committed_paths.contains("Parent/Binaries/hidden.target"),
+        "View-excluded sibling file must NOT be deleted when staging a visible sibling: {committed_paths:?}"
+    );
+    assert!(
+        committed_paths.contains("Parent/Child/also_hidden.target"),
+        "View-excluded file in the same directory must NOT be deleted: {committed_paths:?}"
+    );
+
+    // 同样验证 lore_stage_move：把同目录的可见文件移走并删空本地父目录时，不得误删被 View 排除的同级文件。
+    std::fs::create_dir_all(repo.join("MoveSrc/Inner")).unwrap();
+    std::fs::create_dir_all(repo.join("MoveDst")).unwrap();
+    std::fs::write(repo.join("MoveSrc/Inner/moved.txt"), "payload").unwrap();
+    std::fs::write(repo.join("MoveSrc/Inner/secret.target"), "excluded").unwrap();
+    std::fs::write(repo.join("MoveDst/keep.txt"), "keep").unwrap();
+    std::fs::remove_file(repo.join(".lore/view")).unwrap();
+    assert_eq!(
+        block_on(lore_stage(test_operation_context(), path.clone(), vec![]))
+            .unwrap()
+            .status,
+        0
+    );
+    assert_eq!(
+        block_on(lore_commit(
+            test_operation_context(),
+            path.clone(),
+            "Add MoveSrc files".into(),
+            None
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    std::fs::write(repo.join(".lore/view"), "*.target\n").unwrap();
+    std::fs::rename(
+        repo.join("MoveSrc/Inner/moved.txt"),
+        repo.join("MoveDst/moved.txt"),
+    )
+    .unwrap();
+    std::fs::remove_dir_all(repo.join("MoveSrc")).unwrap();
+
+    assert_eq!(
+        block_on(lore_stage_move(
+            test_operation_context(),
+            path.clone(),
+            "MoveSrc/Inner/moved.txt".to_owned(),
+            "MoveDst/moved.txt".to_owned(),
+        ))
+        .unwrap()
+        .status,
+        0
+    );
+    let move_commit = block_on(lore_commit(
+        test_operation_context(),
+        path.clone(),
+        "Move visible file under view".into(),
+        None,
+    ))
+    .unwrap();
+    assert_eq!(move_commit.status, 0);
+    let move_rev = committed_revision(&move_commit);
+    let move_tree = block_on(lore_revision_files(
+        test_operation_context(),
+        path.clone(),
+        move_rev,
+    ))
+    .unwrap();
+    let move_paths = move_tree
+        .into_iter()
+        .map(|file| file.path)
+        .collect::<BTreeSet<_>>();
+    assert!(
+        move_paths.contains("MoveDst/moved.txt"),
+        "Moved file must exist at destination: {move_paths:?}"
+    );
+    assert!(
+        move_paths.contains("MoveSrc/Inner/secret.target"),
+        "View-excluded file in moved source directory must NOT be deleted: {move_paths:?}"
     );
 }
 

@@ -1125,7 +1125,7 @@ fn collect_missing_unstaged_add_paths(repository_path: &str, events: &[Value]) -
 }
 
 /// 冲突事件包含多个互斥或组合标记；任一个为真都必须跳过结构归一化。
-fn status_event_has_conflict(event: &Value) -> bool {
+pub(super) fn status_event_has_conflict(event: &Value) -> bool {
     event.get("tagName").and_then(Value::as_str) == Some("repositoryStatusFile")
         && [
             "flagConflict",
