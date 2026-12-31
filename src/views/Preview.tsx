@@ -431,55 +431,153 @@ function AudioPreview(p: { ui: UI; src: string; mime?: string; fileName?: string
 
   cleanup(() => instance()?.dispose())
   const time = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
+  const effectiveVolume = () => (muted() ? 0 : volume())
+
   return (
-    <View class="gap-3 px-4 py-4 flex-1 items-center justify-center">
-      <If when={p.fileName || p.mime}>
-        <View class="items-center" style={{ gap: 2 }}>
-          <If when={p.fileName}>
-            <Text class="text-foreground text-xs font-semibold">{p.fileName}</Text>
-          </If>
-          <If when={p.mime}>
-            <Text class="text-muted-foreground text-[11px]">{p.mime}</Text>
-          </If>
+    <View class="px-4 py-4 flex-1 items-center justify-center" style={{ backgroundColor: token('code') }}>
+      <View
+        testID="audio-preview-card"
+        style={{
+          width: '100%',
+          maxWidth: 360,
+          padding: 16,
+          gap: 14,
+          borderRadius: 6,
+          borderWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('card')
+        }}
+      >
+        <If when={p.fileName || p.mime}>
+          <View class="gap-3 flex-row items-center">
+            <View
+              class="items-center justify-center"
+              style={{
+                width: 36,
+                height: 36,
+                flexShrink: 0,
+                borderRadius: 5,
+                borderWidth: 1,
+                borderColor: token('border'),
+                backgroundColor: token('secondary')
+              }}
+            >
+              <Icon name="audio-lines" size={18} tone="soft" />
+            </View>
+            <View class="flex-1" style={{ minWidth: 0, gap: 2 }}>
+              <If when={p.fileName}>
+                <Text class="text-foreground font-semibold" style={{ fontSize: 13, numberOfLines: 1 }}>
+                  {p.fileName}
+                </Text>
+              </If>
+              <If when={p.mime}>
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontFamily: 'monospace',
+                    color: token('muted-foreground'),
+                    numberOfLines: 1
+                  }}
+                >
+                  {p.mime}
+                </Text>
+              </If>
+            </View>
+          </View>
+        </If>
+
+        <View style={{ gap: 4 }}>
+          <View style={{ paddingHorizontal: 6 }}>
+            <Slider
+              testID="audio-seek-slider"
+              min={0}
+              max={Math.max(1, duration())}
+              step={0.1}
+              value={Math.min(current(), Math.max(1, duration()))}
+              disabled={duration() <= 0}
+              style={{ width: '100%', opacity: duration() <= 0 ? 0.55 : 1 }}
+              trackStyle={{ height: 20, justifyContent: 'center' }}
+              indicatorStyle={{ height: 4, borderRadius: 2, backgroundColor: token('lineStrong') }}
+              rangeStyle={{ height: 4, borderRadius: 2, backgroundColor: token('primary') }}
+              thumbStyle={{
+                width: 12,
+                height: 12,
+                borderRadius: 6,
+                backgroundColor: token('panel'),
+                borderWidth: 2,
+                borderColor: token('primary')
+              }}
+              onChange={(e) => seekTo(typeof e.value === 'number' ? e.value : e.value[0])}
+            />
+          </View>
+          <View class="flex-row items-center justify-between">
+            <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('muted-foreground') }}>
+              {time(current())}
+            </Text>
+            <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('muted-foreground') }}>
+              {time(duration())}
+            </Text>
+          </View>
         </View>
-      </If>
-      <View style={{ width: 260, gap: 6 }}>
-        <Slider
-          min={0}
-          max={Math.max(1, duration())}
-          step={0.1}
-          value={Math.min(current(), Math.max(1, duration()))}
-          disabled={duration() <= 0}
-          onChange={(e) => seekTo(typeof e.value === 'number' ? e.value : e.value[0])}
-        />
-        <View class="flex-row justify-between">
-          <Text class="text-muted-foreground text-[11px]">{time(current())}</Text>
-          <Text class="text-muted-foreground text-[11px]">{time(duration())}</Text>
-        </View>
-      </View>
-      <View class="gap-2 flex-row items-center">
-        <Action id="audio-start" label="↤" hint={p.ui.word('restartAudio')} onPress={() => seekTo(0)} />
-        <Action id="audio-play" primary label={p.ui.word(playing() ? 'pause' : 'play')} onPress={play} />
-        <Action
-          id="audio-mute"
-          compact
-          label={muted() ? '🔇' : '🔊'}
-          hint={p.ui.word(muted() ? 'unmuteAudio' : 'muteAudio')}
-          onPress={toggleMute}
-        />
-        <View style={{ width: 74 }}>
-          <Slider
-            min={0}
-            max={1}
-            step={0.05}
-            value={muted() ? 0 : volume()}
-            onChange={(e) => changeVolume(typeof e.value === 'number' ? e.value : e.value[0])}
+
+        <View class="gap-2 flex-row items-center" style={{ minWidth: 0 }}>
+          <Tool
+            id="audio-start"
+            icon="skip-back"
+            size={14}
+            width={28}
+            height={28}
+            outline
+            label={p.ui.word('restartAudio')}
+            onPress={() => seekTo(0)}
           />
+          <Action
+            id="audio-play"
+            primary
+            glyph={playing() ? 'pause' : 'play'}
+            label={p.ui.word(playing() ? 'pause' : 'play')}
+            onPress={play}
+          />
+          <View class="gap-1.5 flex-1 flex-row items-center justify-end" style={{ minWidth: 0 }}>
+            <Tool
+              id="audio-mute"
+              icon={effectiveVolume() === 0 ? 'volume-x' : 'volume-2'}
+              size={14}
+              width={28}
+              height={28}
+              outline
+              label={p.ui.word(muted() ? 'unmuteAudio' : 'muteAudio')}
+              onPress={toggleMute}
+            />
+            <View style={{ flex: 1, minWidth: 36, maxWidth: 80, paddingHorizontal: 6 }}>
+              <Slider
+                testID="audio-volume-slider"
+                min={0}
+                max={1}
+                step={0.05}
+                value={effectiveVolume()}
+                style={{ width: '100%' }}
+                trackStyle={{ height: 20, justifyContent: 'center' }}
+                indicatorStyle={{ height: 4, borderRadius: 2, backgroundColor: token('lineStrong') }}
+                rangeStyle={{ height: 4, borderRadius: 2, backgroundColor: token('primary') }}
+                thumbStyle={{
+                  width: 12,
+                  height: 12,
+                  borderRadius: 6,
+                  backgroundColor: token('panel'),
+                  borderWidth: 2,
+                  borderColor: token('primary')
+                }}
+                onChange={(e) => changeVolume(typeof e.value === 'number' ? e.value : e.value[0])}
+              />
+            </View>
+          </View>
         </View>
+
+        <If when={error()}>
+          <Text style={{ fontSize: 11, color: token('destructive') }}>{p.ui.word('audioUnavailable')}</Text>
+        </If>
       </View>
-      <If when={error()}>
-        <Note text={p.ui.word('audioUnavailable')} />
-      </If>
     </View>
   )
 }
@@ -839,11 +937,20 @@ function AssetSidePane(p: {
   return (
     <View class={p.noRightBorder ? 'flex-1' : 'border-border flex-1 border-r'}>
       <If when={!p.standalone}>
-        <View class="bg-card gap-1 px-2 flex-row items-center" style={{ height: 34 }}>
-          <Text class="text-foreground text-xs" style={{ flex: 1, numberOfLines: 1 }}>
+        <View
+          class="bg-card gap-2 px-2.5 flex-row items-center"
+          style={{ height: 32, borderBottomWidth: 1, borderColor: token('border') }}
+        >
+          <Text class="text-foreground text-xs font-medium" style={{ flex: 1, numberOfLines: 1 }}>
             {p.label ?? data()?.mime ?? ''}
           </Text>
-          <If when={data()}>{(d) => <Text class="text-muted-foreground text-xs">{formatBytes(d().size)}</Text>}</If>
+          <If when={data()}>
+            {(d) => (
+              <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('muted-foreground') }}>
+                {formatBytes(d().size)}
+              </Text>
+            )}
+          </If>
         </View>
       </If>
       <If when={error()}>
@@ -1031,15 +1138,6 @@ export function AssetComparison(p: {
     return null
   })
 
-  const delta = computed(() => {
-    const current = snapshot()
-    if (!current) return ''
-    const a = current.before ? current.before.data?.size : 0
-    const b = current.after ? current.after.data?.size : 0
-    if (a === undefined || b === undefined) return ''
-    return (b > a ? '+' : b < a ? '−' : '') + formatBytes(Math.abs(b - a))
-  })
-
   return (
     <If when={snapshot()} else={<View class="flex-1" />}>
       {(current) => (
@@ -1081,9 +1179,6 @@ export function AssetComparison(p: {
                 )}
               </If>
             </View>
-          </If>
-          <If when={!current().standalone && !fallbackReason() && delta()}>
-            <Text class="text-muted-foreground text-xs px-2 py-1">{'Δ ' + delta()}</Text>
           </If>
         </View>
       )}

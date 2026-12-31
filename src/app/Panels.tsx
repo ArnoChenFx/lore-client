@@ -1185,7 +1185,7 @@ function UpdatePanel(p: { ui: UI }) {
                   testID="update-release-notes-content"
                   markdown={notes()}
                   selectable
-                  links="report"
+                  links="open"
                   renderImage={(img) => (
                     <Text style={{ fontSize: 11, color: token('muted-foreground') }}>
                       {img.alt ? `[${img.alt}]` : ''}
@@ -1195,6 +1195,10 @@ function UpdatePanel(p: { ui: UI }) {
                     root: { fontSize: 12, lineHeight: 18, color: token('foreground') },
                     paragraph: { fontSize: 12, lineHeight: 18, color: token('soft') },
                     heading: { color: token('foreground'), fontWeight: '600' },
+                    heading1: { fontSize: 15, lineHeight: 22 },
+                    heading2: { fontSize: 14, lineHeight: 20 },
+                    heading3: { fontSize: 13, lineHeight: 19 },
+                    strong: { color: token('foreground'), fontWeight: '600' },
                     code: {
                       fontFamily: 'monospace',
                       fontSize: 11,

@@ -134,7 +134,10 @@ test('expands update release notes to fill dialog height above footer actions', 
   expect(actions).not.toBeNull()
   expect(notesBox!.height).toBeGreaterThan(200)
   expect(actions!.y - (notesBox!.y + notesBox!.height)).toBeLessThanOrEqual(20)
-  expect(app.texts().join(' ')).toContain('Resilient Repository Opening')
+  const updateTexts = app.texts().join(' ')
+  expect(updateTexts).toContain('Resilient Repository Opening')
+  expect(updateTexts).not.toContain('## Highlights')
+  expect(updateTexts).not.toContain('**Resilient')
   await app.press('id:update-remind-later')
   expect(app.count('id:update-panel')).toBe(0)
 
