@@ -92,6 +92,8 @@ export type Popup =
       returnTool?: number
       parent?: SettingsPanel
     }
+export const DEFAULT_AUDIO_VOLUME = 0.3
+
 export const defaults: Options = {
   bindings: [],
   recentRoots: [],
@@ -117,6 +119,7 @@ export const defaults: Options = {
   revisionChangesDiffVisible: true,
   localChangesPushAfterCommit: true,
   localChangesCommitMessageHeight: 96,
+  audioVolume: DEFAULT_AUDIO_VOLUME,
   localChangesCollapsedDirectories: [],
   diffTool: '',
   mergeTool: '',

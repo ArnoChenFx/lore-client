@@ -511,6 +511,8 @@ pub struct DesktopOptions {
     pub local_changes_push_after_commit: Option<bool>,
     #[serde(default)]
     pub local_changes_commit_message_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_volume: Option<f64>,
     #[serde(default)]
     pub local_changes_collapsed_directories: Vec<RepositoryCollapsedDirectories>,
     #[serde(default)]
@@ -829,6 +831,7 @@ fn convert_legacy_tauri_preferences(bytes: &[u8]) -> Option<Preferences> {
                 .map(|v| v == "tree"),
             local_changes_push_after_commit: Some(true),
             local_changes_commit_message_height,
+            audio_volume: None,
             local_changes_collapsed_directories,
             repository_tab_customizations,
         }),
@@ -992,6 +995,9 @@ fn decode_preferences(bytes: &[u8]) -> Result<Preferences, LoreCommandError> {
             || options
                 .local_changes_commit_message_height
                 .is_some_and(|value| !value.is_finite() || value <= 0.0 || value > 2000.0)
+            || options
+                .audio_volume
+                .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
             || !valid_collapsed_directories(&options.local_changes_collapsed_directories)
             || !valid_repository_tab_customizations(&options.repository_tab_customizations)
             || options.changes_width <= 0.
@@ -1119,6 +1125,7 @@ mod tests {
         let old = read(&value).unwrap().desktop.unwrap();
         assert!(
             old.primary_width.is_none()
+                && old.audio_volume.is_none()
                 && !old.hide_author
                 && !old.hide_time
                 && !old.inspector_collapsed
@@ -1126,10 +1133,24 @@ mod tests {
         value["desktop"]["primaryWidth"] = serde_json::json!(504);
         value["desktop"]["hideAuthor"] = serde_json::json!(true);
         value["desktop"]["autoCheckUpdates"] = serde_json::json!(false);
+        value["desktop"]["audioVolume"] = serde_json::json!(0.35);
         let saved = read(&value).unwrap().desktop.unwrap();
         assert_eq!(saved.primary_width, Some(504.));
         assert!(saved.hide_author);
         assert_eq!(saved.auto_check_updates, Some(false));
+        assert_eq!(saved.audio_volume, Some(0.35));
+        for valid in [0.0, 1.0] {
+            value["desktop"]["audioVolume"] = serde_json::json!(valid);
+            assert_eq!(
+                read(&value).unwrap().desktop.unwrap().audio_volume,
+                Some(valid)
+            );
+        }
+        for invalid in [-0.1, 1.1] {
+            value["desktop"]["audioVolume"] = serde_json::json!(invalid);
+            assert!(read(&value).is_err());
+        }
+        value["desktop"]["audioVolume"] = serde_json::json!(0.35);
         value["desktop"]["primaryWidth"] = serde_json::json!(-1);
         assert!(read(&value).is_err());
     }

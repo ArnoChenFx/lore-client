@@ -11,7 +11,7 @@ import {
 } from 'nsh/base'
 
 import { buildDiffViewStyles, spansToDiffDecorations } from '../app/colorSchemes'
-import { failure } from '../app/desk'
+import { DEFAULT_AUDIO_VOLUME, failure } from '../app/desk'
 import type { AssetData, NativeHighlightOutput } from '../services/lore/nativeGateway'
 import {
   SupersededTaskError,
@@ -384,15 +384,26 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
   )
 }
 
-/** 音频只响应用户明确的播放动作，支持进度拖动、音量调节与静音切换；卸载时立刻释放原生对象。 */
+function normalizeAudioVolume(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_AUDIO_VOLUME
+  return Math.round(Math.max(0, Math.min(1, value)) * 100) / 100
+}
+
+/** 音频只响应用户明确的播放动作，支持进度拖动、全局音量持久化与静音切换；卸载时立刻释放原生对象。 */
 function AudioPreview(p: { ui: UI; src: string; mime?: string; fileName?: string }) {
   const current = signal(0)
   const duration = signal(0)
-  const volume = signal(1)
+  const volume = computed(() => normalizeAudioVolume(p.ui.desk.options().audioVolume))
   const muted = signal(false)
   const playing = signal(false)
   const error = signal(false)
   const instance = signal<AudioPlayer | null>(null)
+
+  effect(() => {
+    const player = instance()
+    const nextVolume = muted() ? 0 : volume()
+    if (player) player.volume = nextVolume
+  })
 
   function ensurePlayer() {
     let player = instance()
@@ -440,11 +451,11 @@ function AudioPreview(p: { ui: UI; src: string; mime?: string; fileName?: string
   }
 
   function changeVolume(next: number) {
-    const clamped = Math.max(0, Math.min(1, next))
-    volume.set(clamped)
-    muted.set(clamped === 0)
+    const clamped = normalizeAudioVolume(next)
+    muted.set(false)
     const player = instance()
     if (player) player.volume = clamped
+    p.ui.desk.resize({ audioVolume: clamped })
   }
 
   function toggleMute() {

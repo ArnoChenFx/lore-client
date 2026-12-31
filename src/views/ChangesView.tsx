@@ -415,7 +415,7 @@ export function ChangesView(p: { ui: UI }) {
         ? selection().staged === staged && selectedIdSet().has(id)
         : primary()?.staged === staged && id === changeFileObjectId(primary()!.id)
     return (
-      <View class="flex-1">
+      <View class="flex-1" style={staged ? { borderTopWidth: 1, borderColor: token('border') } : undefined}>
         <View
           class="flex-row items-center"
           style={{

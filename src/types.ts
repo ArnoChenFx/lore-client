@@ -1411,6 +1411,8 @@ export interface NativeDesktopOptions {
   localChangesPushAfterCommit?: boolean
   /** 本地更改提交输入框高度（像素）。 */
   localChangesCommitMessageHeight?: number
+  /** 音频预览播放器全局音量（0..=1），未设置时默认 0.3。 */
+  audioVolume?: number
   /** 按仓库记住本地更改树中的目录折叠状态。 */
   localChangesCollapsedDirectories?: RepositoryCollapsedDirectories[]
   /** NSH 项目选择器中的显示覆盖，路径与 Tauri 共用同一稳定身份。 */
