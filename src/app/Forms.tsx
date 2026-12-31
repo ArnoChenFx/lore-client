@@ -808,6 +808,44 @@ function parseCloneList(raw: string): string[] {
   ]
 }
 
+/** 克隆对话框的分组卡片：在 JSX 内部直接消费 token()，确保动态切换深浅主题时边界与底色实时更新。 */
+function CloneSection(p: {
+  title: string
+  icon: Glyph
+  description?: string
+  dimmed?: boolean
+  children: ReturnType<typeof View> | ReturnType<typeof View>[]
+}) {
+  return (
+    <View style={{ gap: 8, opacity: p.dimmed ? 0.55 : 1 }}>
+      <View style={{ gap: 2 }}>
+        <View class="gap-1.5 flex-row items-center">
+          <Icon name={p.icon} size={13} tone="muted-foreground" />
+          <Text class="text-foreground font-semibold" style={{ fontSize: 12, lineHeight: 17 }}>
+            {p.title}
+          </Text>
+        </View>
+        <If when={Boolean(p.description)}>
+          <Caption text={p.description ?? ''} muted />
+        </If>
+      </View>
+      <View
+        style={{
+          paddingHorizontal: 16,
+          paddingVertical: 14,
+          gap: 12,
+          borderWidth: 1,
+          borderColor: token('border'),
+          borderRadius: 6,
+          backgroundColor: token('background')
+        }}
+      >
+        {p.children}
+      </View>
+    </View>
+  )
+}
+
 export function CloneForm(p: { ui: UI; form: Form }) {
   const { desk, t, word, fmt, field, gateway, state } = p.ui
   const spec = p.form
@@ -979,46 +1017,10 @@ export function CloneForm(p: { ui: UI; form: Form }) {
     await desk.run(action, true, spec.root)
   }
 
-  const cardStyle = {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    gap: 12,
-    borderWidth: 1,
-    borderColor: token('border'),
-    borderRadius: 6,
-    backgroundColor: token('background')
-  }
-
-  const cloneSection = (
-    titleText: string,
-    iconName: Glyph,
-    descriptionText: string | undefined,
-    content: ReturnType<typeof View>,
-    dimmed = false
-  ) => (
-    <View style={{ gap: 8, opacity: dimmed ? 0.55 : 1 }}>
-      <View style={{ gap: 2 }}>
-        <View class="gap-1.5 flex-row items-center">
-          <Icon name={iconName} size={13} tone="muted-foreground" />
-          <Text class="text-foreground font-semibold" style={{ fontSize: 12, lineHeight: 17 }}>
-            {titleText}
-          </Text>
-        </View>
-        <If when={Boolean(descriptionText)}>
-          <Caption text={descriptionText ?? ''} muted />
-        </If>
-      </View>
-      <View style={cardStyle}>{content}</View>
-    </View>
-  )
-
   return (
     <View testID="clone-form-dialog" class="flex-1">
       <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 20 }}>
-        {cloneSection(
-          t('remoteRepositoryDetails'),
-          'cloud-cog',
-          undefined,
+        <CloneSection title={t('remoteRepositoryDetails')} icon="cloud-cog">
           <View style={{ gap: 12 }}>
             <View class="gap-3 flex-row">
               <View style={{ flex: 3, gap: 5, minWidth: 0 }}>
@@ -1072,12 +1074,13 @@ export function CloneForm(p: { ui: UI; form: Form }) {
               </View>
             </If>
           </View>
-        )}
+        </CloneSection>
 
-        {cloneSection(
-          t('targetParentDirectory'),
-          'folder-open',
-          t('newEmptyDirectoryUsedExisting_77cb'),
+        <CloneSection
+          title={t('targetParentDirectory')}
+          icon="folder-open"
+          description={t('newEmptyDirectoryUsedExisting_77cb')}
+        >
           <View style={{ gap: 12 }}>
             <View style={{ gap: 5 }}>
               <Caption text={t('localDirectoryName')} strong />
@@ -1119,7 +1122,7 @@ export function CloneForm(p: { ui: UI; form: Form }) {
               </View>
             </View>
           </View>
-        )}
+        </CloneSection>
 
         <View style={{ gap: 18 }}>
           <View
@@ -1149,10 +1152,11 @@ export function CloneForm(p: { ui: UI; form: Form }) {
 
           <If when={advancedOpen()}>
             <View style={{ gap: 20 }}>
-              {cloneSection(
-                t('cloneTargetSpecifier'),
-                'git-branch',
-                t('cloneTargetSpecifierDescription'),
+              <CloneSection
+                title={t('cloneTargetSpecifier')}
+                icon="git-branch"
+                description={t('cloneTargetSpecifierDescription')}
+              >
                 <View style={{ gap: 12 }}>
                   <FieldInput
                     id="field-targetRevision"
@@ -1200,19 +1204,22 @@ export function CloneForm(p: { ui: UI; form: Form }) {
                     </If>
                   </View>
                 </View>
-              )}
+              </CloneSection>
 
-              {cloneSection(
-                t('useSharedStoreForClone'),
-                'database',
-                automaticSharedStore()
-                  ? t('sharedStoreAutomaticCloneHint')
-                  : matchingStore()
-                    ? fmt('status.sharedStoreUsage', {
-                        size: formatBytes(matchingStore()!.sizeBytes),
-                        count: matchingStore()!.fileCount
-                      })
-                    : t('sharedStoreDefaultLookupHint'),
+              <CloneSection
+                title={t('useSharedStoreForClone')}
+                icon="database"
+                description={
+                  automaticSharedStore()
+                    ? t('sharedStoreAutomaticCloneHint')
+                    : matchingStore()
+                      ? fmt('status.sharedStoreUsage', {
+                          size: formatBytes(matchingStore()!.sizeBytes),
+                          count: matchingStore()!.fileCount
+                        })
+                      : t('sharedStoreDefaultLookupHint')
+                }
+              >
                 <View style={{ gap: 12 }}>
                   <Check
                     id="field-useSharedStore"
@@ -1286,12 +1293,13 @@ export function CloneForm(p: { ui: UI; form: Form }) {
                     </If>
                   </If>
                 </View>
-              )}
+              </CloneSection>
 
-              {cloneSection(
-                t('cloneAdvancedModes'),
-                'sliders-horizontal',
-                t('cloneAdvancedModesDescription'),
+              <CloneSection
+                title={t('cloneAdvancedModes')}
+                icon="sliders-horizontal"
+                description={t('cloneAdvancedModesDescription')}
+              >
                 <View style={{ gap: 12 }}>
                   <Check
                     id="field-bare"
@@ -1350,12 +1358,14 @@ export function CloneForm(p: { ui: UI; form: Form }) {
                     />
                   </View>
                 </View>
-              )}
+              </CloneSection>
 
-              {cloneSection(
-                t('dependencyDrivenClone'),
-                'network',
-                bare() ? t('cloneBareDisablesMaterialization') : t('dependencyDrivenCloneDescription'),
+              <CloneSection
+                title={t('dependencyDrivenClone')}
+                icon="network"
+                description={bare() ? t('cloneBareDisablesMaterialization') : t('dependencyDrivenCloneDescription')}
+                dimmed={bare()}
+              >
                 <View style={{ gap: 12 }}>
                   <View style={{ gap: 5 }}>
                     <Caption text={t('dependencyRootFilesOptional')} />
@@ -1414,9 +1424,8 @@ export function CloneForm(p: { ui: UI; form: Form }) {
                     disabled={depDisabled()}
                     set={(flag) => dependencyRecursive.set(flag)}
                   />
-                </View>,
-                bare()
-              )}
+                </View>
+              </CloneSection>
             </View>
           </If>
         </View>

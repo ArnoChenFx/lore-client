@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -35,14 +36,15 @@ struct RevisionAuthorCacheFile {
 #[derive(Debug)]
 struct RevisionAuthorCacheState {
     loaded_path: Option<PathBuf>,
-    cache: RevisionAuthorCacheFile,
+    /// 进程内按 `(repository_id, user_id)` 建立 O(1) 哈希索引，避免历史作者查询退化为 O(N × K)。
+    entries: HashMap<(String, String), RevisionAuthorCacheEntry>,
 }
 
 impl Default for RevisionAuthorCacheState {
     fn default() -> Self {
         Self {
             loaded_path: None,
-            cache: RevisionAuthorCacheFile::empty(),
+            entries: HashMap::new(),
         }
     }
 }
@@ -53,7 +55,12 @@ impl RevisionAuthorCacheState {
         if self.loaded_path.as_deref() == Some(path) {
             return Ok(());
         }
-        self.cache = read_cache_file(path)?;
+        let file = read_cache_file(path)?;
+        self.entries = file
+            .entries
+            .into_iter()
+            .map(|entry| ((entry.repository_id.clone(), entry.user_id.clone()), entry))
+            .collect();
         self.loaded_path = Some(path.to_path_buf());
         Ok(())
     }
@@ -191,7 +198,8 @@ fn normalize_requested_user_ids(user_ids: Vec<String>) -> Result<Vec<String>, Lo
             "Revision author cache request exceeds the supported history limit",
         ));
     }
-    let mut normalized = Vec::new();
+    let mut seen = HashSet::with_capacity(user_ids.len());
+    let mut normalized = Vec::with_capacity(user_ids.len());
     for value in user_ids {
         let value = value.trim().to_owned();
         if !validate_field(&value) {
@@ -200,19 +208,24 @@ fn normalize_requested_user_ids(user_ids: Vec<String>) -> Result<Vec<String>, Lo
                 "Revision author cache request contains an invalid identity",
             ));
         }
-        if !normalized.contains(&value) {
+        if seen.insert(value.clone()) {
             normalized.push(value);
         }
     }
     Ok(normalized)
 }
 
-fn merge_cache_entries(
-    cache: &mut RevisionAuthorCacheFile,
+/// 校验并规划作者缓存的增量合并结果。
+///
+/// 生产写入路径与单元测试共用此函数：先按 `user_id` 折叠批次内重复条目（保留最后一项），
+/// 再与现有内存映射比对。无实质变化时返回 `Ok(None)` 以跳过克隆与落盘；有变化时返回
+/// 排序并截断到 `MAX_CACHE_ENTRIES` 的新文件快照，由调用方原子写盘后再提交内存状态。
+fn plan_cache_merge(
+    existing: &HashMap<(String, String), RevisionAuthorCacheEntry>,
     repository_id: &str,
     updates: Vec<RevisionAuthorCacheUpdate>,
     updated_at: u64,
-) -> Result<bool, LoreCommandError> {
+) -> Result<Option<RevisionAuthorCacheFile>, LoreCommandError> {
     if !validate_field(repository_id) || updates.len() > MAX_REQUESTED_USER_IDS {
         return Err(LoreCommandError::new(
             "revision_author_cache_update_invalid",
@@ -220,7 +233,8 @@ fn merge_cache_entries(
         ));
     }
 
-    let mut changed = false;
+    // 同一批次若多次出现同一 user_id，以后出现的为准，避免前一条陈旧值覆盖最终值或触发多余写盘。
+    let mut folded: HashMap<String, String> = HashMap::with_capacity(updates.len());
     for update in updates {
         let user_id = update.user_id.trim().to_owned();
         let display_name = update.display_name.trim().to_owned();
@@ -230,38 +244,46 @@ fn merge_cache_entries(
                 "Revision author cache update contains an invalid field",
             ));
         }
-        let existing_index = cache
-            .entries
-            .iter()
-            .position(|entry| entry.repository_id == repository_id && entry.user_id == user_id);
-        if existing_index
-            .and_then(|index| cache.entries.get(index))
-            .is_some_and(|entry| entry.display_name == display_name)
-        {
-            continue;
-        }
-        if let Some(index) = existing_index {
-            cache.entries.remove(index);
-        }
-        cache.entries.push(RevisionAuthorCacheEntry {
-            repository_id: repository_id.to_owned(),
-            user_id,
-            display_name,
-            updated_at,
-        });
-        changed = true;
+        folded.insert(user_id, display_name);
     }
-    if changed {
-        cache.entries.sort_by(|left, right| {
-            right
-                .updated_at
-                .cmp(&left.updated_at)
-                .then_with(|| left.repository_id.cmp(&right.repository_id))
-                .then_with(|| left.user_id.cmp(&right.user_id))
-        });
-        cache.entries.truncate(MAX_CACHE_ENTRIES);
+
+    let changed_items: Vec<(String, String)> = folded
+        .into_iter()
+        .filter(|(user_id, display_name)| {
+            existing
+                .get(&(repository_id.to_owned(), user_id.clone()))
+                .is_none_or(|entry| entry.display_name != *display_name)
+        })
+        .collect();
+    if changed_items.is_empty() {
+        return Ok(None);
     }
-    Ok(changed)
+
+    let mut next_entries = existing.clone();
+    for (user_id, display_name) in changed_items {
+        next_entries.insert(
+            (repository_id.to_owned(), user_id.clone()),
+            RevisionAuthorCacheEntry {
+                repository_id: repository_id.to_owned(),
+                user_id,
+                display_name,
+                updated_at,
+            },
+        );
+    }
+    let mut sorted: Vec<RevisionAuthorCacheEntry> = next_entries.into_values().collect();
+    sorted.sort_by(|left, right| {
+        right
+            .updated_at
+            .cmp(&left.updated_at)
+            .then_with(|| left.repository_id.cmp(&right.repository_id))
+            .then_with(|| left.user_id.cmp(&right.user_id))
+    });
+    sorted.truncate(MAX_CACHE_ENTRIES);
+    Ok(Some(RevisionAuthorCacheFile {
+        version: CACHE_VERSION,
+        entries: sorted,
+    }))
 }
 
 pub fn lore_revision_author_cache_get(
@@ -284,16 +306,16 @@ pub fn lore_revision_author_cache_get(
         )
     })?;
     state.load_if_needed(&path)?;
-    Ok(state
-        .cache
-        .entries
-        .iter()
-        .filter(|entry| entry.repository_id == repository_id && user_ids.contains(&entry.user_id))
-        .map(|entry| RevisionAuthorCacheHit {
-            user_id: entry.user_id.clone(),
-            display_name: entry.display_name.clone(),
-        })
-        .collect())
+    let mut hits = Vec::new();
+    for user_id in user_ids {
+        if let Some(entry) = state.entries.get(&(repository_id.clone(), user_id)) {
+            hits.push(RevisionAuthorCacheHit {
+                user_id: entry.user_id.clone(),
+                display_name: entry.display_name.clone(),
+            });
+        }
+    }
+    Ok(hits)
 }
 
 pub fn lore_revision_author_cache_store(
@@ -304,6 +326,12 @@ pub fn lore_revision_author_cache_store(
         return Ok(());
     }
     let repository_id = repository_id.trim().to_owned();
+    if !validate_field(&repository_id) || authors.len() > MAX_REQUESTED_USER_IDS {
+        return Err(LoreCommandError::new(
+            "revision_author_cache_update_invalid",
+            "Revision author cache update exceeds supported boundaries",
+        ));
+    }
     let path = cache_file_path()?;
     let mut state = cache_state().lock().map_err(|_| {
         LoreCommandError::new(
@@ -321,11 +349,16 @@ pub fn lore_revision_author_cache_store(
      * 先在副本中合并并完成磁盘写入，再替换内存状态。若持久化失败，当前进程不会
      * 暴露一个磁盘上并不存在的新名称，下一次调用也可以安全重试。
      */
-    let mut next_cache = state.cache.clone();
-    if merge_cache_entries(&mut next_cache, &repository_id, authors, updated_at)? {
-        write_cache_file(&path, &next_cache)?;
-        state.cache = next_cache;
-    }
+    let Some(next_file) = plan_cache_merge(&state.entries, &repository_id, authors, updated_at)?
+    else {
+        return Ok(());
+    };
+    write_cache_file(&path, &next_file)?;
+    state.entries = next_file
+        .entries
+        .into_iter()
+        .map(|entry| ((entry.repository_id.clone(), entry.user_id.clone()), entry))
+        .collect();
     Ok(())
 }
 
@@ -333,13 +366,22 @@ pub fn lore_revision_author_cache_store(
 mod tests {
     use super::*;
 
+    fn map_from_file(
+        file: &RevisionAuthorCacheFile,
+    ) -> HashMap<(String, String), RevisionAuthorCacheEntry> {
+        file.entries
+            .iter()
+            .cloned()
+            .map(|entry| ((entry.repository_id.clone(), entry.user_id.clone()), entry))
+            .collect()
+    }
+
     #[test]
     fn cache_round_trip_preserves_redacted_author_fields() {
         let directory = tempfile::tempdir().expect("The cache test directory should be created");
         let path = directory.path().join(CACHE_FILE_NAME);
-        let mut cache = RevisionAuthorCacheFile::empty();
-        assert!(merge_cache_entries(
-            &mut cache,
+        let cache = plan_cache_merge(
+            &HashMap::new(),
             "repository-1",
             vec![RevisionAuthorCacheUpdate {
                 user_id: "user-42".to_owned(),
@@ -347,7 +389,8 @@ mod tests {
             }],
             42,
         )
-        .unwrap());
+        .unwrap()
+        .expect("initial update should produce a cache snapshot");
 
         write_cache_file(&path, &cache).unwrap();
         let restored = read_cache_file(&path).unwrap();
@@ -360,21 +403,78 @@ mod tests {
 
     #[test]
     fn unchanged_author_name_does_not_rewrite_timestamp() {
-        let mut cache = RevisionAuthorCacheFile::empty();
         let update = || RevisionAuthorCacheUpdate {
             user_id: "user-42".to_owned(),
             display_name: "Arno Chen".to_owned(),
         };
-        assert!(merge_cache_entries(&mut cache, "repository-1", vec![update()], 10).unwrap());
-        assert!(!merge_cache_entries(&mut cache, "repository-1", vec![update()], 20).unwrap());
-        assert_eq!(cache.entries[0].updated_at, 10);
+        let first = plan_cache_merge(&HashMap::new(), "repository-1", vec![update()], 10)
+            .unwrap()
+            .expect("first write should change cache");
+        let map = map_from_file(&first);
+        assert!(plan_cache_merge(&map, "repository-1", vec![update()], 20)
+            .unwrap()
+            .is_none());
+        assert_eq!(first.entries[0].updated_at, 10);
+    }
+
+    #[test]
+    fn duplicate_user_ids_in_single_batch_fold_to_last_entry() {
+        let initial = plan_cache_merge(
+            &HashMap::new(),
+            "repository-1",
+            vec![RevisionAuthorCacheUpdate {
+                user_id: "user-1".to_owned(),
+                display_name: "Alice".to_owned(),
+            }],
+            10,
+        )
+        .unwrap()
+        .unwrap();
+        let map = map_from_file(&initial);
+        // 批次内先出现 Bob 后恢复为 Alice，折叠后与现有值一致，不得覆盖为 Bob 也不应触发写盘。
+        let unchanged = plan_cache_merge(
+            &map,
+            "repository-1",
+            vec![
+                RevisionAuthorCacheUpdate {
+                    user_id: "user-1".to_owned(),
+                    display_name: "Bob".to_owned(),
+                },
+                RevisionAuthorCacheUpdate {
+                    user_id: "user-1".to_owned(),
+                    display_name: "Alice".to_owned(),
+                },
+            ],
+            20,
+        )
+        .unwrap();
+        assert!(unchanged.is_none());
+
+        let updated = plan_cache_merge(
+            &map,
+            "repository-1",
+            vec![
+                RevisionAuthorCacheUpdate {
+                    user_id: "user-1".to_owned(),
+                    display_name: "Bob".to_owned(),
+                },
+                RevisionAuthorCacheUpdate {
+                    user_id: "user-1".to_owned(),
+                    display_name: "Carol".to_owned(),
+                },
+            ],
+            30,
+        )
+        .unwrap()
+        .expect("final distinct name should update cache");
+        assert_eq!(updated.entries[0].display_name, "Carol");
+        assert_eq!(updated.entries[0].updated_at, 30);
     }
 
     #[test]
     fn cache_update_rejects_control_characters() {
-        let mut cache = RevisionAuthorCacheFile::empty();
-        let error = merge_cache_entries(
-            &mut cache,
+        let error = plan_cache_merge(
+            &HashMap::new(),
             "repository-1",
             vec![RevisionAuthorCacheUpdate {
                 user_id: "user-42".to_owned(),
@@ -390,9 +490,8 @@ mod tests {
     fn cache_state_reads_the_same_file_only_once() {
         let directory = tempfile::tempdir().expect("The cache test directory should be created");
         let path = directory.path().join(CACHE_FILE_NAME);
-        let mut first = RevisionAuthorCacheFile::empty();
-        assert!(merge_cache_entries(
-            &mut first,
+        let first = plan_cache_merge(
+            &HashMap::new(),
             "repository-1",
             vec![RevisionAuthorCacheUpdate {
                 user_id: "user-42".to_owned(),
@@ -400,16 +499,16 @@ mod tests {
             }],
             1,
         )
-        .unwrap());
+        .unwrap()
+        .unwrap();
         write_cache_file(&path, &first).unwrap();
 
         let mut state = RevisionAuthorCacheState::default();
         state.load_if_needed(&path).unwrap();
 
         // 模拟外部文件在运行期发生变化；同一路径的第二次访问必须继续命中内存副本。
-        let mut second = RevisionAuthorCacheFile::empty();
-        assert!(merge_cache_entries(
-            &mut second,
+        let second = plan_cache_merge(
+            &HashMap::new(),
             "repository-1",
             vec![RevisionAuthorCacheUpdate {
                 user_id: "user-42".to_owned(),
@@ -417,10 +516,18 @@ mod tests {
             }],
             2,
         )
-        .unwrap());
+        .unwrap()
+        .unwrap();
         write_cache_file(&path, &second).unwrap();
         state.load_if_needed(&path).unwrap();
 
-        assert_eq!(state.cache.entries[0].display_name, "First Name");
+        assert_eq!(
+            state
+                .entries
+                .get(&("repository-1".to_owned(), "user-42".to_owned()))
+                .expect("cached entry should remain in memory")
+                .display_name,
+            "First Name"
+        );
     }
 }

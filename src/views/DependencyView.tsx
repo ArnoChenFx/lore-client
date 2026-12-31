@@ -1,4 +1,4 @@
-import { Canvas, Text, Scroll, View, computed, signal, token, cleanup } from 'nsh'
+import { Canvas, List, Text, Scroll, View, computed, signal, token, cleanup } from 'nsh'
 
 import {
   layoutDependencyGraph,
@@ -88,11 +88,23 @@ export function DependencyView(p: { ui: UI; args: NativeCalls['lore_file_depende
                       height: plan().height * zoom()
                     }}
                     draw={(ctx) => {
+                      const scale = zoom()
+                      const activePath = selected()
+                      const focusColor = token('focus')
+                      const mutedColor = token('muted-foreground')
                       for (const edge of plan().edges) {
-                        const [ax, ay, bx, by, cx, cy, x, y] = edge.curve.map((n) => n * zoom())
-                        const hit = selected() === edge.sourcePath || selected() === edge.dependencyPath
+                        const c = edge.curve
+                        const ax = c[0] * scale
+                        const ay = c[1] * scale
+                        const bx = c[2] * scale
+                        const by = c[3] * scale
+                        const cx = c[4] * scale
+                        const cy = c[5] * scale
+                        const x = c[6] * scale
+                        const y = c[7] * scale
+                        const hit = activePath === edge.sourcePath || activePath === edge.dependencyPath
                         ctx.lineWidth = hit ? 2.5 : 1.4
-                        ctx.strokeStyle = token(hit ? 'focus' : 'muted-foreground')
+                        ctx.strokeStyle = hit ? focusColor : mutedColor
                         ctx.beginPath()
                         ctx.moveTo(ax, ay)
                         ctx.bezierCurveTo(bx, by, cx, cy, x, y)
@@ -105,66 +117,67 @@ export function DependencyView(p: { ui: UI; args: NativeCalls['lore_file_depende
                     }}
                   />
                   <Each of={plan().nodes} key={(node) => node.path}>
-                    {(node) => (
-                      <View
-                        testID={'node-' + node().path}
-                        role="button"
-                        focusable
-                        accessibilityLabel={node().path}
-                        tooltip={<Hint text={node().path} />}
-                        class="rounded-md px-2 justify-center border"
-                        style={{
-                          position: 'absolute',
-                          left: node().x * zoom(),
-                          top: node().y * zoom(),
-                          width: node().width * zoom(),
-                          height: node().height * zoom(),
-                          backgroundColor: token(selected() === node().path ? 'accent' : 'card'),
-                          borderColor: token(node().root ? 'focus' : 'border')
-                        }}
-                        focusVisibleStyle={{ borderColor: token('focus') }}
-                        hoverStyle={{ backgroundColor: token('hover') }}
-                        onPress={() => selected.set(selected() === node().path ? '' : node().path)}
-                      >
-                        <Text class="text-foreground text-xs" style={{ numberOfLines: 1 }}>
-                          {dependencyPathLabel(node().path)}
-                        </Text>
-                        <Text class="text-muted-foreground" style={{ fontSize: 10, numberOfLines: 1 }}>
-                          {dependencyPathDirectory(node().path)}
-                        </Text>
-                      </View>
-                    )}
+                    {(node) => {
+                      const isSelected = computed(() => selected() === node().path)
+                      return (
+                        <View
+                          testID={'node-' + node().path}
+                          role="button"
+                          focusable
+                          accessibilityLabel={node().path}
+                          tooltip={<Hint text={node().path} />}
+                          class="rounded-md px-2 justify-center border"
+                          style={{
+                            position: 'absolute',
+                            left: node().x * zoom(),
+                            top: node().y * zoom(),
+                            width: node().width * zoom(),
+                            height: node().height * zoom(),
+                            backgroundColor: token(isSelected() ? 'accent' : 'card'),
+                            borderColor: token(node().root ? 'focus' : 'border')
+                          }}
+                          focusVisibleStyle={{ borderColor: token('focus') }}
+                          hoverStyle={{ backgroundColor: token('hover') }}
+                          onPress={() => selected.set(isSelected() ? '' : node().path)}
+                        >
+                          <Text class="text-foreground text-xs" style={{ numberOfLines: 1 }}>
+                            {dependencyPathLabel(node().path)}
+                          </Text>
+                          <Text class="text-muted-foreground" style={{ fontSize: 10, numberOfLines: 1 }}>
+                            {dependencyPathDirectory(node().path)}
+                          </Text>
+                        </View>
+                      )
+                    }}
                   </Each>
                 </View>
               </Scroll>
             </Scroll>
             <Text class="text-foreground text-xs">{t('dependencyGraphEdges') + ' · ' + links().length}</Text>
-            <Scroll style={{ height: 124 }}>
-              <Each of={links().slice(0, 200)} key={(edge) => edge.id}>
-                {(edge) => (
-                  <View class="gap-2 py-1 border-border flex-row items-center border-b">
-                    <Text class="text-foreground text-xs flex-1" style={{ userSelect: 'text' }}>
-                      {edge().sourcePath + ' → ' + edge().dependencyPath}
-                    </Text>
-                    <Text class="text-muted-foreground text-xs">{edge().tags.join(' · ')}</Text>
-                    <If when={!args.revision}>
-                      <Action
-                        id={'remove-' + edge().id}
-                        label={t('removeDependency')}
-                        onPress={() =>
-                          void desk.execute('lore_file_dependency_remove', {
-                            repositoryPath: args.repositoryPath,
-                            sourcePath: edge().sourcePath,
-                            dependencyPath: edge().dependencyPath,
-                            tags: edge().tags
-                          })
-                        }
-                      />
-                    </If>
-                  </View>
-                )}
-              </Each>
-            </Scroll>
+            <List each={links()} keyExtractor={(edge) => edge.id} estimatedItemSize={32} style={{ height: 124 }}>
+              {(edge) => (
+                <View class="gap-2 py-1 border-border flex-row items-center border-b">
+                  <Text class="text-foreground text-xs flex-1" style={{ userSelect: 'text', numberOfLines: 1 }}>
+                    {edge().sourcePath + ' → ' + edge().dependencyPath}
+                  </Text>
+                  <Text class="text-muted-foreground text-xs">{edge().tags.join(' · ')}</Text>
+                  <If when={!args.revision}>
+                    <Action
+                      id={'remove-' + edge().id}
+                      label={t('removeDependency')}
+                      onPress={() =>
+                        void desk.execute('lore_file_dependency_remove', {
+                          repositoryPath: args.repositoryPath,
+                          sourcePath: edge().sourcePath,
+                          dependencyPath: edge().dependencyPath,
+                          tags: edge().tags
+                        })
+                      }
+                    />
+                  </If>
+                </View>
+              )}
+            </List>
           </View>
         )}
       </If>

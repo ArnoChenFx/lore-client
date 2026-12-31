@@ -377,7 +377,8 @@ function Projects(p: {
   const customization = (path: string) => customMap().get(path)
   const displayName = (path: string) => customization(path)?.name || pathName(path)
   const initialTarget = p.initialRename || null
-  if (initialTarget) p.clearInitialRename?.()
+  // 将父状态清理延后到微任务，避免在组件初始化求值期间同步写回外部 signal。
+  if (initialTarget) queueMicrotask(() => p.clearInitialRename?.())
   const renamePath = signal<string | null>(initialTarget)
   const renameValue = signal(initialTarget ? displayName(initialTarget) : '')
   const menuSelection = computed(() => {

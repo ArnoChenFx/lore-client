@@ -7,7 +7,7 @@
  * 执行带乐观并发校验的条件写回。
  */
 import { Text, View, computed, effect, signal, token } from 'nsh'
-import { Editor, type EditorBlock, type EditorDecoration } from 'nsh/base'
+import { Editor, type EditorBlock, type EditorDecoration, type EditorRef } from 'nsh/base'
 
 import { buildEditorStyles, spansToEditorDecorations } from '../app/colorSchemes'
 import type { NativeHighlightOutput } from '../services/lore/nativeGateway'
@@ -44,17 +44,29 @@ export function ConflictView(p: {
 }) {
   const parsed = computed(() => parseConflictRegions(p.content))
   const cleanPath = computed(() => normalizePatchPath(p.filePath))
-  const highlight = signal<{ key: string; output: NativeHighlightOutput | null } | null>(null)
+  const editorRef = signal<EditorRef | null>(null)
+  let lastResetPath = ''
+  effect(() => {
+    const currentPath = cleanPath()
+    const ref = editorRef()
+    if (!ref) return
+    if (lastResetPath && lastResetPath !== currentPath) {
+      ref.setScrollOffset({ x: 0, y: 0 })
+    }
+    lastResetPath = currentPath
+  })
+  const highlight = signal<{ key: string; baseKey: string; output: NativeHighlightOutput | null } | null>(null)
+  const baseKey = computed(() =>
+    JSON.stringify([
+      p.ui.colorSchemes.activeSchemeId(),
+      p.ui.colorSchemes.resolvedAppearance(),
+      p.ui.colorSchemes.revision()
+    ])
+  )
   const hlKey = computed(() => {
     const result = parsed()
     const text = result.status === 'ready' ? result.normalized.contents : ''
-    return JSON.stringify([
-      cleanPath(),
-      p.ui.colorSchemes.activeSchemeId(),
-      p.ui.colorSchemes.resolvedAppearance(),
-      p.ui.colorSchemes.revision(),
-      textSignature(text)
-    ])
+    return JSON.stringify([cleanPath(), baseKey(), textSignature(text)])
   })
 
   let ticket = 0
@@ -62,14 +74,19 @@ export function ConflictView(p: {
     const result = parsed()
     if (result.status !== 'ready') return
     const key = hlKey()
+    const currentBaseKey = baseKey()
     const text = result.normalized.contents
     const path = cleanPath()
     const schemeId = p.ui.colorSchemes.activeSchemeId()
     const appearance = p.ui.colorSchemes.resolvedAppearance()
+    if (p.ui.gateway.peekHighlightCode(path, schemeId, appearance, text) !== undefined) {
+      ++ticket
+      return
+    }
     let disposed = false
     const currentTicket = ++ticket
     void p.ui.gateway.highlightCode(path, schemeId, appearance, text).then((output) => {
-      if (!disposed && currentTicket === ticket) highlight.set({ key, output })
+      if (!disposed && currentTicket === ticket) highlight.set({ key, baseKey: currentBaseKey, output })
     })
     return () => {
       disposed = true
@@ -77,8 +94,26 @@ export function ConflictView(p: {
   })
 
   const activeHighlight = computed(() => {
+    const result = parsed()
+    if (result.status === 'ready') {
+      const cached = p.ui.gateway.peekHighlightCode(
+        cleanPath(),
+        p.ui.colorSchemes.activeSchemeId(),
+        p.ui.colorSchemes.resolvedAppearance(),
+        result.normalized.contents
+      )
+      if (cached !== undefined) return cached
+    }
     const state = highlight()
     return state && state.key === hlKey() ? state.output : null
+  })
+
+  const activePalette = computed(() => {
+    const exact = activeHighlight()
+    if (exact) return exact.palette
+    const state = highlight()
+    if (state && state.baseKey === baseKey() && state.output) return state.output.palette
+    return p.ui.gateway.peekThemePalette(p.ui.colorSchemes.activeSchemeId(), p.ui.colorSchemes.resolvedAppearance())
   })
 
   const regionMap = computed(() => {
@@ -157,7 +192,7 @@ export function ConflictView(p: {
     return [...regionDecorations, ...base]
   })
 
-  const styles = computed(() => buildEditorStyles(activeHighlight()?.palette ?? null))
+  const styles = computed(() => buildEditorStyles(activePalette()))
 
   function applyChoice(blockId: string, choice: PortableConflictChoice) {
     const result = parsed()
@@ -187,6 +222,7 @@ export function ConflictView(p: {
         }
       >
         <Editor
+          ref={(ref) => editorRef.set(ref)}
           value={
             parsed().status === 'ready'
               ? (parsed() as Extract<ReturnType<typeof parsed>, { status: 'ready' }>).normalized.contents

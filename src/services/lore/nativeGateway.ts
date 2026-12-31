@@ -163,9 +163,11 @@ export function sameStatusSnapshot(prev: StatusSnapshot | null, next: StatusSnap
       a.id !== b.id ||
       a.status !== b.status ||
       a.staged !== b.staged ||
+      a.size !== b.size ||
       a.conflict !== b.conflict ||
       Boolean(a.conflictUnresolved) !== Boolean(b.conflictUnresolved) ||
       (a.contentClassification?.kind ?? '') !== (b.contentClassification?.kind ?? '') ||
+      (a.contentClassification?.source ?? '') !== (b.contentClassification?.source ?? '') ||
       (a.previousPath ?? '') !== (b.previousPath ?? '')
     ) {
       return false
@@ -175,13 +177,17 @@ export function sameStatusSnapshot(prev: StatusSnapshot | null, next: StatusSnap
 }
 
 function normalizeScopedStatusPath(path: string): string {
+  if (!path) return ''
+  if (!path.includes('\\') && !path.startsWith('./') && !path.endsWith('/')) return path
   return path.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '')
 }
 
-function isScopedPathCovered(path: string, normalizedTargets: readonly string[]): boolean {
+/** O(depth) 祖先探测：检查 `path` 本身或其任意父目录是否落在 `targetSet` 内，免去每条文件 O(M) 字符串拼接。 */
+function isScopedPathCovered(path: string, targetSet: ReadonlySet<string>): boolean {
   if (!path) return false
-  for (const target of normalizedTargets) {
-    if (path === target || path.startsWith(target + '/')) return true
+  if (targetSet.has(path)) return true
+  for (let slash = path.lastIndexOf('/'); slash > 0; slash = path.lastIndexOf('/', slash - 1)) {
+    if (targetSet.has(path.slice(0, slash))) return true
   }
   return false
 }
@@ -209,11 +215,11 @@ export function mergeScopedStatusSnapshot(
     return null
   }
   if (!targetPaths.length) return null
-  const normalizedTargets: string[] = []
+  const targetSet = new Set<string>()
   for (const rawPath of targetPaths) {
     const normalized = normalizeScopedStatusPath(rawPath)
     if (!normalized || normalized === '.') return null
-    normalizedTargets.push(normalized)
+    targetSet.add(normalized)
   }
 
   const scopedIds = new Set<string>()
@@ -228,10 +234,10 @@ export function mergeScopedStatusSnapshot(
   for (const existing of prior.changes) {
     if (scopedIds.has(existing.id)) continue
     const existingPath = normalizeScopedStatusPath(changeFilePath(existing))
-    if (scopedPaths.has(existingPath) || isScopedPathCovered(existingPath, normalizedTargets)) continue
+    if (scopedPaths.has(existingPath) || isScopedPathCovered(existingPath, targetSet)) continue
     if (existing.previousPath) {
       const existingPrev = normalizeScopedStatusPath(existing.previousPath)
-      if (scopedPaths.has(existingPrev) || isScopedPathCovered(existingPrev, normalizedTargets)) continue
+      if (scopedPaths.has(existingPrev) || isScopedPathCovered(existingPrev, targetSet)) continue
     }
     nextChanges.push(existing)
   }
@@ -311,8 +317,12 @@ export function createGateway(binding: NativeBinding) {
   const highlightCodeQueue = new LatestTaskQueue()
   const highlightDiffQueue = new LatestTaskQueue()
   const highlightCache = new Map<string, NativeHighlightOutput | null>()
-  const MAX_HIGHLIGHT_CACHE = 8
+  const themePaletteCache = new Map<string, NativeThemePalette>()
+  const MAX_HIGHLIGHT_CACHE = 12
   const MAX_CACHED_HIGHLIGHT_SPANS = 8_000
+  /** 超过该长度的文本高亮 span 数往往超过缓存上限；跳过 QuickJS 逐字符哈希避免大文件切换白跑数百万次循环。 */
+  const MAX_HIGHLIGHT_CACHE_TEXT_LEN = 128 * 1024
+  const EMPTY_EVENTS: NativeEvent[] = []
 
   function highlightKeyHash(text: string): string {
     let hash = 0x811c9dc5
@@ -321,6 +331,34 @@ export function createGateway(binding: NativeBinding) {
       hash = Math.imul(hash, 0x01000193)
     }
     return `${text.length}:${(hash >>> 0).toString(16)}`
+  }
+
+  function buildCodeHighlightCacheKey(
+    language: string,
+    schemeId: string,
+    appearance: ResolvedTheme,
+    text: string
+  ): string | null {
+    if (schemeId.startsWith('custom:') || text.length > MAX_HIGHLIGHT_CACHE_TEXT_LEN) return null
+    return `code|${language}|${schemeId}|${appearance}|${highlightKeyHash(text)}`
+  }
+
+  function buildDiffHighlightCacheKey(
+    language: string,
+    schemeId: string,
+    appearance: ResolvedTheme,
+    input: { oldText?: string; newText?: string; patch?: string }
+  ): string | null {
+    if (schemeId.startsWith('custom:')) return null
+    if (input.oldText !== undefined || input.newText !== undefined) {
+      const oldLen = input.oldText?.length ?? 0
+      const newLen = input.newText?.length ?? 0
+      if (oldLen + newLen > MAX_HIGHLIGHT_CACHE_TEXT_LEN) return null
+      return `diff|${language}|${schemeId}|${appearance}|full:${highlightKeyHash(input.oldText ?? '')}:${highlightKeyHash(input.newText ?? '')}`
+    }
+    const patchText = input.patch ?? ''
+    if (patchText.length > MAX_HIGHLIGHT_CACHE_TEXT_LEN) return null
+    return `diff|${language}|${schemeId}|${appearance}|patch:${highlightKeyHash(patchText)}`
   }
 
   function readHighlightCache(key: string): NativeHighlightOutput | null | undefined {
@@ -350,19 +388,22 @@ export function createGateway(binding: NativeBinding) {
   ): Promise<NativeResult> {
     if (!confirmed && requiresConfirmation({ command, args })) throw new ReaderError('native_confirmation_required')
     const action = { command, args }
-    // 只读操作允许按完整参数合并。在途表中永远不记录写操作，尤其是登录令牌。
-    const key = nativePolicy[command] === 'read' ? JSON.stringify(action) : null
-    const previous = key ? flights.get(key) : undefined
+    // 只读操作允许按完整参数合并；复用同一次 action 序列化结果，避免只读 IPC 两次 JSON.stringify。
+    const actionJson = nativePolicy[command] === 'read' ? JSON.stringify(action) : null
+    const previous = actionJson ? flights.get(actionJson) : undefined
     if (previous) return previous
     const requestId = 'native-' + Date.now() + '-' + ++nextRequest
     // 进度流使用真实请求号，后台读取同一仓库时不会覆盖正在执行的写入进度。
     started?.(requestId)
-    const pending = receive<unknown>(binding.execute(JSON.stringify({ requestId, confirmed, action }))).then(resultOf)
-    if (key) flights.set(key, pending)
+    const requestJson = actionJson
+      ? `{"requestId":${JSON.stringify(requestId)},"confirmed":${confirmed ? 'true' : 'false'},"action":${actionJson}}`
+      : JSON.stringify({ requestId, confirmed, action })
+    const pending = receive<unknown>(binding.execute(requestJson)).then(resultOf)
+    if (actionJson) flights.set(actionJson, pending)
     try {
       return await pending
     } finally {
-      if (key && flights.get(key) === pending) flights.delete(key)
+      if (actionJson && flights.get(actionJson) === pending) flights.delete(actionJson)
     }
   }
 
@@ -492,8 +533,10 @@ export function createGateway(binding: NativeBinding) {
     return parseFileHistory(events)
   }
   function drain(): NativeEvent[] {
-    const entries: unknown = JSON.parse(binding.events())
-    return Array.isArray(entries) ? (entries as NativeEvent[]) : []
+    const raw = binding.events()
+    if (!raw || raw === '[]') return EMPTY_EVENTS
+    const entries: unknown = JSON.parse(raw)
+    return Array.isArray(entries) ? (entries as NativeEvent[]) : EMPTY_EVENTS
   }
   // 同一批前后两侧必须顺序进入 Rust 的单文件通道。否则后到的请求可能淘汰前一侧。
   let previewTail: Promise<unknown> = Promise.resolve()
@@ -592,6 +635,15 @@ export function createGateway(binding: NativeBinding) {
       }
     }
   }
+  function peekHighlightCode(
+    language: string,
+    schemeId: string,
+    appearance: ResolvedTheme,
+    text: string
+  ): NativeHighlightOutput | null | undefined {
+    const cacheKey = buildCodeHighlightCacheKey(language, schemeId, appearance, text)
+    return cacheKey ? readHighlightCache(cacheKey) : undefined
+  }
   async function highlightCode(
     language: string,
     schemeId: string,
@@ -599,9 +651,9 @@ export function createGateway(binding: NativeBinding) {
     text: string
   ): Promise<NativeHighlightOutput | null> {
     if (!binding.highlightCode) return null
-    const cacheKey = `code|${language}|${schemeId}|${appearance}|${highlightKeyHash(text)}`
-    // 自定义主题允许热重载，跳过进程缓存；内置主题结果确定，命中 LRU 零 IPC。
-    if (!schemeId.startsWith('custom:')) {
+    // 先判断是否允许缓存（跳过自定义热重载主题与超大文本），避免白跑数百万次 QuickJS 哈希循环。
+    const cacheKey = buildCodeHighlightCacheKey(language, schemeId, appearance, text)
+    if (cacheKey) {
       const cached = readHighlightCache(cacheKey)
       if (cached !== undefined) return cached
     }
@@ -610,11 +662,23 @@ export function createGateway(binding: NativeBinding) {
         const raw = await binding.highlightCode!(language, schemeId, appearance, text)
         return JSON.parse(raw) as NativeHighlightOutput
       })
-      if (!schemeId.startsWith('custom:')) writeHighlightCache(cacheKey, result)
+      if (result?.palette && !schemeId.startsWith('custom:')) {
+        themePaletteCache.set(`${schemeId}|${appearance}`, result.palette)
+      }
+      if (cacheKey) writeHighlightCache(cacheKey, result)
       return result
     } catch {
       return null
     }
+  }
+  function peekHighlightDiff(
+    language: string,
+    schemeId: string,
+    appearance: ResolvedTheme,
+    input: { oldText?: string; newText?: string; patch?: string }
+  ): NativeHighlightOutput | null | undefined {
+    const cacheKey = buildDiffHighlightCacheKey(language, schemeId, appearance, input)
+    return cacheKey ? readHighlightCache(cacheKey) : undefined
   }
   async function highlightDiff(
     language: string,
@@ -623,12 +687,8 @@ export function createGateway(binding: NativeBinding) {
     input: { oldText?: string; newText?: string; patch?: string }
   ): Promise<NativeHighlightOutput | null> {
     if (!binding.highlightDiff) return null
-    const payloadSig =
-      input.oldText !== undefined || input.newText !== undefined
-        ? `full:${highlightKeyHash(input.oldText ?? '')}:${highlightKeyHash(input.newText ?? '')}`
-        : `patch:${highlightKeyHash(input.patch ?? '')}`
-    const cacheKey = `diff|${language}|${schemeId}|${appearance}|${payloadSig}`
-    if (!schemeId.startsWith('custom:')) {
+    const cacheKey = buildDiffHighlightCacheKey(language, schemeId, appearance, input)
+    if (cacheKey) {
       const cached = readHighlightCache(cacheKey)
       if (cached !== undefined) return cached
     }
@@ -644,22 +704,45 @@ export function createGateway(binding: NativeBinding) {
         )
         return JSON.parse(raw) as NativeHighlightOutput
       })
-      if (!schemeId.startsWith('custom:')) writeHighlightCache(cacheKey, result)
+      if (result?.palette && !schemeId.startsWith('custom:')) {
+        themePaletteCache.set(`${schemeId}|${appearance}`, result.palette)
+      }
+      if (cacheKey) writeHighlightCache(cacheKey, result)
       return result
     } catch {
       return null
     }
   }
+  function peekThemePalette(schemeId: string, appearance: ResolvedTheme): NativeThemePalette | null {
+    if (schemeId.startsWith('custom:')) return null
+    return themePaletteCache.get(`${schemeId}|${appearance}`) ?? null
+  }
   async function themePalette(schemeId: string, appearance: ResolvedTheme): Promise<NativeThemePalette | null> {
     if (!binding.themePalette) return null
+    const cacheKey = schemeId.startsWith('custom:') ? null : `${schemeId}|${appearance}`
+    if (cacheKey) {
+      const hit = themePaletteCache.get(cacheKey)
+      if (hit) return hit
+    }
     try {
-      return JSON.parse(await binding.themePalette(schemeId, appearance)) as NativeThemePalette
+      const palette = JSON.parse(await binding.themePalette(schemeId, appearance)) as NativeThemePalette
+      if (cacheKey) themePaletteCache.set(cacheKey, palette)
+      return palette
     } catch {
       return null
     }
   }
-  async function releaseRepository(root: string): Promise<void> {
-    highlightCache.clear()
+  function cancelReadQueues() {
+    patchQueue.cancelPending()
+    contentsQueue.cancelPending()
+    highlightCodeQueue.cancelPending()
+    highlightDiffQueue.cancelPending()
+  }
+  async function releaseRepository(root: string, clearHighlights = false): Promise<void> {
+    if (clearHighlights) {
+      highlightCache.clear()
+      cancelReadQueues()
+    }
     if (!root || !binding.releaseRepository) return
     try {
       await binding.releaseRepository(root)
@@ -688,10 +771,14 @@ export function createGateway(binding: NativeBinding) {
     device,
     dependencies,
     openModel,
-    releaseRepository,
+    peekHighlightCode,
     highlightCode,
+    peekHighlightDiff,
     highlightDiff,
+    peekThemePalette,
     themePalette,
+    cancelReadQueues,
+    releaseRepository,
     listColorSchemes,
     importColorScheme,
     deleteColorScheme,

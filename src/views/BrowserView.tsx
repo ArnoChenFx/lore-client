@@ -1,4 +1,17 @@
-import { List, Scroll, Text, View, computed, signal, token, effect, cleanup, type ListRef, type ViewRef } from 'nsh'
+import {
+  List,
+  Scroll,
+  Text,
+  View,
+  computed,
+  signal,
+  token,
+  effect,
+  cleanup,
+  type ListRef,
+  type ScrollRef,
+  type ViewRef
+} from 'nsh'
 import { TextView } from 'nsh/base'
 
 import { failure, type MenuAnchor } from '../app/desk'
@@ -61,10 +74,36 @@ export function BrowserView(p: { ui: UI }) {
   const { ui } = p
   const { desk, t, word, gateway, command } = ui
   const filter = signal(''),
+    debouncedFilter = signal(''),
     selectedPath = signal(''),
     focused = signal('')
+  let filterTimer: ReturnType<typeof setTimeout> | undefined
+  cleanup(() => {
+    if (filterTimer !== undefined) clearTimeout(filterTimer)
+  })
   const expanded = signal(new Set<string>())
   const directories = signal(new Map<string, WorkspaceDirectoryEntry[]>())
+  // 基于已加载目录的未筛选条目总数决定是否防抖，避免窄筛选结果下关闭防抖导致输入抖动。
+  const totalLoadedEntries = computed(() => {
+    let total = 0
+    for (const entries of directories().values()) total += entries.length
+    return total
+  })
+  function setFilter(value: string) {
+    filter.set(value)
+    if (filterTimer !== undefined) {
+      clearTimeout(filterTimer)
+      filterTimer = undefined
+    }
+    if (totalLoadedEntries() <= 300 || !value.trim()) {
+      debouncedFilter.set(value)
+      return
+    }
+    filterTimer = setTimeout(() => {
+      filterTimer = undefined
+      debouncedFilter.set(value)
+    }, 90)
+  }
   const errors = signal(new Set<string>())
   const loading = signal(new Set<string>())
   const list = signal<ListRef | null>(null)
@@ -181,7 +220,8 @@ export function BrowserView(p: { ui: UI }) {
           return null
         }
       }
-      loading.set(new Set(['']))
+      // 仅首次空目录加载时进入 loading 态；后台刷新期间保留现有目录视图与刷新按钮状态，避免按钮闪烁。
+      if (old.size === 0) loading.set(new Set(['']))
       const rootEntries = await readBatch('')
       if (version !== generation) return
       if (!rootEntries || nextErrors.has('')) {
@@ -190,17 +230,27 @@ export function BrowserView(p: { ui: UI }) {
         return
       }
       const kept = new Map<string, WorkspaceDirectoryEntry[]>([['', rootEntries]])
+      const collectDirPaths = (entries: WorkspaceDirectoryEntry[]) => {
+        const set = new Set<string>()
+        for (const child of entries) if (child.kind === 'directory') set.add(child.path)
+        return set
+      }
+      const keptDirSets = new Map<string, Set<string>>([['', collectDirPaths(rootEntries)]])
       for (const depth of depths) {
         if (version !== generation) return
         const validPaths = (openByDepth.get(depth) ?? []).filter((path) => {
-          const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
-          return kept.get(parent)?.some((child) => child.kind === 'directory' && child.path === path)
+          const slash = path.lastIndexOf('/')
+          const parent = slash >= 0 ? path.slice(0, slash) : ''
+          return keptDirSets.get(parent)?.has(path) ?? false
         })
         if (!validPaths.length) continue
         const results = await Promise.all(validPaths.map(async (path) => [path, await readBatch(path)] as const))
         if (version !== generation) return
         for (const [path, entries] of results) {
-          if (entries && !nextErrors.has(path)) kept.set(path, entries)
+          if (entries && !nextErrors.has(path)) {
+            kept.set(path, entries)
+            keptDirSets.set(path, collectDirPaths(entries))
+          }
         }
       }
       // 刷新时仍被选中的文件即使位于折叠目录，也要重新获取其父目录的数据。
@@ -221,9 +271,9 @@ export function BrowserView(p: { ui: UI }) {
     })
   })
   const matchedPaths = computed(() => {
-    const term = filter().trim()
+    const term = debouncedFilter().trim()
     if (!term) return null
-    return matchingWorkspacePaths(term, Object.fromEntries(directories()), index())
+    return matchingWorkspacePaths(term, directories(), index())
   })
   const rows = computed(() => {
     const out: Row[] = []
@@ -299,6 +349,7 @@ export function BrowserView(p: { ui: UI }) {
   }
   const fileMenuAnchor = signal<ViewRef | null>(null)
   const markdownRendered = signal(true)
+  const markdownScrollRef = signal<ScrollRef | null>(null)
   function keypress(key: string) {
     const items = rows()
     const i = items.findIndex((item) => item.entry.path === focused())
@@ -387,6 +438,23 @@ export function BrowserView(p: { ui: UI }) {
     }
   )
   const shownPreview = computed(() => previewQuery.value() ?? null)
+  // 仅当实际呈现的 Markdown 预览切换到新文档时复位滚动条，避免异步加载新文件期间提前滚动旧文档。
+  let lastMarkdownPath = ''
+  effect(() => {
+    const shown = shownPreview()
+    const rendered = markdownRendered()
+    const scroll = markdownScrollRef()
+    const currentPath =
+      shown?.kind === 'text' && rendered && isMarkdownFilePath(shown.file.entry.path) ? shown.file.entry.path : ''
+    if (!scroll || !currentPath) {
+      if (!currentPath) lastMarkdownPath = ''
+      return
+    }
+    if (lastMarkdownPath && lastMarkdownPath !== currentPath) {
+      scroll.scrollTo({ x: 0, y: 0, animated: false })
+    }
+    lastMarkdownPath = currentPath
+  })
   return (
     <Split
       ui={ui}
@@ -407,7 +475,7 @@ export function BrowserView(p: { ui: UI }) {
               ui={ui}
               label={t('filterLoadedWorkspaceFiles')}
               value={filter()}
-              change={(v) => filter.set(v)}
+              change={setFilter}
             />
             <Tool
               id="refresh-directory"
@@ -444,6 +512,10 @@ export function BrowserView(p: { ui: UI }) {
             onKeyDown={(e) => keypress(e.key)}
           >
             {(row) => {
+              const rowPath = () => row().entry.path
+              const isSelected = computed(() => path() === rowPath())
+              const isFocused = computed(() => focused() === rowPath())
+              const isExpanded = computed(() => row().entry.kind === 'directory' && expanded().has(rowPath()))
               const state = () => rowTracking(row())
               const isLocal = () => state() === 'local'
               const nameTone = (): Tone => {
@@ -454,25 +526,21 @@ export function BrowserView(p: { ui: UI }) {
               }
               return (
                 <View
-                  testID={'entry-' + row().entry.path}
+                  testID={'entry-' + rowPath()}
                   role="button"
                   focusable
                   accessibilityLabel={row().entry.name}
                   tooltip={<Hint text={rowTooltip(row())} />}
                   accessibilityState={
-                    row().entry.kind === 'directory'
-                      ? { expanded: expanded().has(row().entry.path) }
-                      : { selected: path() === row().entry.path }
+                    row().entry.kind === 'directory' ? { expanded: isExpanded() } : { selected: isSelected() }
                   }
                   class="gap-2 flex-row items-center"
                   style={{
                     height: 26,
                     paddingLeft: 10 + row().depth * 16,
                     paddingRight: 11,
-                    opacity: isLocal() && path() !== row().entry.path ? 0.78 : 1,
-                    backgroundColor: token(
-                      path() === row().entry.path ? 'chosen' : focused() === row().entry.path ? 'hover' : 'background'
-                    )
+                    opacity: isLocal() && !isSelected() ? 0.78 : 1,
+                    backgroundColor: token(isSelected() ? 'chosen' : isFocused() ? 'hover' : 'background')
                   }}
                   onPress={(e) => select(row(), e.clickCount === 2)}
                   onContextMenu={(e) => menu(row(), e.pagePosition)}
@@ -484,7 +552,7 @@ export function BrowserView(p: { ui: UI }) {
                     else={
                       <View style={{ paddingLeft: 18 }}>
                         <Icon
-                          name={fileIconForPath(row().entry.path)}
+                          name={fileIconForPath(rowPath())}
                           tone={isLocal() ? 'faint' : 'muted-foreground'}
                           size={13}
                         />
@@ -492,12 +560,12 @@ export function BrowserView(p: { ui: UI }) {
                     }
                   >
                     <Icon
-                      name={expanded().has(row().entry.path) ? 'chevron-down' : 'chevron-right'}
+                      name={isExpanded() ? 'chevron-down' : 'chevron-right'}
                       tone={isLocal() ? 'faint' : 'muted-foreground'}
                       size={11}
                     />
                     <Icon
-                      name={expanded().has(row().entry.path) ? 'folder-open' : 'folder'}
+                      name={isExpanded() ? 'folder-open' : 'folder'}
                       tone={isLocal() ? 'faint' : 'muted-foreground'}
                     />
                   </If>
@@ -505,7 +573,7 @@ export function BrowserView(p: { ui: UI }) {
                     style={{
                       flex: 1,
                       fontSize: 13,
-                      fontWeight: path() === row().entry.path ? '600' : '400',
+                      fontWeight: isSelected() ? '600' : '400',
                       numberOfLines: 1,
                       color: token(nameTone())
                     }}
@@ -749,6 +817,7 @@ export function BrowserView(p: { ui: UI }) {
                         }
                       >
                         <Scroll
+                          ref={(node) => markdownScrollRef.set(node)}
                           style={{ flex: 1, backgroundColor: token('panel') }}
                           contentStyle={{ paddingHorizontal: 24, paddingVertical: 18 }}
                         >

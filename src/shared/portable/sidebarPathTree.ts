@@ -8,10 +8,58 @@ const ENGLISH_NAME_COLLATOR = new Intl.Collator('en-US', {
   sensitivity: 'base'
 })
 
+/**
+ * 在模块加载时用同一个 `en-US` Collator 为可见 ASCII（32..126）一次性建主权表：
+ * 万级文件树排序免去数十万次跨 ICU 边界调用，遇到控制字符或非 ASCII 时回退到 Collator。
+ */
+const ASCII_PRIMARY_RANK = (() => {
+  const table = new Uint8Array(128)
+  const chars = Array.from({ length: 95 }, (_, index) => index + 32)
+  chars.sort((a, b) => ENGLISH_NAME_COLLATOR.compare(String.fromCharCode(a), String.fromCharCode(b)))
+  let rank = 1
+  for (let i = 0; i < chars.length; i += 1) {
+    if (
+      i > 0 &&
+      ENGLISH_NAME_COLLATOR.compare(String.fromCharCode(chars[i - 1]), String.fromCharCode(chars[i])) !== 0
+    ) {
+      rank += 1
+    }
+    table[chars[i]] = rank
+  }
+  return table
+})()
+
 export function compareEnglishNames(left: string, right: string): number {
-  const primaryOrder = ENGLISH_NAME_COLLATOR.compare(left, right)
-  if (primaryOrder !== 0) return primaryOrder
-  return left < right ? -1 : left > right ? 1 : 0
+  if (left === right) return 0
+  const leftLen = left.length
+  const rightLen = right.length
+  const minLen = leftLen < rightLen ? leftLen : rightLen
+
+  for (let i = 0; i < minLen; i += 1) {
+    const lc = left.charCodeAt(i)
+    const rc = right.charCodeAt(i)
+    if (lc < 32 || lc > 126 || rc < 32 || rc > 126) {
+      const primaryOrder = ENGLISH_NAME_COLLATOR.compare(left, right)
+      if (primaryOrder !== 0) return primaryOrder
+      return left < right ? -1 : 1
+    }
+    const lr = ASCII_PRIMARY_RANK[lc]
+    const rr = ASCII_PRIMARY_RANK[rc]
+    if (lr !== rr) return lr - rr
+  }
+
+  // 若公共前缀完全等价，检查更长一侧剩余首字符是否超出可见 ASCII；否则按长度即可定主序。
+  if (leftLen !== rightLen) {
+    const tailCode = leftLen > rightLen ? left.charCodeAt(minLen) : right.charCodeAt(minLen)
+    if (tailCode < 32 || tailCode > 126) {
+      const primaryOrder = ENGLISH_NAME_COLLATOR.compare(left, right)
+      if (primaryOrder !== 0) return primaryOrder
+      return left < right ? -1 : 1
+    }
+    return leftLen - rightLen
+  }
+
+  return left < right ? -1 : 1
 }
 
 export interface SidebarPathTreeLeaf<T> {
@@ -50,34 +98,43 @@ function createMutableFolder<T>(name: string, path: string): MutablePathFolder<T
   }
 }
 
-/**
- * 把可安全解释的斜杠名称拆成路径段。
- *
- * Lore DTO 保留真实名称；若遇到前导、尾随或连续斜杠，前端不擅自清洗或合并空段，
- * 而是把整个名称作为普通叶子显示，保证菜单动作仍指向原始 Lore 对象。
- */
-function splitObjectPath(name: string): string[] {
-  const segments = name.split('/')
-  return segments.length > 1 && segments.every(Boolean) ? segments : [name]
+/** 判断斜杠路径是否可安全拆分（无前导/尾随/连续斜杠），免去无谓数组分配。 */
+function isSplittableObjectPath(name: string): boolean {
+  const len = name.length
+  if (len < 3) return false
+  if (name.charCodeAt(0) === 47 || name.charCodeAt(len - 1) === 47) return false
+  const firstSlash = name.indexOf('/')
+  return firstSlash > 0 && !name.includes('//', firstSlash)
 }
 
 function finalizeFolder<T>(folder: MutablePathFolder<T>): SidebarPathTreeNode<T>[] {
-  const folders: SidebarPathTreeFolder<T>[] = [...folder.folders.values()]
-    .sort((left, right) => compareEnglishNames(left.name, right.name))
-    .map((child) => ({
-      kind: 'folder',
-      name: child.name,
-      path: child.path,
-      children: finalizeFolder(child)
-    }))
+  const result: SidebarPathTreeNode<T>[] = []
+  if (folder.folders.size > 0) {
+    const childFolders = Array.from(folder.folders.values())
+    childFolders.sort((left, right) => compareEnglishNames(left.name, right.name))
+    for (let i = 0; i < childFolders.length; i += 1) {
+      const child = childFolders[i]
+      result.push({
+        kind: 'folder',
+        name: child.name,
+        path: child.path,
+        children: finalizeFolder(child)
+      })
+    }
+  }
 
-  const leaves = [...folder.leaves].sort((left, right) => {
-    const nameOrder = compareEnglishNames(left.name, right.name)
-    return nameOrder || compareEnglishNames(left.id, right.id)
-  })
+  if (folder.leaves.length > 1) {
+    folder.leaves.sort((left, right) => {
+      const nameOrder = compareEnglishNames(left.name, right.name)
+      return nameOrder || compareEnglishNames(left.id, right.id)
+    })
+  }
+  for (let i = 0; i < folder.leaves.length; i += 1) {
+    result.push(folder.leaves[i])
+  }
 
   // 文件夹和真实对象分开排序后再拼接，明确保证每一层都是“目录优先”。
-  return [...folders, ...leaves]
+  return result
 }
 
 /**
@@ -94,27 +151,41 @@ export function buildSidebarPathTree<T>(
 ): SidebarPathTreeNode<T>[] {
   const root = createMutableFolder<T>('', '')
 
-  for (const item of items) {
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
     const fullName = getName(item)
-    const segments = splitObjectPath(fullName)
-    let parent = root
+    if (!isSplittableObjectPath(fullName)) {
+      root.leaves.push({
+        kind: 'item',
+        name: fullName,
+        id: getId(item),
+        item
+      })
+      continue
+    }
 
-    for (const segment of segments.slice(0, -1)) {
-      const path = parent.path ? `${parent.path}/${segment}` : segment
+    let parent = root
+    let start = 0
+    while (true) {
+      const slash = fullName.indexOf('/', start)
+      if (slash === -1) {
+        parent.leaves.push({
+          kind: 'item',
+          name: fullName.slice(start),
+          id: getId(item),
+          item
+        })
+        break
+      }
+      const segment = fullName.slice(start, slash)
       let folder = parent.folders.get(segment)
       if (!folder) {
-        folder = createMutableFolder(segment, path)
+        folder = createMutableFolder(segment, fullName.slice(0, slash))
         parent.folders.set(segment, folder)
       }
       parent = folder
+      start = slash + 1
     }
-
-    parent.leaves.push({
-      kind: 'item',
-      name: segments.at(-1) ?? fullName,
-      id: getId(item),
-      item
-    })
   }
 
   return finalizeFolder(root)

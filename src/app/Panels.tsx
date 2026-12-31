@@ -44,15 +44,41 @@ import { ServerDialog } from './ServerDialog'
 function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
   const { desk, word, t, state, controller } = p.ui
   const query = signal('')
+  const debouncedQuery = signal('')
   const active = signal(0)
   const list = signal<ListRef | null>(null)
   const palette = p.mode === 'commands'
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  cleanup(() => {
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer)
+  })
   // 搜索输入框可能先消费 Esc 来结束编辑。只在该弹层存活时安装快捷键，
   // 避免依赖事件能跨原生对话框边界冒泡，关闭后其他输入框恢复默认处理。
   cleanup(keymap.bind('escape', () => desk.popup.set(null), { when: 'always', overFocused: true }))
   const placeholder = () => t(palette ? 'typeACommandOrSearchActions' : 'searchRevisionsBranchesOrFilePaths')
+  const applyQuery = (value: string) => {
+    query.set(value)
+    active.set(0)
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer)
+      debounceTimer = undefined
+    }
+    const ws = state().workspace
+    const largeRepo = !palette && (ws?.entries.length ?? 0) + (desk.status()?.changes.length ?? 0) > 300
+    if (!largeRepo || !value.trim()) {
+      debouncedQuery.set(value)
+      if (rows().length) list()?.scrollToIndex({ index: 0, viewPosition: 0, animated: false })
+      return
+    }
+    // 仅在大型仓库的全局搜索模式下启用短防抖，保证小仓库零延迟响应、大仓库连续输入不掉帧。
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined
+      debouncedQuery.set(value)
+      if (rows().length) list()?.scrollToIndex({ index: 0, viewPosition: 0, animated: false })
+    }, 90)
+  }
   const rows = computed(() => {
-    const term = query().trim().toLowerCase()
+    const term = (palette ? query() : debouncedQuery()).trim().toLowerCase()
     const items: { icon: Glyph; label: string; description: string; badge?: string; run: () => void }[] = []
     function add(icon: Glyph, label: string, description: string, run: () => void, badge?: string) {
       if (items.length >= 150 || (term && !(label + ' ' + description).toLowerCase().includes(term))) return
@@ -200,7 +226,17 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
     }
     return items
   })
+  const flushQuery = () => {
+    if (debounceTimer !== undefined) {
+      clearTimeout(debounceTimer)
+      debounceTimer = undefined
+    }
+    if (debouncedQuery() !== query()) {
+      debouncedQuery.set(query())
+    }
+  }
   function choose(index: number) {
+    flushQuery()
     const item = rows()[index]
     if (item) {
       desk.popup.set(null)
@@ -244,29 +280,12 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
             borderWidth: 0,
             placeholderColor: token('muted-foreground')
           }}
-          onChange={(e) => {
-            query.set(e.value)
-            active.set(0)
-            if (rows().length) list()?.scrollToIndex({ index: 0, viewPosition: 0, animated: false })
-          }}
+          onChange={(e) => applyQuery(e.value)}
           onSubmit={() => choose(active())}
         />
         <Tool id="close-panel" label={t('close')} icon="x" onPress={() => desk.popup.set(null)} />
       </View>
-      <If when={!rows().length}>
-        <View class="gap-2 p-6 flex-1 items-center justify-center">
-          <Icon name={palette ? 'command' : 'search'} size={24} tone="faint" />
-          <Text class="text-foreground text-xs font-semibold">
-            {!palette && !query().trim() ? t('enterAKeywordToStartSearching') : t('noMatchingResults')}
-          </Text>
-          <Text class="text-muted-foreground text-xs">
-            {!palette && !query().trim()
-              ? t('searchLimitedCurrentlyLoadedRepository_c907')
-              : t('tryTitleAuthorIdBranch_90ac')}
-          </Text>
-        </View>
-      </If>
-      <If when={rows().length > 0}>
+      <View class="flex-1">
         <List
           each={rows()}
           keyExtractor={(_, i) => String(i)}
@@ -276,61 +295,85 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
           estimatedItemSize={43}
           style={{ flex: 1, padding: 6 }}
         >
-          {(item, i) => (
-            <View
-              class="gap-2 px-2 flex-row items-center"
-              role="button"
-              testID={'find-' + i()}
-              focusable
-              accessibilityLabel={item().label}
-              onFocus={() => active.set(i())}
-              onMouseEnter={() => active.set(i())}
-              onPress={() => choose(i())}
-              style={{
-                height: 43,
-                borderRadius: 3,
-                backgroundColor: active() === i() ? token('accent') : 'transparent'
-              }}
-              focusVisibleStyle={{ backgroundColor: token('chosen') }}
-            >
+          {(item, i) => {
+            const isActive = computed(() => active() === i())
+            return (
               <View
+                class="gap-2 px-2 flex-row items-center"
+                role="button"
+                testID={'find-' + i()}
+                focusable
+                accessibilityLabel={item().label}
+                onFocus={() => active.set(i())}
+                onMouseEnter={() => active.set(i())}
+                onPress={() => choose(i())}
                 style={{
-                  width: 27,
-                  height: 27,
-                  borderWidth: 1,
-                  borderColor: token('border'),
+                  height: 43,
                   borderRadius: 3,
-                  backgroundColor: token('secondary'),
-                  justifyContent: 'center',
-                  alignItems: 'center'
+                  backgroundColor: isActive() ? token('accent') : 'transparent'
                 }}
+                focusVisibleStyle={{ backgroundColor: token('chosen') }}
               >
-                <Icon name={item().icon} tone={active() === i() ? 'foreground' : 'muted-foreground'} />
-              </View>
-              <View class="gap-1 flex-1">
-                <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
-                  {item().label}
-                </Text>
-                <Text
-                  style={{ fontSize: 10, numberOfLines: 1, textOverflow: 'ellipsis', color: token('muted-foreground') }}
+                <View
+                  style={{
+                    width: 27,
+                    height: 27,
+                    borderWidth: 1,
+                    borderColor: token('border'),
+                    borderRadius: 3,
+                    backgroundColor: token('secondary'),
+                    justifyContent: 'center',
+                    alignItems: 'center'
+                  }}
                 >
-                  {item().description}
-                </Text>
-              </View>
-              <If when={item().badge}>
-                {(badgeText) => (
-                  <Text style={{ fontSize: 10, color: token('muted-foreground'), paddingHorizontal: 6 }}>
-                    {badgeText()}
+                  <Icon name={item().icon} tone={isActive() ? 'foreground' : 'muted-foreground'} />
+                </View>
+                <View class="gap-1 flex-1">
+                  <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                    {item().label}
                   </Text>
-                )}
-              </If>
-              <If when={i() === active()}>
-                <Icon name="corner-down-left" tone="muted-foreground" size={13} />
-              </If>
-            </View>
-          )}
+                  <Text
+                    style={{
+                      fontSize: 10,
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis',
+                      color: token('muted-foreground')
+                    }}
+                  >
+                    {item().description}
+                  </Text>
+                </View>
+                <If when={item().badge}>
+                  {(badgeText) => (
+                    <Text style={{ fontSize: 10, color: token('muted-foreground'), paddingHorizontal: 6 }}>
+                      {badgeText()}
+                    </Text>
+                  )}
+                </If>
+                <If when={isActive()}>
+                  <Icon name="corner-down-left" tone="muted-foreground" size={13} />
+                </If>
+              </View>
+            )
+          }}
         </List>
-      </If>
+        <If when={!rows().length && (palette || query() === debouncedQuery())}>
+          <View
+            class="gap-2 p-6 items-center justify-center"
+            style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }}
+          >
+            <Icon name={palette ? 'command' : 'search'} size={24} tone="faint" />
+            <Text class="text-foreground text-xs font-semibold">
+              {!palette && !debouncedQuery().trim() ? t('enterAKeywordToStartSearching') : t('noMatchingResults')}
+            </Text>
+            <Text class="text-muted-foreground text-xs">
+              {!palette && !debouncedQuery().trim()
+                ? t('searchLimitedCurrentlyLoadedRepository_c907')
+                : t('tryTitleAuthorIdBranch_90ac')}
+            </Text>
+          </View>
+        </If>
+      </View>
       <View
         class="px-3 gap-1 flex-row items-center"
         style={{ height: 30, borderTopWidth: 1, borderColor: token('border') }}
@@ -475,13 +518,13 @@ function Body(p: { ui: UI; panel: Popup }) {
           }
         >
           <Scroll style={{ flex: 1 }} contentStyle={{ gap: 4 }}>
-            <Each of={desk.history()} key="index">
+            <Each of={desk.history()} key={(item) => item.id}>
               {(item) => {
-                const icon = phaseIcon(item().phase)
+                const icon = () => phaseIcon(item().phase)
                 return (
                   <View class="border-border gap-1 py-2 border-b">
                     <View class="gap-2 flex-row items-center">
-                      <Icon name={icon.name} size={14} tone={icon.tone} />
+                      <Icon name={icon().name} size={14} tone={icon().tone} />
                       <Text class="text-foreground text-xs font-semibold flex-1">{command(item().command)}</Text>
                       <Text class="text-muted-foreground text-xs">{word(item().phase)}</Text>
                       <Text style={{ fontSize: 10, color: token('faint'), fontFamily: 'monospace' }}>
@@ -590,7 +633,6 @@ interface PanelChrome {
 /** 统一描述每种弹层的标题、尺寸、头部风格与内边距，避免在 JSX 中散落多层三元表达式。 */
 function describePanel(ui: UI, panel: Popup): PanelChrome {
   const { desk, word, command, t, fmt, updater } = ui
-  const hasUpdateNotes = Boolean(updater.state().update?.notes?.trim())
 
   if (panel.kind === 'commands' || panel.kind === 'search') {
     return {
@@ -752,7 +794,8 @@ function describePanel(ui: UI, panel: Popup): PanelChrome {
         eyebrow: word('about').toUpperCase(),
         flushBody: true
       }
-    case 'update':
+    case 'update': {
+      const hasUpdateNotes = Boolean(updater.state().update?.notes?.trim())
       return {
         title: updater.state().update ? t('applicationUpdateAvailable') : t('applicationUpdates'),
         width: 520,
@@ -763,6 +806,7 @@ function describePanel(ui: UI, panel: Popup): PanelChrome {
         eyebrow: t('updateSectionLabel').toUpperCase(),
         flushBody: true
       }
+    }
   }
 }
 
@@ -779,7 +823,7 @@ export function Panels(p: { ui: UI }) {
     <View style={{ width: 0, height: 0 }}>
       <Each of={panels()}>
         {(panel) => {
-          const chrome = () => describePanel(p.ui, panel())
+          const chrome = computed(() => describePanel(p.ui, panel()))
           return (
             <If
               when={pointerPanel(panel())}

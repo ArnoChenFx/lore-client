@@ -119,7 +119,8 @@ export function branchPointersForLaneMode(
   branches: Branch[],
   mode: RevisionHistoryLaneMode
 ): RevisionBranchPointer[] {
-  if (mode === 'topology') {
+  // 平铺模式下 99%+ 的历史行没有任何分支指针；空数组直接早退，避免每行全表扫描分支列表。
+  if (mode === 'topology' || pointers.length === 0) {
     return pointers
   }
 

@@ -1,5 +1,5 @@
 import i18next from 'i18next'
-import { Image, Text, View, cleanup, computed, locale, setColorScheme, signal, token } from 'nsh'
+import { Image, Text, View, cleanup, computed, effect, locale, setColorScheme, signal, token } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import { currentWindow, FileDialog, windowState } from 'nsh/desktop'
 
@@ -45,6 +45,26 @@ const busyKeys = {
   files: 'loadingTheCommittedFileTree',
   diff: 'nativePendingDiff'
 } as const
+
+/** 静态映射特殊错误码到多语言词条，避免每次渲染重复构造临时 Map。 */
+const SPECIAL_ERROR_WORDS = new Map<string, Word>(
+  Object.entries({
+    commit_identity_missing: 'identityRequired',
+    native_conflict_active: 'conflicting',
+    native_protected: 'protected',
+    native_drift: 'stale',
+    nothing_staged: 'requiresStage',
+    native_invalid_request: 'invalidRequest',
+    native_confirmation_required: 'expected',
+    native_publish_create: 'publishCreateFailed',
+    native_publish_config: 'publishConfigFailed',
+    native_publish_push: 'publishPushFailed',
+    no_remote: 'noRemote',
+    native_no_feed: 'noFeed',
+    conflict_markers_present: 'conflictMarker',
+    native_external_failed: 'openError'
+  } as const)
+)
 
 export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: Gateway; updater?: UpdaterAdapter }) {
   const state = signal(initialReaderState)
@@ -129,29 +149,28 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   let mounted = true
   let lastFocusScanAt = 0
   let stopFocusWatch: (() => void) | undefined
-  try {
-    stopFocusWatch = currentWindow().on('focusChange', (event) => {
-      if (!mounted || !event.focused) return
-      const now = Date.now()
-      if (now - lastFocusScanAt < 400) return
-      lastFocusScanAt = now
-      void desk.scanQuiet({ forceReloadPreview: true })
-    })
-  } catch {
-    // 无头测试或非桌面宿主没有原生窗口句柄，跳过窗口焦点监听。
-  }
-  // 可见窗口按工作区规模与上次扫描耗时自适应轮询：聚焦与并排可见终端时均可感知外部 CLI 提交与磁盘变更，
-  // 最小化或隐藏时停止轮询，同时避免上万变更仓库的高频后台全扫与用户暂存争抢同一仓库锁。
+  // 可见窗口按工作区规模与上次扫描耗时自适应轮询：聚焦与并排可见终端时均可感知外部 CLI 提交与磁盘变更；
+  // 欢迎页、关闭自动监视时完全停用定时器，最小化/隐藏时降频休眠，重新聚焦后立即恢复响应。
+  const pollingEnabled = computed(() => Boolean(root()) && options().watch !== false)
   let workspacePollTimer: ReturnType<typeof setTimeout> | undefined
+  const clearWorkspacePoll = () => {
+    if (workspacePollTimer !== undefined) {
+      clearTimeout(workspacePollTimer)
+      workspacePollTimer = undefined
+    }
+  }
   const scheduleWorkspacePoll = () => {
-    if (!mounted) return
+    clearWorkspacePoll()
+    if (!mounted || !pollingEnabled()) return
     const currentWin = windowState()
-    const interval = desk.pollIntervalMs(Boolean(currentWin?.focused))
+    const visible = Boolean(currentWin && (currentWin.focused || (currentWin.visible && !currentWin.minimized)))
+    const interval = visible ? desk.pollIntervalMs(Boolean(currentWin?.focused)) : 30000
     workspacePollTimer = setTimeout(() => {
+      workspacePollTimer = undefined
       void (async () => {
         try {
           const win = windowState()
-          if (mounted && win && (win.focused || (win.visible && !win.minimized)) && options().watch !== false) {
+          if (mounted && pollingEnabled() && win && (win.focused || (win.visible && !win.minimized))) {
             await desk.scanQuiet()
           }
         } finally {
@@ -160,10 +179,32 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
       })()
     }, interval)
   }
-  scheduleWorkspacePoll()
+  effect(() => {
+    if (pollingEnabled()) {
+      // 在微任务中启动定时器，避免该 effect 追踪 scheduleWorkspacePoll 内部读取的 windowState() / desk.status() / desk.tab()。
+      queueMicrotask(() => {
+        if (mounted && pollingEnabled()) scheduleWorkspacePoll()
+      })
+    } else {
+      clearWorkspacePoll()
+    }
+  })
+  try {
+    stopFocusWatch = currentWindow().on('focusChange', (event) => {
+      if (!mounted) return
+      if (pollingEnabled()) scheduleWorkspacePoll()
+      if (!event.focused) return
+      const now = Date.now()
+      if (now - lastFocusScanAt < 400) return
+      lastFocusScanAt = now
+      void desk.scanQuiet({ forceReloadPreview: true })
+    })
+  } catch {
+    // 无头测试或非桌面宿主没有原生窗口句柄，跳过窗口焦点监听。
+  }
   cleanup(() => {
     mounted = false
-    if (workspacePollTimer) clearTimeout(workspacePollTimer)
+    clearWorkspacePoll()
     stopFocusWatch?.()
     updaterController.dispose()
     desk.dispose()
@@ -183,25 +224,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
   const error = () => desk.error() || state().error || state().prefsError || ''
   const errorText = () => {
     const code = error()
-    const special = new Map<string, Word>(
-      Object.entries({
-        commit_identity_missing: 'identityRequired',
-        native_conflict_active: 'conflicting',
-        native_protected: 'protected',
-        native_drift: 'stale',
-        nothing_staged: 'requiresStage',
-        native_invalid_request: 'invalidRequest',
-        native_confirmation_required: 'expected',
-        native_publish_create: 'publishCreateFailed',
-        native_publish_config: 'publishConfigFailed',
-        native_publish_push: 'publishPushFailed',
-        no_remote: 'noRemote',
-        native_no_feed: 'noFeed',
-        conflict_markers_present: 'conflictMarker',
-        native_external_failed: 'openError'
-      } as const)
-    )
-    const key = special.get(code)
+    const key = SPECIAL_ERROR_WORDS.get(code)
     const description = key ? word(key) : code === 'native_choose_failed' ? t('nativeChooseFailed') : t(reason(code))
     return tr.t('status.nativeFailure', { lng: language(), reason: description, code })
   }

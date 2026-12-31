@@ -1,4 +1,4 @@
-import { AudioPlayer, Canvas, Image, Scroll, Text, View, cleanup, computed, effect, signal, token } from 'nsh'
+import { AudioPlayer, Canvas, Image, Scroll, Text, View, batch, cleanup, computed, effect, signal, token } from 'nsh'
 import {
   DataTable,
   DiffView,
@@ -247,8 +247,10 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
     }
     presentFrame(image)
   })
+  let resizeTimer: ReturnType<typeof setTimeout> | undefined
   cleanup(() => {
     mounted = false
+    if (resizeTimer !== undefined) clearTimeout(resizeTimer)
     pendingSlot = null
     pendingSrc = ''
     queuedSrc = null
@@ -262,7 +264,7 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
     if (size <= 0) return
     model.request(yaw(), pitch(), zoom(), size, wire())
   })
-  const last = signal<{ x: number; y: number } | null>(null)
+  let lastPointer: { x: number; y: number } | null = null
   return (
     <View class="flex-1">
       <View
@@ -270,25 +272,46 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
         testID="model-canvas"
         onLayout={(e) => {
           const next = Math.round(Math.min(1280, e.bounds.size.width, e.bounds.size.height))
-          if (next > 0 && next !== side()) side.set(next)
-        }}
-        onMouseMove={(e) => {
-          if (!e.pressedButton) {
-            last.set(null)
+          if (next <= 0) return
+          if (resizeTimer !== undefined) {
+            clearTimeout(resizeTimer)
+            resizeTimer = undefined
+          }
+          if (next === side()) return
+          // 首帧立即生效；拖拽分隔条调整面板尺寸时短防抖，避免逐像素触发软件光栅重绘。
+          if (side() === 0) {
+            side.set(next)
             return
           }
-          const previous = last()
-          if (previous) {
-            yaw.set(yaw() + (e.position.x - previous.x) / 100)
-            pitch.set(Math.max(-1.45, Math.min(1.45, pitch() + (e.position.y - previous.y) / 100)))
+          resizeTimer = setTimeout(() => {
+            resizeTimer = undefined
+            if (mounted && next !== side()) side.set(next)
+          }, 80)
+        }}
+        onStartShouldSetResponder={() => true}
+        onResponderTerminationRequest={() => false}
+        onResponderGrant={(e) => {
+          lastPointer = { x: e.pageX, y: e.pageY }
+          return true
+        }}
+        onResponderMove={(e) => {
+          if (lastPointer) {
+            const dx = e.pageX - lastPointer.x
+            const dy = e.pageY - lastPointer.y
+            if (dx !== 0 || dy !== 0) {
+              batch(() => {
+                yaw.set(yaw() + dx / 100)
+                pitch.set(Math.max(-1.45, Math.min(1.45, pitch() + dy / 100)))
+              })
+            }
           }
-          last.set(e.position)
+          lastPointer = { x: e.pageX, y: e.pageY }
         }}
-        onMouseUp={() => {
-          last.set(null)
+        onResponderRelease={() => {
+          lastPointer = null
         }}
-        onMouseLeave={() => {
-          last.set(null)
+        onResponderTerminate={() => {
+          lastPointer = null
         }}
         onWheel={(e) => {
           const step = e.delta.y > 0 ? 1 / 1.12 : e.delta.y < 0 ? 1.12 : 1
@@ -349,9 +372,11 @@ function ModelPreview(p: { ui: UI; model: string; truncated?: boolean }) {
           id="model-reset"
           label={p.ui.t('restoreDefaults')}
           onPress={() => {
-            yaw.set(0.6)
-            pitch.set(0.38)
-            zoom.set(1)
+            batch(() => {
+              yaw.set(0.6)
+              pitch.set(0.38)
+              zoom.set(1)
+            })
           }}
         />
       </View>
@@ -659,11 +684,11 @@ function StructuredDetails(p: { ui: UI; preview: StructuredAssetPreviewData; fil
         ? WARNING_LABELS[code as keyof typeof WARNING_LABELS]
         : 'assetWarningLimitedPreview'
     )
-  const archiveColumns: DataTableColumn[] = [
+  const archiveColumns = computed<DataTableColumn[]>(() => [
     { key: 'path', title: p.ui.t('assetEntryPath'), width: 240, minWidth: 120 },
     { key: 'size', title: p.ui.t('assetEntrySize'), width: 90, align: 'end' },
     { key: 'compressed', title: p.ui.t('assetEntryCompressedSize'), width: 100, align: 'end' }
-  ]
+  ])
   const archiveRows = computed(() =>
     p.preview.type === 'archive'
       ? p.preview.entries.map((row) => ({
@@ -738,7 +763,7 @@ function StructuredDetails(p: { ui: UI; preview: StructuredAssetPreviewData; fil
             >
               <DataTable
                 data={archiveRows()}
-                columns={archiveColumns}
+                columns={archiveColumns()}
                 rowHeight={24}
                 headerHeight={26}
                 fontSize={11}
@@ -781,7 +806,9 @@ function AssetBody(p: { data: AssetData; ui: UI; fileName: string }) {
       <Each of={p.data.audio ? [p.data.audio] : []} key={(src) => src}>
         {(src) => <AudioPreview ui={p.ui} src={src()} mime={p.data.mime} fileName={p.fileName} />}
       </Each>
-      <If when={p.data.image}>{(src) => <Image src={src()} style={{ flex: 1, objectFit: 'contain' }} />}</If>
+      <If when={p.data.image}>
+        {(src) => <Image src={src()} fadeDuration={0} style={{ flex: 1, objectFit: 'contain' }} />}
+      </If>
       <Each of={p.data.model ? [p.data.model] : []} key={(id) => id}>
         {(model) => <ModelPreview ui={p.ui} model={model()} truncated={p.data.truncated} />}
       </Each>
@@ -835,18 +862,26 @@ export interface AssetPairSnapshot {
 export function assetDataEquals(a?: AssetData, b?: AssetData): boolean {
   if (a === b) return true
   if (!a || !b) return false
-  return (
-    a.state === b.state &&
-    a.size === b.size &&
-    a.mime === b.mime &&
-    a.pages === b.pages &&
-    a.image === b.image &&
-    a.audio === b.audio &&
-    a.model === b.model &&
-    a.csv === b.csv &&
-    a.truncated === b.truncated &&
-    a.details === b.details
-  )
+  if (
+    a.state !== b.state ||
+    a.size !== b.size ||
+    a.mime !== b.mime ||
+    a.pages !== b.pages ||
+    a.image !== b.image ||
+    a.audio !== b.audio ||
+    a.model !== b.model ||
+    a.csv !== b.csv ||
+    a.truncated !== b.truncated
+  ) {
+    return false
+  }
+  if (a.details === b.details) return true
+  if (!a.details || !b.details) return false
+  try {
+    return JSON.stringify(a.details) === JSON.stringify(b.details)
+  } catch {
+    return false
+  }
 }
 
 export function assetPairEquals(a?: AssetPairSnapshot, b?: AssetPairSnapshot): boolean {
@@ -914,15 +949,41 @@ function AssetSidePane(p: {
   noRightBorder?: boolean
 }) {
   const sideKey = computed(() => JSON.stringify([p.pairKey, p.base.side.path, p.base.side.revision ?? '']))
+  // 工作区 PDF 刷新后需使页缓存失效，同时保持 sideKey 不变以留住用户当前翻到的页码。
+  const workspaceVersion = computed(() =>
+    p.base.side.revision ? '' : `${p.ui.desk.epoch()}|${p.base.data?.size ?? ''}|${p.base.data?.pages ?? ''}`
+  )
   const pageState = signal<{ key: string; page: number } | null>(null)
+  // 缓存最近浏览过的 PDF 页面（上限 6 页），前后翻页可瞬时命中无需重复光栅化。
+  const pageCache = new Map<string, AssetSideResult>()
+  cleanup(() => {
+    pageCache.clear()
+  })
   const page = computed(() => {
     const state = pageState()
     return state && state.key === sideKey() ? state.page : 0
   })
   // 首页直接复用已预加载的 base，仅在 PDF 翻到后续页时按需请求，翻页期间保留上一页画面。
   const pagedRequest = useRead(
-    () => (page() > 0 ? `${sideKey()}|${page()}` : null),
-    (_, active) => loadAssetSide(p.ui, p.base.side, Boolean(p.standalone), page(), active),
+    () => (page() > 0 ? `${sideKey()}|${workspaceVersion()}|${page()}` : null),
+    async (cacheKey, active) => {
+      const cached = pageCache.get(cacheKey)
+      if (cached) {
+        pageCache.delete(cacheKey)
+        pageCache.set(cacheKey, cached)
+        return cached
+      }
+      const loaded = await loadAssetSide(p.ui, p.base.side, Boolean(p.standalone), page(), active)
+      if (!loaded.error && loaded.data) {
+        pageCache.set(cacheKey, loaded)
+        while (pageCache.size > 6) {
+          const oldest = pageCache.keys().next().value
+          if (oldest === undefined) break
+          pageCache.delete(oldest)
+        }
+      }
+      return loaded
+    },
     {
       keepPreviousKey: () => sideKey(),
       equals: (prev, next) => prev.error === next.error && assetDataEquals(prev.data, next.data)
@@ -1258,22 +1319,34 @@ export function DiffHunkNavigator(p: { ui: UI; handle: TextPatchNavigationHandle
  * - 支持展开全文（按需加载真实前后正文，失败时保留部分 patch 视图并提示）；
  * - 启用 `inline="wordAlt"`、`softWrap`、交互式 `renderSeparator` 与 `onStatsChange`。
  */
+/** 剥离 unified diff 头部的可选制表符时间戳（如 `+++ b/file.ts\t2026-...`）。 */
+function stripPatchHeaderField(raw: string): string {
+  const tab = raw.indexOf('\t')
+  return (tab >= 0 ? raw.slice(0, tab) : raw).trim()
+}
+
 /** 从 unified patch 头部同步提取目标文件路径，避免先以 null 渲染一次 decorations 再重算。 */
 function extractPatchHeaderFile(patch: string): string | null {
   let cursor = 0
   let lines = 0
+  let fallbackFrom: string | null = null
   while (cursor < patch.length && lines < 8) {
     let end = patch.indexOf('\n', cursor)
     if (end < 0) end = patch.length
     const line = patch.slice(cursor, end > cursor && patch.charCodeAt(end - 1) === 13 ? end - 1 : end)
-    if (line.startsWith('+++ ')) {
-      const target = line.slice(4).trim()
+    if (line.startsWith('@@ ')) break
+    if (line.startsWith('--- ')) {
+      const source = stripPatchHeaderField(line.slice(4))
+      if (source && source !== '/dev/null') fallbackFrom = source.replace(/^[ab]\//, '')
+    } else if (line.startsWith('+++ ')) {
+      const target = stripPatchHeaderField(line.slice(4))
       if (target && target !== '/dev/null') return target.replace(/^[ab]\//, '')
+      if (fallbackFrom) return fallbackFrom
     }
     cursor = end + 1
     lines += 1
   }
-  return null
+  return fallbackFrom
 }
 
 export function formatExpandFullFileError(ui: UI, err: unknown): string {
@@ -1397,9 +1470,9 @@ export function TextPatch(p: {
     return (o.ignoreWhitespaceEol ?? o.ignoreWhitespace) || (o.ignoreWhitespaceInline ?? o.ignoreWhitespace)
   })
 
+  // 配色面板身份与具体文件路径解耦，在非默认主题下切换文件时不闪回默认背景色。
   const schemeKey = computed(() =>
     JSON.stringify([
-      cleanPath(),
       p.ui.colorSchemes.activeSchemeId(),
       p.ui.colorSchemes.resolvedAppearance(),
       p.ui.colorSchemes.revision()
@@ -1409,6 +1482,7 @@ export function TextPatch(p: {
   const hlKey = computed(() => {
     const full = activeFull()?.value
     return JSON.stringify([
+      cleanPath(),
       schemeKey(),
       p.contextKey ?? '',
       full ? `full:${textSignature(full.oldText)}:${textSignature(full.newText)}` : `patch:${patchSig()}`
@@ -1426,18 +1500,16 @@ export function TextPatch(p: {
     const full = activeFull()?.value
     const patchText = p.patch
     if (!patchText && !full) return
+    const input = full ? { oldText: full.oldText, newText: full.newText } : { patch: patchText }
+    if (p.ui.gateway.peekHighlightDiff(path, schemeId, appearance, input) !== undefined) {
+      ++hlTicket
+      return
+    }
     let disposed = false
     const current = ++hlTicket
-    void p.ui.gateway
-      .highlightDiff(
-        path,
-        schemeId,
-        appearance,
-        full ? { oldText: full.oldText, newText: full.newText } : { patch: patchText }
-      )
-      .then((output) => {
-        if (!disposed && current === hlTicket) highlight.set({ key, schemeKey: currentSchemeKey, output })
-      })
+    void p.ui.gateway.highlightDiff(path, schemeId, appearance, input).then((output) => {
+      if (!disposed && current === hlTicket) highlight.set({ key, schemeKey: currentSchemeKey, output })
+    })
     return () => {
       disposed = true
     }
@@ -1465,17 +1537,25 @@ export function TextPatch(p: {
   })
 
   const activeHighlight = computed(() => {
-    if (!p.patch && !activeFull()?.value) return null
+    const full = activeFull()?.value
+    if (!p.patch && !full) return null
+    const cached = p.ui.gateway.peekHighlightDiff(
+      cleanPath(),
+      p.ui.colorSchemes.activeSchemeId(),
+      p.ui.colorSchemes.resolvedAppearance(),
+      full ? { oldText: full.oldText, newText: full.newText } : { patch: p.patch }
+    )
+    if (cached !== undefined) return cached
     const state = highlight()
     return state && state.key === hlKey() ? state.output : null
   })
-  // 同文件与同配色下正文刚更新、新高亮尚在计算期间，继续保持上一份配色面板，避免背景色与行号栏闪回默认主题。
+  // 切换文件或同文件正文刚更新、新高亮尚在计算期间，继续保持同配色方案面板，避免背景色与行号栏闪回默认主题。
   const activePalette = computed(() => {
     const exact = activeHighlight()
     if (exact) return exact.palette
     const state = highlight()
     if (state && state.schemeKey === schemeKey() && state.output) return state.output.palette
-    return null
+    return p.ui.gateway.peekThemePalette(p.ui.colorSchemes.activeSchemeId(), p.ui.colorSchemes.resolvedAppearance())
   })
   const decorations = computed(() =>
     spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : (headerFileKey() ?? patchFileKey()))
@@ -1495,6 +1575,14 @@ export function TextPatch(p: {
 
   let hunkTicket = 0
   let hunksStale = true
+  let syncStatsRafId: number | null = null
+  let lastResetFileKey = ''
+  function cancelSyncStatsFrame() {
+    if (syncStatsRafId !== null) {
+      cancelAnimationFrame(syncStatsRafId)
+      syncStatsRafId = null
+    }
+  }
   function refreshHunks(ref = diffRef()) {
     if (!ref) return
     const current = ++hunkTicket
@@ -1511,18 +1599,59 @@ export function TextPatch(p: {
     )
   }
 
-  // 切换文件、补丁正文、展开全文或布局模式时标记 hunk 元数据待同步（悬停/拖拽态按 key 自动失效，避免在 effect 内写信号）。
+  // 切换到不同文件时取消残留拖拽帧并重置垂直滚动条至顶部；同文件刷新保留当前阅读位置。
   effect(() => {
-    void overviewContentKey()
-    hunksStale = true
+    const currentFile = fileKey()
     const ref = diffRef()
-    if (ref) refreshHunks(ref)
+    if (!ref) return
+    if (lastResetFileKey && lastResetFileKey !== currentFile) {
+      cancelPendingDragFrame()
+      dragMeta = null
+      lastSentDragScrollY = 0
+      ref.setScrollOffset({ x: 0, y: 0 })
+      queueMicrotask(() => {
+        if (fileKey() === currentFile) {
+          scrollY.set(0)
+          if (dragThumbTop() !== null) dragThumbTop.set(null)
+          if (dragActiveKey() !== null) dragActiveKey.set(null)
+        }
+      })
+    }
+    lastResetFileKey = currentFile
+  })
+
+  // 切换文件、补丁正文、展开全文或布局模式时废弃在途旧 hunk 查询，
+  // 并在下一帧向原生 DiffView 复核一次 stats() 与 hunks()，防止相同行数被去重跳过或陈旧 onStatsChange 污染。
+  effect(() => {
+    const key = overviewContentKey()
+    const ref = diffRef()
+    ++hunkTicket
+    hunksStale = true
+    cancelSyncStatsFrame()
+    if (!ref) return
+    syncStatsRafId = requestAnimationFrame(() => {
+      syncStatsRafId = null
+      if (overviewContentKey() !== key) return
+      void ref.stats().then(
+        (stats) => {
+          if (overviewContentKey() !== key) return
+          const prev = diffStats()
+          if (!prev || prev.added !== stats.added || prev.deleted !== stats.deleted || prev.hunks !== stats.hunks) {
+            diffStats.set(stats)
+          }
+          p.onStats?.({ additions: stats.added, deletions: stats.deleted })
+        },
+        () => {}
+      )
+      if (hunksStale) refreshHunks(ref)
+    })
   })
 
   const hoveredRulerY = computed(() => {
     const hovered = hoveredRuler()
     return hovered && hovered.key === overviewContentKey() ? hovered.y : null
   })
+  const isRulerHovered = computed(() => hoveredRulerY() !== null)
   const activeHunkIndex = computed(() => {
     const active = activeHunk()
     return active && active.key === overviewContentKey() ? active.index : null
@@ -1629,6 +1758,7 @@ export function TextPatch(p: {
   p.onNavigationReady?.(navHandle)
   cleanup(() => {
     cancelPendingDragFrame()
+    cancelSyncStatsFrame()
     p.onNavigationReady?.(null)
   })
 
@@ -1938,7 +2068,11 @@ export function TextPatch(p: {
                 onResponderTerminate={() => finishRulerDrag()}
                 onMouseMove={(e) => {
                   if (isDraggingRuler()) return
-                  hoveredRuler.set({ key: overviewContentKey(), y: e.position.y })
+                  const key = overviewContentKey()
+                  const y = Math.round(e.position.y)
+                  const prev = hoveredRuler()
+                  if (prev && prev.key === key && prev.y === y) return
+                  hoveredRuler.set({ key, y })
                 }}
                 onMouseLeave={() => {
                   hoveredRuler.set(null)
@@ -1964,12 +2098,11 @@ export function TextPatch(p: {
                       top: overviewViewport().top,
                       height: overviewViewport().height,
                       backgroundColor:
-                        token('foreground').slice(0, 7) + (isDraggingRuler() || hoveredRulerY() !== null ? '26' : '16'),
+                        token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? '26' : '16'),
                       borderTopWidth: 1,
                       borderBottomWidth: 1,
                       borderColor:
-                        token('muted-foreground').slice(0, 7) +
-                        (isDraggingRuler() || hoveredRulerY() !== null ? '78' : '4a'),
+                        token('muted-foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? '78' : '4a'),
                       pointerEvents: 'none'
                     }}
                   />
@@ -1990,6 +2123,68 @@ export function TextPatch(p: {
                     const layout = layoutMode()
                     const activeHover = hoveredMark()
                     const currentActive = activeHunkIndex()
+
+                    if (marks.length > 200) {
+                      // 超大差异存在数百个差异块时按像素行合并同色区间，避免单帧执行上千次重叠 fillRect。
+                      const rows = Math.max(1, Math.ceil(size.height))
+                      const mask = new Uint8Array(rows)
+                      for (const mark of marks) {
+                        const bit = mark.kind === 'added' ? 1 : mark.kind === 'deleted' ? 2 : 3
+                        const y0 = Math.max(0, Math.min(rows - 1, Math.floor(mark.top)))
+                        const y1 = Math.max(y0 + 1, Math.min(rows, Math.ceil(mark.top + mark.height)))
+                        for (let y = y0; y < y1; y += 1) mask[y] |= bit
+                      }
+                      const innerWidth = Math.max(2, size.width - 4)
+                      const gap = innerWidth >= 5 ? 1 : 0
+                      const leftWidth = Math.max(1, Math.floor((innerWidth - gap) / 2))
+                      const rightWidth = Math.max(1, innerWidth - gap - leftWidth)
+                      cx.globalAlpha = 0.88
+                      for (let y = 0; y < rows;) {
+                        const bits = mask[y]
+                        if (bits === 0) {
+                          y += 1
+                          continue
+                        }
+                        let end = y + 1
+                        while (end < rows && mask[end] === bits) end += 1
+                        const h = end - y
+                        if (bits === 3) {
+                          if (layout === 'unified' && h >= 6) {
+                            const topH = Math.floor(h / 2)
+                            cx.fillStyle = palette.deleted
+                            cx.fillRect(2, y, innerWidth, topH)
+                            cx.fillStyle = palette.added
+                            cx.fillRect(2, y + topH, innerWidth, h - topH)
+                          } else {
+                            // 紧凑区间与 split 模式均采用左右分列（左红删、右绿增），避免 h=1 时向下越界 1px。
+                            cx.fillStyle = palette.deleted
+                            cx.fillRect(2, y, leftWidth, h)
+                            cx.fillStyle = palette.added
+                            cx.fillRect(2 + leftWidth + gap, y, rightWidth, h)
+                          }
+                        } else {
+                          cx.fillStyle = bits === 1 ? palette.added : palette.deleted
+                          cx.fillRect(2, y, innerWidth, h)
+                        }
+                        y = end
+                      }
+                      for (const focus of [
+                        activeHover ? { mark: activeHover, alpha: 0.22 } : null,
+                        currentActive !== null
+                          ? (() => {
+                              const found = marks.find((m) => m.index === currentActive)
+                              return found && found.index !== activeHover?.index ? { mark: found, alpha: 0.14 } : null
+                            })()
+                          : null
+                      ]) {
+                        if (!focus) continue
+                        cx.globalAlpha = focus.alpha
+                        cx.fillStyle = token('foreground')
+                        cx.fillRect(0, Math.max(0, focus.mark.top - 1), size.width, focus.mark.height + 2)
+                      }
+                      cx.globalAlpha = 1
+                      return
+                    }
 
                     for (const mark of marks) {
                       const isHovered = activeHover?.index === mark.index

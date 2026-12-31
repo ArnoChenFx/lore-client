@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
-use lore_core::color_schemes::{COLOR_SCHEMES_DIR_NAME, list_color_schemes_in_dir};
+use lore_core::color_schemes::{COLOR_SCHEMES_DIR_NAME, load_color_scheme_by_id_in_dir};
 use lore_core::reader;
 use serde::Serialize;
 use serde_json::Value;
@@ -22,6 +22,12 @@ use syntect::parsing::{
 const MAX_HIGHLIGHT_LINES: usize = 4_000;
 const MAX_HIGHLIGHT_SPANS: usize = 32_000;
 const MAX_LINE_BYTES: usize = 8_192;
+/// 约束不可信自定义主题注入到全局 `syntect::parsing::SCOPE_REPO` 的规则与原子数量，
+/// 防止恶意 2 MiB JSON 耗尽全局 65,533 项 Scope 槽位导致整个进程无法继续编译语法作用域。
+const MAX_THEME_TOKEN_RULES: usize = 4_096;
+const MAX_THEME_SCOPE_ATOMS: usize = 8_192;
+const MAX_THEME_SCOPE_SELECTOR_DEPTH: usize = 16;
+const MAX_THEME_SCOPE_LEN: usize = 128;
 
 const STYLE_ITALIC: u32 = 1;
 const STYLE_BOLD: u32 = 2;
@@ -62,16 +68,21 @@ pub struct HighlightOutput {
 
 #[derive(Clone, Debug)]
 struct TokenRule {
-    /// 每个选择器是一条从祖先到目标的作用域链，如 `["meta.function", "entity.name.function"]`。
-    selectors: Vec<Vec<String>>,
-    foreground: Option<String>,
+    /// 每个选择器在编译期预解析为整数 `Scope` 链，运行时零字符串分配完成前缀匹配。
+    selectors: Vec<Vec<Scope>>,
+    /// 指向 `CompiledTheme::rule_colors` 的索引（`None` 表示该规则不指定前景色）。
+    foreground_idx: Option<u32>,
     font_flags: Option<u32>,
 }
 
-#[derive(Clone, Debug)]
 struct CompiledTheme {
     palette: ThemePalette,
+    /// 主题 `tokenColors` 去重后的颜色表，供跨文件共享的 `style_cache` 以紧凑整数索引引用。
+    rule_colors: Vec<String>,
+    default_fg: Option<String>,
     rules: Vec<TokenRule>,
+    /// 跨文件共享的作用域栈 -> `(rule_color_idx_or_MAX, font_flags)` 缓存，避免每切一个文件重建规则匹配缓存。
+    style_cache: Mutex<HashMap<Vec<Scope>, (u32, u32)>>,
 }
 
 /// 仅包含 Godot 专有语法（GDScript / GDShader）的轻量级语法集（< 200 KiB）。
@@ -229,9 +240,16 @@ fn compile_theme_value(scheme_id: &str, appearance: &str, root: &Value) -> Compi
     });
 
     let mut rules = Vec::new();
+    let mut rule_colors = Vec::new();
+    let mut rule_color_index: HashMap<String, u32> = HashMap::new();
     let mut fallback_fg = foreground.clone();
+    let mut compiled_scope_atoms = 0usize;
     if let Some(items) = root.get("tokenColors").and_then(Value::as_array) {
         for item in items {
+            if rules.len() >= MAX_THEME_TOKEN_RULES || compiled_scope_atoms >= MAX_THEME_SCOPE_ATOMS
+            {
+                break;
+            }
             let Some(settings) = item.get("settings").and_then(Value::as_object) else {
                 continue;
             };
@@ -274,21 +292,60 @@ fn compile_theme_value(scheme_id: &str, appearance: &str, root: &Value) -> Compi
                 }
                 _ => continue,
             }
-            let selectors: Vec<Vec<String>> = raw_selectors
-                .into_iter()
-                .map(|s| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>())
-                .filter(|parts| !parts.is_empty())
-                .collect();
+            let mut selectors: Vec<Vec<Scope>> = Vec::new();
+            for s in raw_selectors {
+                if compiled_scope_atoms >= MAX_THEME_SCOPE_ATOMS {
+                    break;
+                }
+                let tokens: Vec<&str> = s.split_whitespace().collect();
+                if tokens.is_empty() || tokens.len() > MAX_THEME_SCOPE_SELECTOR_DEPTH {
+                    continue;
+                }
+                let selector_atoms: usize = tokens
+                    .iter()
+                    .map(|tok| tok.split('.').filter(|seg| !seg.is_empty()).count())
+                    .sum();
+                if selector_atoms == 0
+                    || compiled_scope_atoms.saturating_add(selector_atoms) > MAX_THEME_SCOPE_ATOMS
+                    || !tokens.iter().all(|tok| {
+                        tok.len() <= MAX_THEME_SCOPE_LEN
+                            && tok.bytes().all(|b| b.is_ascii_graphic())
+                    })
+                {
+                    continue;
+                }
+                if let Ok(parsed) = tokens
+                    .iter()
+                    .map(|tok| Scope::new(tok))
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    if !parsed.is_empty() {
+                        compiled_scope_atoms += selector_atoms;
+                        selectors.push(parsed);
+                    }
+                }
+            }
             if !selectors.is_empty() {
+                let foreground_idx = fg.map(|hex| {
+                    if let Some(&idx) = rule_color_index.get(&hex) {
+                        idx
+                    } else {
+                        let idx = rule_colors.len() as u32;
+                        rule_colors.push(hex.clone());
+                        rule_color_index.insert(hex, idx);
+                        idx
+                    }
+                });
                 rules.push(TokenRule {
                     selectors,
-                    foreground: fg,
+                    foreground_idx,
                     font_flags,
                 });
             }
         }
     }
 
+    let default_fg = fallback_fg.as_deref().map(|c| c.to_ascii_lowercase());
     CompiledTheme {
         palette: ThemePalette {
             scheme_id: scheme_id.to_owned(),
@@ -305,7 +362,10 @@ fn compile_theme_value(scheme_id: &str, appearance: &str, root: &Value) -> Compi
             indicator_added,
             indicator_deleted,
         },
+        rule_colors,
+        default_fg,
         rules,
+        style_cache: Mutex::new(HashMap::new()),
     }
 }
 
@@ -325,6 +385,55 @@ struct CachedCustomTheme {
 fn custom_cache() -> &'static Mutex<HashMap<String, CachedCustomTheme>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CachedCustomTheme>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 缓存缺失或当前不可解析自定义主题的目录及目标文件时间戳，
+/// 既避免每次切文件重扫主题目录，又确保原地修改已损坏 JSON 文件后能立即失效重读。
+struct MissingCustomTheme {
+    dir_mtime: Option<u128>,
+    file_stamp: Option<(PathBuf, Option<(u64, u128)>)>,
+}
+
+fn missing_custom_cache() -> &'static Mutex<HashMap<String, MissingCustomTheme>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, MissingCustomTheme>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_safe_custom_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 80
+        && !slug.contains("..")
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn find_matching_scheme_file_in_dir(schemes_dir: &Path, slug: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(schemes_dir).ok()?;
+    let mut matches: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+                && path.file_stem().and_then(|stem| stem.to_str()) == Some(slug)
+        })
+        .collect();
+    matches.sort();
+    matches.into_iter().next()
+}
+
+fn dir_modified_nanos(path: &Path) -> Option<u128> {
+    std::fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
 }
 
 fn file_stat_key(path: &Path) -> Option<(u64, u128)> {
@@ -363,6 +472,9 @@ fn load_builtin_theme(id: &str, appearance: &str) -> Arc<CompiledTheme> {
 
 fn resolve_theme(scheme_id: &str, appearance: &str) -> Arc<CompiledTheme> {
     if let Some(id) = scheme_id.strip_prefix("custom:") {
+        if !is_safe_custom_slug(id) {
+            return load_builtin_theme(scheme_id, appearance);
+        }
         let full_id = format!("custom:{id}");
         if let Ok(config_dir) = reader::config_directory() {
             // 先按目标自定义主题的单文件 stat（len + mtime）快速命中缓存，避免每次高亮扫描并解析整个主题目录。
@@ -377,69 +489,100 @@ fn resolve_theme(scheme_id: &str, appearance: &str) -> Arc<CompiledTheme> {
                 }
             }
             let schemes_dir = config_dir.join(COLOR_SCHEMES_DIR_NAME);
-            if let Ok(listed) = list_color_schemes_in_dir(&schemes_dir) {
-                if let Some(found) = listed.schemes.into_iter().find(|s| s.id == full_id) {
-                    let file_path = schemes_dir.join(&found.file_name);
-                    let (file_len, modified_nanos) = file_stat_key(&file_path).unwrap_or((0, 0));
-                    let mut cache = custom_cache().lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(entry) = cache.get_mut(&full_id) {
-                        if entry.revision == found.revision {
-                            entry.file_path = file_path;
-                            entry.file_len = file_len;
-                            entry.modified_nanos = modified_nanos;
-                            return Arc::clone(&entry.theme);
-                        }
+            let dir_mtime = dir_modified_nanos(&schemes_dir);
+            {
+                let missing = missing_custom_cache()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = missing.get(&full_id) {
+                    let still_missing = entry.dir_mtime == dir_mtime
+                        && match &entry.file_stamp {
+                            Some((path, stamp)) => file_stat_key(path) == *stamp,
+                            None => !schemes_dir.join(format!("{id}.json")).exists(),
+                        };
+                    if still_missing {
+                        return load_builtin_theme(scheme_id, appearance);
                     }
-                    let compiled = Arc::new(compile_theme_value(
-                        &found.id,
-                        &found.appearance,
-                        &found.theme_json,
-                    ));
-                    cache.insert(
-                        full_id,
-                        CachedCustomTheme {
-                            file_path,
-                            file_len,
-                            modified_nanos,
-                            revision: found.revision,
-                            theme: Arc::clone(&compiled),
-                        },
-                    );
-                    return compiled;
                 }
             }
+            if let Ok(Some(found)) = load_color_scheme_by_id_in_dir(&schemes_dir, &full_id) {
+                missing_custom_cache()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&full_id);
+                let file_path = schemes_dir.join(&found.file_name);
+                let (file_len, modified_nanos) = file_stat_key(&file_path).unwrap_or((0, 0));
+                let mut cache = custom_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = cache.get_mut(&full_id) {
+                    if entry.revision == found.revision {
+                        entry.file_path = file_path;
+                        entry.file_len = file_len;
+                        entry.modified_nanos = modified_nanos;
+                        return Arc::clone(&entry.theme);
+                    }
+                }
+                let compiled = Arc::new(compile_theme_value(
+                    &found.id,
+                    &found.appearance,
+                    &found.theme_json,
+                ));
+                cache.insert(
+                    full_id,
+                    CachedCustomTheme {
+                        file_path,
+                        file_len,
+                        modified_nanos,
+                        revision: found.revision,
+                        theme: Arc::clone(&compiled),
+                    },
+                );
+                return compiled;
+            }
+            // 已删除或损坏的自定义主题需从正缓存移除，释放已编译规则与 8,192 项 style_cache。
+            custom_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&full_id);
+            let file_stamp = find_matching_scheme_file_in_dir(&schemes_dir, id).map(|path| {
+                let stamp = file_stat_key(&path);
+                (path, stamp)
+            });
+            let mut missing = missing_custom_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if missing.len() >= 64 {
+                missing.clear();
+            }
+            missing.insert(
+                full_id,
+                MissingCustomTheme {
+                    dir_mtime,
+                    file_stamp,
+                },
+            );
         }
     }
     load_builtin_theme(scheme_id, appearance)
 }
 
-/// 单个 scope 原子是否按 TextMate 前缀规则匹配（点号边界）。
+/// 计算一条预编译选择器链在给定整数 `Scope` 栈上的匹配分值；零字符串分配，越大越精确，0 表示不匹配。
 #[inline]
-fn scope_atom_matches(selector: &str, scope: &str) -> bool {
-    scope == selector
-        || (scope.len() > selector.len()
-            && scope.starts_with(selector)
-            && scope.as_bytes()[selector.len()] == b'.')
-}
-
-/// 计算一条选择器链在给定作用域栈上的匹配分值；越大表示越精确，0 表示不匹配。
-fn score_selector(selector: &[String], stack: &[String]) -> u64 {
-    let Some((target, ancestors)) = selector.split_last() else {
+fn score_selector(selector: &[Scope], stack: &[Scope]) -> u64 {
+    let Some((&target, ancestors)) = selector.split_last() else {
         return 0;
     };
-    let mut best = 0u64;
     for depth in (0..stack.len()).rev() {
-        if !scope_atom_matches(target, &stack[depth]) {
+        if !target.is_prefix_of(stack[depth]) {
             continue;
         }
         // 检查祖先选择器按顺序出现在更浅层。
         let mut cursor = depth;
         let mut matched_ancestors = true;
-        for ancestor in ancestors.iter().rev() {
+        for &ancestor in ancestors.iter().rev() {
             let mut found = false;
             while cursor > 0 {
                 cursor -= 1;
-                if scope_atom_matches(ancestor, &stack[cursor]) {
+                if ancestor.is_prefix_of(stack[cursor]) {
                     found = true;
                     break;
                 }
@@ -453,54 +596,75 @@ fn score_selector(selector: &[String], stack: &[String]) -> u64 {
             continue;
         }
         // 深度权重 > 目标前缀段数 > 祖先数量，对齐 TextMate 规范。
-        let target_segments = target.bytes().filter(|&b| b == b'.').count() as u64 + 1;
-        let score = ((depth as u64 + 1) << 24)
+        let target_segments = u64::from(target.len());
+        return ((depth as u64 + 1) << 24)
             | (target_segments << 12)
             | ((ancestors.len() as u64 + 1) << 4);
-        if score > best {
-            best = score;
-        }
-        break;
     }
-    best
+    0
 }
 
-fn resolve_scope_style<'a>(theme: &'a CompiledTheme, stack: &ScopeStack) -> (Option<&'a str>, u32) {
-    if stack.is_empty() {
-        return (None, 0);
-    }
-    let names: Vec<String> = stack.as_slice().iter().map(|s| s.build_string()).collect();
-    let mut best_fg_score = 0u64;
-    let mut best_fg: Option<&str> = None;
-    let mut best_font_score = 0u64;
-    let mut best_font = 0u32;
+impl CompiledTheme {
+    fn resolve_scope_style_uncached(&self, slice: &[Scope]) -> (u32, u32) {
+        if slice.is_empty() {
+            return (u32::MAX, 0);
+        }
+        let mut best_fg_score = 0u64;
+        let mut best_fg: Option<u32> = None;
+        let mut best_font_score = 0u64;
+        let mut best_font = 0u32;
 
-    for rule in &theme.rules {
-        let mut rule_score = 0u64;
-        for selector in &rule.selectors {
-            let score = score_selector(selector, &names);
-            if score > rule_score {
-                rule_score = score;
+        for rule in &self.rules {
+            let mut rule_score = 0u64;
+            for selector in &rule.selectors {
+                let score = score_selector(selector, slice);
+                if score > rule_score {
+                    rule_score = score;
+                }
+            }
+            if rule_score == 0 {
+                continue;
+            }
+            if let Some(fg_idx) = rule.foreground_idx {
+                if rule_score >= best_fg_score {
+                    best_fg_score = rule_score;
+                    best_fg = Some(fg_idx);
+                }
+            }
+            if let Some(flags) = rule.font_flags {
+                if rule_score >= best_font_score {
+                    best_font_score = rule_score;
+                    best_font = flags;
+                }
             }
         }
-        if rule_score == 0 {
-            continue;
-        }
-        if let Some(fg) = rule.foreground.as_deref() {
-            if rule_score >= best_fg_score {
-                best_fg_score = rule_score;
-                best_fg = Some(fg);
-            }
-        }
-        if let Some(flags) = rule.font_flags {
-            if rule_score >= best_font_score {
-                best_font_score = rule_score;
-                best_font = flags;
-            }
-        }
+
+        let effective_fg = best_fg.filter(|&idx| {
+            let color = &self.rule_colors[idx as usize];
+            self.default_fg
+                .as_deref()
+                .is_none_or(|def| !def.eq_ignore_ascii_case(color))
+        });
+        (effective_fg.unwrap_or(u32::MAX), best_font)
     }
 
-    (best_fg, best_font)
+    fn resolve_cached(&self, slice: &[Scope]) -> (u32, u32) {
+        if slice.is_empty() {
+            return (u32::MAX, 0);
+        }
+        if let Ok(cache) = self.style_cache.lock() {
+            if let Some(&hit) = cache.get(slice) {
+                return hit;
+            }
+        }
+        let resolved = self.resolve_scope_style_uncached(slice);
+        if let Ok(mut cache) = self.style_cache.lock() {
+            if cache.len() < 8_192 {
+                cache.insert(slice.to_vec(), resolved);
+            }
+        }
+        resolved
+    }
 }
 
 fn resolve_syntax(
@@ -596,11 +760,11 @@ fn resolve_syntax(
 struct SpanBuilder<'a> {
     theme: &'a CompiledTheme,
     colors: Vec<String>,
-    color_index: HashMap<String, u32>,
-    /// 按整数 `Scope` 切片缓存已解析的颜色下标与字体标记，消除逐 token 堆分配字符串与规则全表扫描。
+    /// O(1) 映射 `theme.rule_colors` 索引到本次输出的紧凑颜色表索引。
+    color_remap: Vec<u32>,
+    /// 单次高亮内的无锁快表，命中时无需接触 `theme.style_cache` 互斥锁。
     style_cache: HashMap<Vec<Scope>, (u32, u32)>,
     spans: Vec<[u32; 6]>,
-    default_fg: Option<String>,
 }
 
 impl<'a> SpanBuilder<'a> {
@@ -608,25 +772,26 @@ impl<'a> SpanBuilder<'a> {
         Self {
             theme,
             colors: Vec::new(),
-            color_index: HashMap::new(),
+            color_remap: vec![u32::MAX; theme.rule_colors.len()],
             style_cache: HashMap::new(),
             spans: Vec::new(),
-            default_fg: theme
-                .palette
-                .foreground
-                .as_deref()
-                .map(|c| c.to_ascii_lowercase()),
         }
     }
 
-    fn intern_color(&mut self, color: &str) -> u32 {
-        if let Some(&idx) = self.color_index.get(color) {
-            return idx;
+    #[inline]
+    fn intern_theme_color(&mut self, theme_color_idx: u32) -> u32 {
+        if theme_color_idx == u32::MAX {
+            return u32::MAX;
         }
-        let idx = self.colors.len() as u32;
-        self.colors.push(color.to_owned());
-        self.color_index.insert(color.to_owned(), idx);
-        idx
+        let slot = &mut self.color_remap[theme_color_idx as usize];
+        if *slot != u32::MAX {
+            return *slot;
+        }
+        let out_idx = self.colors.len() as u32;
+        self.colors
+            .push(self.theme.rule_colors[theme_color_idx as usize].clone());
+        *slot = out_idx;
+        out_idx
     }
 
     /// 查找或计算当前作用域栈对应的 `(color_idx, flags)`；`u32::MAX` 表示沿用默认前景色。
@@ -638,16 +803,8 @@ impl<'a> SpanBuilder<'a> {
         if let Some(&cached) = self.style_cache.get(slice) {
             return cached;
         }
-        let (fg, flags) = resolve_scope_style(self.theme, stack);
-        let effective_fg = fg.filter(|c| {
-            self.default_fg
-                .as_deref()
-                .is_none_or(|def| !def.eq_ignore_ascii_case(c))
-        });
-        let color_idx = match effective_fg {
-            Some(c) => self.intern_color(c),
-            None => u32::MAX,
-        };
+        let (theme_color_idx, flags) = self.theme.resolve_cached(slice);
+        let color_idx = self.intern_theme_color(theme_color_idx);
         let resolved = (color_idx, flags);
         if self.style_cache.len() < 4_096 {
             self.style_cache.insert(slice.to_vec(), resolved);
@@ -697,6 +854,7 @@ fn tokenize_line_into(
     };
     let visible = line_with_newline.trim_end_matches(['\r', '\n']);
     let visible_len = visible.len();
+    let is_ascii = visible.is_ascii();
     let mut byte_cursor = 0usize;
     let mut utf16_cursor = 0u32;
 
@@ -708,8 +866,17 @@ fn tokenize_line_into(
         let clamped = offset.min(visible_len);
         if clamped > byte_cursor {
             let slice = &visible[byte_cursor..clamped];
-            let delta_u16 = slice.encode_utf16().count() as u32;
-            if !slice.trim().is_empty() {
+            let delta_u16 = if is_ascii {
+                (clamped - byte_cursor) as u32
+            } else {
+                slice.encode_utf16().count() as u32
+            };
+            let has_visible = if is_ascii {
+                slice.bytes().any(|b| !b.is_ascii_whitespace())
+            } else {
+                !slice.trim().is_empty()
+            };
+            if has_visible {
                 let (color_idx, flags) = builder.resolve_cached_style(stack);
                 builder.push_span(
                     side,
@@ -728,8 +895,17 @@ fn tokenize_line_into(
     }
     if visible_len > byte_cursor && builder.spans.len() < span_limit {
         let slice = &visible[byte_cursor..visible_len];
-        let delta_u16 = slice.encode_utf16().count() as u32;
-        if !slice.trim().is_empty() {
+        let delta_u16 = if is_ascii {
+            (visible_len - byte_cursor) as u32
+        } else {
+            slice.encode_utf16().count() as u32
+        };
+        let has_visible = if is_ascii {
+            slice.bytes().any(|b| !b.is_ascii_whitespace())
+        } else {
+            !slice.trim().is_empty()
+        };
+        if has_visible {
             let (color_idx, flags) = builder.resolve_cached_style(stack);
             builder.push_span(
                 side,
@@ -959,26 +1135,53 @@ pub fn highlight_diff(
                 new_line += 1;
                 new_remaining = new_remaining.saturating_sub(1);
             } else if let Some(body) = raw_line.strip_prefix(' ') {
-                tokenize_line_into(
-                    set,
-                    &mut old_state,
-                    &mut old_stack,
-                    &mut builder,
-                    0,
-                    old_line,
-                    body,
-                    MAX_HIGHLIGHT_SPANS,
-                );
-                tokenize_line_into(
-                    set,
-                    &mut new_state,
-                    &mut new_stack,
-                    &mut builder,
-                    1,
-                    new_line,
-                    body,
-                    MAX_HIGHLIGHT_SPANS,
-                );
+                // 上下文行当新旧两侧解析器状态一致时只分词一次并镜像复制到新侧，省去一半 syntect 解析开销。
+                if old_state == new_state && old_stack == new_stack {
+                    let span_start = builder.spans.len();
+                    tokenize_line_into(
+                        set,
+                        &mut old_state,
+                        &mut old_stack,
+                        &mut builder,
+                        0,
+                        old_line,
+                        body,
+                        MAX_HIGHLIGHT_SPANS,
+                    );
+                    new_state = old_state.clone();
+                    new_stack = old_stack.clone();
+                    let span_end = builder.spans.len();
+                    for idx in span_start..span_end {
+                        if builder.spans.len() >= MAX_HIGHLIGHT_SPANS {
+                            break;
+                        }
+                        let mut mirrored = builder.spans[idx];
+                        mirrored[0] = 1;
+                        mirrored[1] = new_line;
+                        builder.spans.push(mirrored);
+                    }
+                } else {
+                    tokenize_line_into(
+                        set,
+                        &mut old_state,
+                        &mut old_stack,
+                        &mut builder,
+                        0,
+                        old_line,
+                        body,
+                        MAX_HIGHLIGHT_SPANS,
+                    );
+                    tokenize_line_into(
+                        set,
+                        &mut new_state,
+                        &mut new_stack,
+                        &mut builder,
+                        1,
+                        new_line,
+                        body,
+                        MAX_HIGHLIGHT_SPANS,
+                    );
+                }
                 old_line += 1;
                 new_line += 1;
                 old_remaining = old_remaining.saturating_sub(1);
@@ -1162,5 +1365,57 @@ mod tests {
         let empty = highlight_diff("src/main.rs", "dracula", "dark", None, None, Some(""));
         assert!(empty.spans.is_empty());
         assert_eq!(empty.palette.scheme_id, "dracula");
+    }
+
+    #[test]
+    fn mirrors_identical_context_lines_and_separates_diverged_multiline_states() {
+        // 第 1 行在新侧开启多行注释 `/*`，第 2 行上下文 `let x = 1;` 在旧侧为代码、在新侧为注释，
+        // 必须识别出解析器状态已分叉并分别高亮两侧。
+        let patch = "--- a/src/lib.rs@1\n+++ b/src/lib.rs@2\n@@ -1,3 +1,3 @@\n-fn demo() {\n+/* fn demo() {\n let x = 1;\n+*/\n";
+        let output = highlight_diff(
+            "src/lib.rs",
+            "one-dark-pro",
+            "dark",
+            None,
+            None,
+            Some(patch),
+        );
+        let old_line1: Vec<[u32; 6]> = output
+            .spans
+            .iter()
+            .copied()
+            .filter(|s| s[0] == 0 && s[1] == 1)
+            .collect();
+        let new_line1: Vec<[u32; 6]> = output
+            .spans
+            .iter()
+            .copied()
+            .filter(|s| s[0] == 1 && s[1] == 1)
+            .collect();
+        assert!(!old_line1.is_empty());
+        assert!(!new_line1.is_empty());
+        // 旧侧为关键字/数字多段着色，新侧整行处于块注释内，颜色集合不同。
+        assert_ne!(
+            old_line1.iter().map(|s| s[4]).collect::<Vec<_>>(),
+            new_line1.iter().map(|s| s[4]).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn bounds_untrusted_custom_theme_rule_and_scope_atom_counts() {
+        let mut token_colors = Vec::with_capacity(MAX_THEME_TOKEN_RULES + 256);
+        for i in 0..(MAX_THEME_TOKEN_RULES + 256) {
+            token_colors.push(serde_json::json!({
+                "scope": format!("source.custom.atom{i}.leaf{i}"),
+                "settings": { "foreground": "#aabbcc" }
+            }));
+        }
+        let value = serde_json::json!({
+            "type": "dark",
+            "tokenColors": token_colors
+        });
+        let compiled = compile_theme_value("custom:huge", "dark", &value);
+        assert!(compiled.rules.len() <= MAX_THEME_TOKEN_RULES);
+        assert!(compiled.rules.len() <= MAX_THEME_SCOPE_ATOMS / 4);
     }
 }

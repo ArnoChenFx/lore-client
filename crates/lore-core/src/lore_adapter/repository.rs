@@ -531,9 +531,10 @@ pub async fn lore_notification_subscribe(
     operation_context: OperationContext,
     repository_path: String,
 ) -> Result<i32, LoreCommandError> {
-    let normalized_path =
-        display_path_without_windows_verbatim_prefix(&validate_repository_path(&repository_path)?);
     run_notification_lore_task(operation_context, move || {
+        let normalized_path = display_path_without_windows_verbatim_prefix(
+            &validate_repository_path(&repository_path)?,
+        );
         let globals = global_args(&normalized_path)?;
         let callback_path = normalized_path.clone();
         let callback: LoreEventCallback = Some(Box::new(move |event: &LoreEvent| {
@@ -553,10 +554,11 @@ pub async fn lore_notification_unsubscribe(
     operation_context: OperationContext,
     repository_path: String,
 ) -> Result<i32, LoreCommandError> {
-    let repository_path =
-        display_path_without_windows_verbatim_prefix(&validate_repository_path(&repository_path)?);
     run_notification_lore_task(operation_context, move || {
-        let globals = global_args(&repository_path)?;
+        let normalized_path = display_path_without_windows_verbatim_prefix(
+            &validate_repository_path(&repository_path)?,
+        );
+        let globals = global_args(&normalized_path)?;
         let callback: LoreEventCallback = Some(Box::new(|_event: &LoreEvent| {}));
         Ok(lore::runtime().block_on(lore::notification::unsubscribe(
             globals,
@@ -962,83 +964,171 @@ pub(super) fn enrich_workspace_status_content_classification(
     let unavailable =
         FileContentClassification::unknown(FileContentClassificationSource::Unavailable);
     let deferred = FileContentClassification::deferred();
-    for event in events {
+
+    struct PendingClassification {
+        event_index: usize,
+        path: String,
+        absolute_path: PathBuf,
+        size: u64,
+        modified_nanos: Option<u128>,
+    }
+
+    let mut resolved: Vec<Option<FileContentClassification>> = vec![None; events.len()];
+    let mut candidates = Vec::new();
+
+    for (index, event) in events.iter().enumerate() {
         if event.get("tagName").and_then(Value::as_str) != Some("repositoryStatusFile") {
             continue;
         }
         let is_conflict = status_event_has_conflict(event);
-        let Some(data) = event.get_mut("data").and_then(Value::as_object_mut) else {
+        let Some(data) = event.get("data").and_then(Value::as_object) else {
             continue;
         };
         if data.get("type").and_then(Value::as_str) == Some("directory") {
             continue;
         }
-        let classification = if data.get("flagStaged").and_then(Value::as_bool) == Some(true) {
-            deferred
+        if data.get("flagStaged").and_then(Value::as_bool) == Some(true) {
+            resolved[index] = Some(deferred);
         } else if data.get("action").and_then(Value::as_str) == Some("delete") {
             // 删除事件对应的是基准内容。就算同名文件已重新出现，也不能拿它的
             // 内容分类替代历史文件，或为了一个预期不存在的路径发起文件系统查询。
-            unavailable
+            resolved[index] = Some(unavailable);
         } else if defer_non_conflict_files && !is_conflict {
-            deferred
+            resolved[index] = Some(deferred);
         } else if let (Some(path), Some(root)) =
             (data.get("path").and_then(Value::as_str), root.as_ref())
         {
-            let classification =
-                validate_workspace_file_in_root(root, path).and_then(|absolute_path| {
-                    let metadata = fs::metadata(&absolute_path).map_err(|error| {
-                        LoreCommandError::new(
-                            "workspace_content_classification_unavailable",
-                            format!("Failed to inspect workspace file {path}: {error}"),
-                        )
-                    })?;
-                    let size = metadata.len();
-                    let modified_nanos = metadata_modified_nanos(&metadata);
-                    if let Some(modified_nanos) = modified_nanos {
-                        if let Ok(cache) = workspace_classification_cache().lock() {
-                            if let Some(entry) = cache.get(&absolute_path) {
-                                if entry.len == size && entry.modified_nanos == modified_nanos {
-                                    return Ok(entry.classification);
-                                }
-                            }
-                        }
-                    }
-                    let classified = fs::File::open(&absolute_path)
-                        .and_then(|mut file| classify_file_content(&mut file, size, &mut sample))
-                        .map_err(|error| {
-                            LoreCommandError::new(
-                                "workspace_content_classification_unavailable",
-                                format!("Failed to sample workspace file {path}: {error}"),
-                            )
-                        })?;
-                    if let Some(modified_nanos) = modified_nanos {
-                        if let Ok(mut cache) = workspace_classification_cache().lock() {
-                            if cache.len() >= MAX_CLASSIFICATION_CACHE_ENTRIES
-                                && !cache.contains_key(&absolute_path)
-                            {
-                                cache.clear();
-                            }
-                            cache.insert(
-                                absolute_path,
-                                CachedClassificationEntry {
-                                    len: size,
-                                    modified_nanos,
-                                    classification: classified,
-                                },
-                            );
-                        }
-                    }
-                    Ok(classified)
-                });
-            classification.unwrap_or_else(|error| {
+            match validate_workspace_file_in_root(root, path).and_then(|absolute_path| {
+                let metadata = fs::metadata(&absolute_path).map_err(|error| {
+                    LoreCommandError::new(
+                        "workspace_content_classification_unavailable",
+                        format!("Failed to inspect workspace file {path}: {error}"),
+                    )
+                })?;
+                Ok((
+                    absolute_path,
+                    metadata.len(),
+                    metadata_modified_nanos(&metadata),
+                ))
+            }) {
+                Ok((absolute_path, size, modified_nanos)) => {
+                    candidates.push(PendingClassification {
+                        event_index: index,
+                        path: path.to_owned(),
+                        absolute_path,
+                        size,
+                        modified_nanos,
+                    });
+                }
+                Err(error) => {
+                    log::debug!(
+                        "Workspace content classification unavailable for {path}: {}",
+                        error.message
+                    );
+                    resolved[index] = Some(unavailable);
+                }
+            }
+        } else {
+            resolved[index] = Some(unavailable);
+        }
+    }
+
+    // 批量查一次分类缓存，避免 512 个文件触发上千次 Mutex 加锁。
+    let mut cache_misses = Vec::new();
+    if !candidates.is_empty() {
+        let cache_guard = workspace_classification_cache().lock().ok();
+        for candidate in candidates {
+            let hit = candidate.modified_nanos.and_then(|modified_nanos| {
+                cache_guard
+                    .as_ref()?
+                    .get(&candidate.absolute_path)
+                    .filter(|entry| {
+                        entry.len == candidate.size && entry.modified_nanos == modified_nanos
+                    })
+                    .map(|entry| entry.classification)
+            });
+            if let Some(classification) = hit {
+                resolved[candidate.event_index] = Some(classification);
+            } else {
+                cache_misses.push(candidate);
+            }
+        }
+    }
+
+    // 在锁外顺序采样未命中文件，最后一次性批量回填缓存并采用 25% 渐进淘汰而非整表清空。
+    let mut new_entries = Vec::new();
+    for candidate in cache_misses {
+        let classification = fs::File::open(&candidate.absolute_path)
+            .and_then(|mut file| classify_file_content(&mut file, candidate.size, &mut sample))
+            .map_err(|error| {
+                LoreCommandError::new(
+                    "workspace_content_classification_unavailable",
+                    format!(
+                        "Failed to sample workspace file {}: {error}",
+                        candidate.path
+                    ),
+                )
+            });
+        match classification {
+            Ok(classified) => {
+                resolved[candidate.event_index] = Some(classified);
+                if let Some(modified_nanos) = candidate.modified_nanos {
+                    new_entries.push((
+                        candidate.absolute_path,
+                        CachedClassificationEntry {
+                            len: candidate.size,
+                            modified_nanos,
+                            classification: classified,
+                        },
+                    ));
+                }
+            }
+            Err(error) => {
                 log::debug!(
-                    "Workspace content classification unavailable for {path}: {}",
+                    "Workspace content classification unavailable for {}: {}",
+                    candidate.path,
                     error.message
                 );
-                unavailable
-            })
-        } else {
-            unavailable
+                resolved[candidate.event_index] = Some(unavailable);
+            }
+        }
+    }
+
+    if !new_entries.is_empty() {
+        // 单次批量采样超过缓存总上限时仅保留尾部预算条目，确保缓存永不超界。
+        if new_entries.len() > MAX_CLASSIFICATION_CACHE_ENTRIES {
+            let drain_count = new_entries.len() - MAX_CLASSIFICATION_CACHE_ENTRIES;
+            new_entries.drain(..drain_count);
+        }
+        if let Ok(mut cache) = workspace_classification_cache().lock() {
+            if cache.len() + new_entries.len() > MAX_CLASSIFICATION_CACHE_ENTRIES {
+                let target_keep = MAX_CLASSIFICATION_CACHE_ENTRIES
+                    .saturating_sub(MAX_CLASSIFICATION_CACHE_ENTRIES / 4)
+                    .saturating_sub(new_entries.len());
+                if cache.len() > target_keep {
+                    let remove_count = cache.len() - target_keep;
+                    let mut oldest: Vec<(u128, PathBuf)> = cache
+                        .iter()
+                        .map(|(path, entry)| (entry.modified_nanos, path.clone()))
+                        .collect();
+                    oldest.sort_unstable_by_key(|(ts, _)| *ts);
+                    for (_, path) in oldest.into_iter().take(remove_count) {
+                        cache.remove(&path);
+                    }
+                }
+            }
+            for (path, entry) in new_entries {
+                cache.insert(path, entry);
+            }
+        }
+    }
+
+    for (index, event) in events.iter_mut().enumerate() {
+        let Some(classification) = resolved[index] else {
+            continue;
+        };
+        let Some(data) = event.get_mut("data").and_then(Value::as_object_mut) else {
+            continue;
         };
         data.insert(
             "contentClassification".to_owned(),
@@ -1454,6 +1544,9 @@ pub(super) fn run_read_only_repository_status(
                 }
             };
 
+            // 与顶层 `lore::call::post_command_cleanup` 一致，为只读 Status 续租 Store keep-alive，
+            // 避免 15 秒窗口过期后每次后台轮询反复冷加载并立即销毁整个 ImmutableStore/MutableStore。
+            let keep_alive_repo = repository.clone();
             let result = lore_revision::repository::status::status_boxed(
                 repository,
                 paths,
@@ -1473,6 +1566,10 @@ pub(super) fn run_read_only_repository_status(
                 },
             )
             .await;
+            if let Some(duration) = scoped_execution.globals().store_keep_alive_duration() {
+                keep_alive_repo.spawn_keep_alive(duration);
+            }
+            drop(keep_alive_repo);
             scoped_execution.dispatcher.complete_result(result).await
         }),
     )

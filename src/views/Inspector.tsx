@@ -1,4 +1,4 @@
-import { List, effect, type ListRef, type ViewRef, View, Scroll, Text, computed, signal, token } from 'nsh'
+import { List, cleanup, effect, type ListRef, type ViewRef, View, Scroll, Text, computed, signal, token } from 'nsh'
 import { Clipboard } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup, TextView } from 'nsh/base'
 
@@ -62,15 +62,73 @@ function FileList(p: {
       ? state().selection?.path
       : undefined
   )
-  const changesByPath = computed(() => {
+  const revisionChanges = computed(() => {
     const s = state()
-    if (!s.changes || s.changesRevision?.revision !== p.revision.revision) return new Map<string, NativeReaderChange>()
-    return new Map(s.changes.map((c) => [c.path, c]))
+    return s.changesRevision?.revision === revId() ? s.changes : null
+  })
+  const changesByPath = computed(() => {
+    const list = revisionChanges()
+    if (!list) return new Map<string, NativeReaderChange>()
+    return new Map(list.map((c) => [c.path, c]))
   })
   const collapsed = signal(new Set<string>())
-  const filter = signal('')
+  const filterState = signal<{ rev: string; gen: number; raw: string; applied: string }>({
+    rev: '',
+    gen: 0,
+    raw: '',
+    applied: ''
+  })
+  let lastRevId = ''
+  let revGen = 0
+  let filterTimer: ReturnType<typeof setTimeout> | undefined
+  effect(() => {
+    const currentRev = revId()
+    if (lastRevId && lastRevId !== currentRev) {
+      // 每次切换修订递增代次并清空待执行防抖，防止 A -> B -> A 复活旧修订的残留筛选文案。
+      revGen += 1
+      if (filterTimer !== undefined) {
+        clearTimeout(filterTimer)
+        filterTimer = undefined
+      }
+      const nextGen = revGen
+      queueMicrotask(() => {
+        if (revGen === nextGen && filterState().gen !== nextGen) {
+          filterState.set({ rev: currentRev, gen: nextGen, raw: '', applied: '' })
+        }
+      })
+    }
+    lastRevId = currentRev
+  })
+  cleanup(() => {
+    if (filterTimer !== undefined) clearTimeout(filterTimer)
+  })
+  const filter = computed(() => {
+    const current = filterState()
+    return current.rev === revId() && current.gen === revGen ? current.raw : ''
+  })
+  const appliedFilter = computed(() => {
+    const current = filterState()
+    return current.rev === revId() && current.gen === revGen ? current.applied : ''
+  })
+  function setFilter(value: string) {
+    const rev = revId()
+    const gen = revGen
+    if (filterTimer !== undefined) {
+      clearTimeout(filterTimer)
+      filterTimer = undefined
+    }
+    if (p.items.length <= 300 || !value.trim()) {
+      filterState.set({ rev, gen, raw: value, applied: value })
+      return
+    }
+    filterState.set({ rev, gen, raw: value, applied: appliedFilter() })
+    filterTimer = setTimeout(() => {
+      filterTimer = undefined
+      if (revId() === rev && revGen === gen) filterState.set({ rev, gen, raw: value, applied: value })
+    }, 90)
+  }
   const visibleFiles = computed(() => {
-    const q = filter().trim().toLowerCase()
+    const q = appliedFilter().trim().toLowerCase()
     return q ? p.items.filter((f) => f.path.toLowerCase().includes(q)) : p.items
   })
   const totals = computed(() => {
@@ -113,25 +171,43 @@ function FileList(p: {
       : []
   )
   type Row = { id: string; name: string; depth: number; folder: boolean; path: string; file?: NativeReaderFile }
-  const projection = computed(() => {
-    const rows: Row[] = [],
-      folders: string[] = []
-    const folded = collapsed()
-    function walk(nodes: SidebarPathTreeNode<NativeReaderFile>[], depth: number, visible: boolean) {
+  // 全部目录路径集合仅依赖树结构，不随每次折叠切换重算；展开/收起目录时直接剪枝折叠子树。
+  const allFolders = computed(() => {
+    const folders: string[] = []
+    function collect(nodes: SidebarPathTreeNode<NativeReaderFile>[]) {
       for (const node of nodes) {
         if (node.kind === 'folder') {
           folders.push(node.path)
-          if (visible) rows.push({ id: 'dir:' + node.path, name: node.name, path: node.path, folder: true, depth })
-          walk(node.children, depth + 1, visible && !folded.has(node.path))
-        } else if (visible)
-          rows.push({ id: 'file:' + node.id, name: node.name, depth, folder: false, path: node.id, file: node.item })
+          collect(node.children)
+        }
       }
     }
-    if (tree()) walk(treeData(), 0, true)
-    else
-      for (const file of visibleFiles())
+    if (tree()) collect(treeData())
+    return folders
+  })
+  const projection = computed(() => {
+    const rows: Row[] = []
+    const paths: string[] = []
+    const folded = collapsed()
+    function walk(nodes: SidebarPathTreeNode<NativeReaderFile>[], depth: number) {
+      for (const node of nodes) {
+        if (node.kind === 'folder') {
+          rows.push({ id: 'dir:' + node.path, name: node.name, path: node.path, folder: true, depth })
+          if (!folded.has(node.path)) walk(node.children, depth + 1)
+        } else {
+          rows.push({ id: 'file:' + node.id, name: node.name, depth, folder: false, path: node.id, file: node.item })
+          paths.push(node.id)
+        }
+      }
+    }
+    if (tree()) walk(treeData(), 0)
+    else {
+      for (const file of visibleFiles()) {
         rows.push({ id: 'file:' + file.path, name: file.path, path: file.path, folder: false, file, depth: 0 })
-    return { folders, rows, paths: rows.filter((row) => !row.folder).map((row) => row.path) }
+        paths.push(file.path)
+      }
+    }
+    return { rows, paths }
   })
   effect(() => {
     const id = selected().primary
@@ -224,7 +300,7 @@ function FileList(p: {
             size={12}
             outline
             label={t('collapseAllFolders')}
-            onPress={() => collapsed.set(new Set(projection().folders))}
+            onPress={() => collapsed.set(new Set(allFolders()))}
           />
         </If>
         <If when={p.changes}>
@@ -264,7 +340,7 @@ function FileList(p: {
           ui={p.ui}
           label={t('filterPathsOrFiles')}
           value={filter()}
-          change={(v) => filter.set(v)}
+          change={setFilter}
         />
       </View>
       <If when={!!filter() && !visibleFiles().length}>
@@ -302,120 +378,120 @@ function FileList(p: {
           if (paths[next]) pick(paths[next], false, e.modifiers.shift)
         }}
       >
-        {(row) => (
-          <View
-            class="gap-1 px-2 flex-row items-center"
-            role="button"
-            focusable
-            testID={(row().folder ? 'dir-' : 'file-') + row().path}
-            accessibilityLabel={row().path}
-            accessibilityState={
-              row().folder ? { expanded: !collapsed().has(row().path) } : { selected: chosen().has(row().path) }
-            }
-            tooltip={<Hint text={row().path} />}
-            style={{
-              paddingLeft: 8 + row().depth * 13,
-              height: row().folder ? 28 : 36,
-              borderBottomWidth: 1,
-              borderColor: token('border'),
-              backgroundColor: token(!row().folder && chosen().has(row().path) ? 'accent' : 'background')
-            }}
-            focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
-            hoverStyle={{ backgroundColor: token('hover') }}
-            onContextMenu={(e) => {
-              if (row().folder) {
-                const prefix = row().path + '/'
-                const descendants = p.items.map((item) => item.path).filter((path) => path.startsWith(prefix))
-                if (descendants.length) {
-                  p.ui.desk.context(
-                    {
-                      path: row().path,
-                      directory: true,
-                      revisionPaths: descendants,
-                      revision: p.revision,
-                      source: p.changes ? 'revision-changes' : 'revision-files'
-                    },
-                    e.pagePosition
-                  )
+        {(row) => {
+          const isSelected = computed(() => !row().folder && chosen().has(row().path))
+          const isCollapsed = computed(() => row().folder && collapsed().has(row().path))
+          return (
+            <View
+              class="gap-1 px-2 flex-row items-center"
+              role="button"
+              focusable
+              testID={(row().folder ? 'dir-' : 'file-') + row().path}
+              accessibilityLabel={row().path}
+              accessibilityState={row().folder ? { expanded: !isCollapsed() } : { selected: isSelected() }}
+              tooltip={<Hint text={row().path} />}
+              style={{
+                paddingLeft: 8 + row().depth * 13,
+                height: row().folder ? 28 : 36,
+                borderBottomWidth: 1,
+                borderColor: token('border'),
+                backgroundColor: token(isSelected() ? 'accent' : 'background')
+              }}
+              focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+              hoverStyle={{ backgroundColor: token('hover') }}
+              onContextMenu={(e) => {
+                if (row().folder) {
+                  const prefix = row().path + '/'
+                  const descendants = p.items.map((item) => item.path).filter((path) => path.startsWith(prefix))
+                  if (descendants.length) {
+                    p.ui.desk.context(
+                      {
+                        path: row().path,
+                        directory: true,
+                        revisionPaths: descendants,
+                        revision: p.revision,
+                        source: p.changes ? 'revision-changes' : 'revision-files'
+                      },
+                      e.pagePosition
+                    )
+                  }
+                } else {
+                  menu(row().path, e.pagePosition)
                 }
-              } else {
-                menu(row().path, e.pagePosition)
-              }
-            }}
-            onPress={(e) => {
-              if (row().folder) toggle(row().path)
-              else {
-                pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift, true)
-                if (!p.changes && e.clickCount === 2) {
-                  const changed = changesByPath().get(row().path)
-                  if (changed) {
-                    void controller.inspector('changes').then(() => controller.selectFile(changed))
+              }}
+              onPress={(e) => {
+                if (row().folder) toggle(row().path)
+                else {
+                  pick(row().path, e.modifiers.control || e.modifiers.platform, e.modifiers.shift, true)
+                  if (!p.changes && e.clickCount === 2) {
+                    const changed = changesByPath().get(row().path)
+                    if (changed) {
+                      void controller.inspector('changes').then(() => controller.selectFile(changed))
+                    }
                   }
                 }
-              }
-            }}
-          >
-            <If
-              when={row().folder}
-              else={
-                <View class="gap-1 flex-1 flex-row items-center">
-                  <If when={p.changes && row().file}>
-                    {(file) => <Badge action={(file() as NativeReaderChange).action} />}
-                  </If>
-                  <If when={!p.changes}>
-                    <View style={{ width: 14, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                      <If when={changesByPath().get(row().path)}>{(change) => <Badge action={change().action} />}</If>
-                    </View>
-                  </If>
-                  <Icon name="file" size={13} tone="muted-foreground" />
-                  <View class="flex-1">
-                    <Text
-                      style={{
-                        numberOfLines: 1,
-                        fontSize: 11,
-                        fontWeight: chosen().has(row().path) ? '600' : '400',
-                        color: token(chosen().has(row().path) ? 'foreground' : 'soft'),
-                        textOverflow: 'ellipsis'
-                      }}
-                    >
-                      {pathName(row().path)}
-                    </Text>
-                    <If when={!tree() || (row().file as NativeReaderChange | undefined)?.sourcePath}>
+              }}
+            >
+              <If
+                when={row().folder}
+                else={
+                  <View class="gap-1 flex-1 flex-row items-center">
+                    <If when={p.changes && row().file}>
+                      {(file) => <Badge action={(file() as NativeReaderChange).action} />}
+                    </If>
+                    <If when={!p.changes}>
+                      <View style={{ width: 14, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                        <If when={changesByPath().get(row().path)}>{(change) => <Badge action={change().action} />}</If>
+                      </View>
+                    </If>
+                    <Icon name="file" size={13} tone="muted-foreground" />
+                    <View class="flex-1">
                       <Text
                         style={{
                           numberOfLines: 1,
-                          fontSize: 10,
-                          color: token('muted-foreground'),
-                          textOverflow: 'ellipsis-start'
+                          fontSize: 11,
+                          fontWeight: isSelected() ? '600' : '400',
+                          color: token(isSelected() ? 'foreground' : 'soft'),
+                          textOverflow: 'ellipsis'
                         }}
                       >
-                        {(row().file as NativeReaderChange).sourcePath
-                          ? (row().file as NativeReaderChange).sourcePath + ' → ' + row().path
-                          : row().path}
+                        {pathName(row().path)}
                       </Text>
+                      <If when={!tree() || (row().file as NativeReaderChange | undefined)?.sourcePath}>
+                        <Text
+                          style={{
+                            numberOfLines: 1,
+                            fontSize: 10,
+                            color: token('muted-foreground'),
+                            textOverflow: 'ellipsis-start'
+                          }}
+                        >
+                          {(row().file as NativeReaderChange | undefined)?.sourcePath
+                            ? (row().file as NativeReaderChange | undefined)?.sourcePath + ' → ' + row().path
+                            : row().path}
+                        </Text>
+                      </If>
+                    </View>
+                    <If when={!p.changes ? row().file : undefined}>
+                      {(file) => (
+                        <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
+                          {formatBytes(file().size)}
+                        </Text>
+                      )}
                     </If>
                   </View>
-                  <If when={!p.changes ? row().file : undefined}>
-                    {(file) => (
-                      <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{formatBytes(file().size)}</Text>
-                    )}
-                  </If>
-                </View>
-              }
-            >
-              <Icon
-                name={collapsed().has(row().path) ? 'chevron-right' : 'chevron-down'}
-                size={11}
-                tone="muted-foreground"
-              />
-              <Icon name={collapsed().has(row().path) ? 'folder' : 'folder-open'} size={13} tone="muted-foreground" />
-              <Text style={{ flex: 1, fontSize: 11, color: token('soft'), fontWeight: '600', numberOfLines: 1 }}>
-                {row().name}
-              </Text>
-              <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{totals().get(row().path) ?? 0}</Text>
-            </If>
-          </View>
-        )}
+                }
+              >
+                <Icon name={isCollapsed() ? 'chevron-right' : 'chevron-down'} size={11} tone="muted-foreground" />
+                <Icon name={isCollapsed() ? 'folder' : 'folder-open'} size={13} tone="muted-foreground" />
+                <Text style={{ flex: 1, fontSize: 11, color: token('soft'), fontWeight: '600', numberOfLines: 1 }}>
+                  {row().name}
+                </Text>
+                <Text style={{ fontSize: 10, color: token('muted-foreground') }}>{totals().get(row().path) ?? 0}</Text>
+              </If>
+            </View>
+          )
+        }}
       </List>
       <If when={p.changes ? undefined : primary()}>
         {(file) => (
@@ -530,17 +606,22 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
       : null
   )
   const targetParent = computed(() => props.revision.parentIds[props.compareParentIndex] ?? props.revision.parentIds[0])
+  const opts = computed(() => desk.options())
   const expectedPatchKey = computed(() => {
     const root = desk.root()
     const sel = targetSelection()
     if (!root || !sel) return null
-    return makeReaderPatchKey(root, props.revision.revision, targetParent(), sel.path)
+    const o = opts()
+    return makeReaderPatchKey(root, props.revision.revision, targetParent(), sel.path, {
+      contextLines: o.contextLines,
+      ignoreWhitespaceEol: o.ignoreWhitespaceEol ?? o.ignoreWhitespace,
+      ignoreWhitespaceInline: o.ignoreWhitespaceInline ?? o.ignoreWhitespace
+    })
   })
   const exactPatch = computed(() => {
     const key = expectedPatchKey()
     return key && state().patchKey === key ? state().patch : null
   })
-  const opts = computed(() => desk.options())
 
   const patchQuery = useRead<string, InspectorPatchPayload>(
     () => {
@@ -650,6 +731,16 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
               selection.action === 'delete' ? undefined : { path: selection.path, revision: revision.revision }
             const asset = await loadAssetPair(ui, before, after, false, active)
             return { kind: 'asset', revision, compareParent, selection, asset }
+          }
+          // 展开全文模式此前可能跳过了冗余 patch 读取，全文失败且当前选区仍一致时立即补拉真实补丁作为回退内容。
+          if (
+            active() &&
+            !patch &&
+            state().busy !== 'diff' &&
+            state().revision?.revision === revision.revision &&
+            state().selection?.path === selection.path
+          ) {
+            void ui.controller.reloadPatch()
           }
           return {
             kind: 'text',

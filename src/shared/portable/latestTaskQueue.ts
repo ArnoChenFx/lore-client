@@ -106,12 +106,15 @@ export class LatestTaskQueue {
     const current = this.pending
     this.pending = null
     this.active = true
-    void current
-      .execute()
-      .then(current.resolve, current.reject)
-      .finally(() => {
-        this.active = false
-        this.drain()
-      })
+    let taskPromise: Promise<unknown>
+    try {
+      taskPromise = current.execute()
+    } catch (error) {
+      taskPromise = Promise.reject(error instanceof Error ? error : new Error(String(error)))
+    }
+    void taskPromise.then(current.resolve, current.reject).finally(() => {
+      this.active = false
+      this.drain()
+    })
   }
 }

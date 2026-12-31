@@ -323,4 +323,45 @@ describe('native repository reader', () => {
     })
     await expect(api.open('repo', 100)).rejects.toMatchObject({ code: 'reader_permission_denied' })
   })
+
+  it('reloads the active revision patch when diff-affecting desktop options change via configure', async () => {
+    const diff = mock(
+      async (_root: string, _target: string, path: string, _parent?: string, opts?: { contextLines?: number }) => ({
+        path,
+        binary: false,
+        patch: `ctx=${opts?.contextLines ?? 3}`
+      })
+    )
+    const { app, read } = await fixture({ changes: async () => [text], diff })
+    await app.open('project')
+    expect(read().patch?.patch).toBe('ctx=3')
+
+    app.configure({
+      desktop: {
+        ...(read().prefs.desktop as NonNullable<NativeReaderPreferences['desktop']>),
+        contextLines: 8
+      }
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(read().patch?.patch).toBe('ctx=8')
+    expect(diff).toHaveBeenCalledTimes(2)
+  })
+
+  it('updates desktop layout preferences in memory immediately while debouncing disk persistence on resize', async () => {
+    const save = mock(async () => null)
+    const { app, read } = await fixture({ save })
+    await app.open('project')
+    const savesBefore = save.mock.calls.length
+
+    app.resize({ desktop: { view: 'changes' } })
+    expect(read().prefs.desktop?.view).toBe('changes')
+    expect(save.mock.calls.length).toBe(savesBefore)
+
+    app.resize({ desktop: { view: 'history' } })
+    expect(read().prefs.desktop?.view).toBe('history')
+    app.flushResize()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(save.mock.calls.length).toBe(savesBefore + 1)
+    expect(read().prefs.desktop?.view).toBe('history')
+  })
 })

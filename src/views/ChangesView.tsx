@@ -1,4 +1,4 @@
-import { List, View, Text, computed, effect, signal, type ListRef, type ViewRef } from 'nsh'
+import { List, View, Text, cleanup, computed, effect, signal, type ListRef, type ViewRef } from 'nsh'
 import { token } from 'nsh'
 import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 
@@ -90,10 +90,37 @@ function sameChangeTreeRows(prev: ChangeTreeRow[], next: ChangeTreeRow[]): boole
       (af.id !== bf.id ||
         af.status !== bf.status ||
         af.staged !== bf.staged ||
+        af.size !== bf.size ||
         af.previousPath !== bf.previousPath ||
         af.conflict !== bf.conflict ||
         af.conflictUnresolved !== bf.conflictUnresolved ||
-        af.contentClassification?.kind !== bf.contentClassification?.kind)
+        af.contentClassification?.kind !== bf.contentClassification?.kind ||
+        af.contentClassification?.source !== bf.contentClassification?.source)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameChangeFileList(prev: ChangeFile[], next: ChangeFile[]): boolean {
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]
+    const b = next[i]
+    if (
+      a.id !== b.id ||
+      a.path !== b.path ||
+      a.name !== b.name ||
+      a.status !== b.status ||
+      a.staged !== b.staged ||
+      a.size !== b.size ||
+      a.previousPath !== b.previousPath ||
+      a.conflict !== b.conflict ||
+      a.conflictUnresolved !== b.conflictUnresolved ||
+      a.contentClassification?.kind !== b.contentClassification?.kind ||
+      a.contentClassification?.source !== b.contentClassification?.source
     ) {
       return false
     }
@@ -107,29 +134,57 @@ export function ChangesView(p: { ui: UI }) {
   const ui = p.ui
   const { desk, state, word, t, command } = ui
   const query = signal('')
+  const debouncedQuery = signal('')
+  let queryTimer: ReturnType<typeof setTimeout> | undefined
+  cleanup(() => {
+    if (queryTimer !== undefined) clearTimeout(queryTimer)
+  })
+  function setQuery(value: string) {
+    query.set(value)
+    if (queryTimer !== undefined) {
+      clearTimeout(queryTimer)
+      queryTimer = undefined
+    }
+    if (all().length <= 300 || !value.trim()) {
+      debouncedQuery.set(value)
+      return
+    }
+    queryTimer = setTimeout(() => {
+      queryTimer = undefined
+      debouncedQuery.set(value)
+    }, 90)
+  }
   const unstagedTree = computed(() => desk.options().localTree ?? true)
   const stagedTree = computed(() => desk.options().localStagedTree ?? desk.options().localTree ?? true)
   const pushAfterCommit = computed(() => desk.options().localChangesPushAfterCommit ?? true)
 
-  // 按仓库与分区分别派生目录折叠签名，避免无关偏好变动（如调整分割线）触发两棵文件树重建。
+  // 按仓库与分区分别派生目录折叠集合；desk.resize 立即同步内存偏好并防抖写盘，避免单一真相源分叉与写盘风暴。
   const savedCollapsedEntry = computed(() =>
     (desk.options().localChangesCollapsedDirectories ?? []).find((item) => item.repositoryPath === desk.root())
   )
   const unstagedFoldedKey = computed(() => (savedCollapsedEntry()?.unstaged ?? []).join('\0'))
   const stagedFoldedKey = computed(() => (savedCollapsedEntry()?.staged ?? []).join('\0'))
   const folded = [
-    computed(() => new Set(unstagedFoldedKey() ? unstagedFoldedKey().split('\0') : [])),
-    computed(() => new Set(stagedFoldedKey() ? stagedFoldedKey().split('\0') : []))
+    computed(() => {
+      const key = unstagedFoldedKey()
+      return new Set(key ? key.split('\0') : [])
+    }),
+    computed(() => {
+      const key = stagedFoldedKey()
+      return new Set(key ? key.split('\0') : [])
+    })
   ] as const
   function persistFolded(side: number, nextSet: Set<string>) {
     const root = desk.root()
     if (!root) return
+    const nextUnstaged = side === 0 ? nextSet : folded[0]()
+    const nextStaged = side === 1 ? nextSet : folded[1]()
     const existing = (desk.options().localChangesCollapsedDirectories ?? []).filter(
       (item) => item.repositoryPath !== root
     )
-    const unstaged = [...(side === 0 ? nextSet : folded[0]())].slice(0, 4096)
-    const staged = [...(side === 1 ? nextSet : folded[1]())].slice(0, 4096)
-    desk.save({
+    const unstaged = [...nextUnstaged].slice(0, 4096)
+    const staged = [...nextStaged].slice(0, 4096)
+    desk.resize({
       localChangesCollapsedDirectories:
         unstaged.length || staged.length
           ? [...existing, { repositoryPath: root, unstaged, staged }].slice(-256)
@@ -148,33 +203,55 @@ export function ChangesView(p: { ui: UI }) {
   const unresolved = computed(() => unresolvedCount() > 0)
   const blocked = () => !!session() || !!desk.busy() || desk.loading()
   const all = computed(() => snapshot()?.changes ?? [])
-  const sides = computed(() => [all().filter((f) => !f.staged), all().filter((f) => f.staged)])
-  const fileById = computed(() => [
-    new Map(sides()[0].map((f) => [f.id, f])),
-    new Map(sides()[1].map((f) => [f.id, f]))
-  ])
+  // 将未暂存与已暂存拆为独立稳定派生，仅发生变动的一侧才重建索引与文件树。
+  let stableUnstaged: ChangeFile[] = []
+  const unstagedFiles = computed(() => {
+    const next = all().filter((f) => !f.staged)
+    if (sameChangeFileList(stableUnstaged, next)) return stableUnstaged
+    stableUnstaged = next
+    return next
+  })
+  let stableStaged: ChangeFile[] = []
+  const stagedFiles = computed(() => {
+    const next = all().filter((f) => f.staged)
+    if (sameChangeFileList(stableStaged, next)) return stableStaged
+    stableStaged = next
+    return next
+  })
+  const sides = () => [unstagedFiles(), stagedFiles()] as const
+  const unstagedById = computed(() => new Map(unstagedFiles().map((f) => [f.id, f])))
+  const stagedById = computed(() => new Map(stagedFiles().map((f) => [f.id, f])))
+  const fileById = () => [unstagedById(), stagedById()] as const
+  const sectionObjectIds = [
+    computed(() => collectChangeObjectIds(unstagedFiles())),
+    computed(() => collectChangeObjectIds(stagedFiles()))
+  ] as const
   const visibleUnstaged = computed(() => {
-    const term = query().trim().toLowerCase()
-    const list = sides()[0]
+    const term = debouncedQuery().trim().toLowerCase()
+    const list = unstagedFiles()
     const matched = term ? list.filter((f) => changeFilePath(f).toLowerCase().includes(term)) : list
     return sectionRows(matched, unstagedTree(), folded[0](), false)
   })
   const visibleStaged = computed(() => {
-    const term = query().trim().toLowerCase()
-    const list = sides()[1]
+    const term = debouncedQuery().trim().toLowerCase()
+    const list = stagedFiles()
     const matched = term ? list.filter((f) => changeFilePath(f).toLowerCase().includes(term)) : list
     return sectionRows(matched, stagedTree(), folded[1](), true)
   })
   const visible = () => [visibleUnstaged(), visibleStaged()] as const
+  const visibleRowById = [
+    computed(() => new Map(visibleUnstaged().map((r) => [r.id, r]))),
+    computed(() => new Map(visibleStaged().map((r) => [r.id, r])))
+  ] as const
   // 快照更新（如暂存、丢弃或外部修改）后修剪已不存在的对象 ID，避免幽灵选区残留；
-  // 仅选中文件时直接按 O(1) Map 校验，不构造完整展开树或全量目录集合。
+  // 仅选中文件时直接按 O(1) Map 校验，选中目录时复用按分区缓存的对象 ID 集合。
   effect(() => {
     const current = selection()
     if (!current.ids.length) return
     const sideIndex = Number(current.staged)
     const sideMap = fileById()[sideIndex]
     const hasDirectorySelection = current.ids.some(isChangeDirectoryObjectId)
-    const sectionValid = hasDirectorySelection ? collectChangeObjectIds(sides()[sideIndex]) : null
+    const sectionValid = hasDirectorySelection ? sectionObjectIds[sideIndex]() : null
     const nextIds = current.ids.filter((id) =>
       sectionValid ? sectionValid.has(id) : id.startsWith('file:') && sideMap.has(id.slice(5))
     )
@@ -195,9 +272,16 @@ export function ChangesView(p: { ui: UI }) {
     const s = selection()
     if (!s.ids.length) return []
     const i = Number(s.staged)
-    if (s.ids.length === 1 && s.ids[0].startsWith('file:')) {
-      const hit = fileById()[i].get(s.ids[0].slice(5))
-      return hit ? [hit] : []
+    if (s.ids.length === 1) {
+      const only = s.ids[0]
+      if (only.startsWith('file:')) {
+        const hit = fileById()[i].get(only.slice(5))
+        return hit ? [hit] : []
+      }
+      if (!debouncedQuery().trim()) {
+        const dirRow = visibleRowById[i]().get(only)
+        if (dirRow?.kind === 'directory') return dirRow.descendantFiles
+      }
     }
     return resolveSelectedChangeFilesDirect(s.ids, sides()[i], i === 1 ? 'staged' : 'unstaged')
   })
@@ -207,6 +291,12 @@ export function ChangesView(p: { ui: UI }) {
     const path = changeDirectoryPathFromObjectId(s.primary)
     if (!path) return null
     const i = Number(s.staged)
+    if (!debouncedQuery().trim()) {
+      const dirRow = visibleRowById[i]().get(s.primary)
+      if (dirRow?.kind === 'directory') {
+        return dirRow.descendantIds.length ? { path, count: dirRow.descendantIds.length } : null
+      }
+    }
     const descendants = resolveSelectedChangeFilesDirect([s.primary], sides()[i], i === 1 ? 'staged' : 'unstaged')
     return descendants.length ? { path, count: descendants.length } : null
   })
@@ -234,10 +324,11 @@ export function ChangesView(p: { ui: UI }) {
   function select(staged: boolean, row: ChangeTreeRow, toggleMode: boolean, range: boolean, context: boolean) {
     const old = selection()
     const ids = old.staged === staged ? old.ids : []
+    // 仅 Shift 连续范围选择才需要全量可见行 ID 列表，普通单击与 Ctrl 增减避免在万级列表上分配整表数组。
     const next = context
       ? selectChangeContext(ids, row.id)
       : selectChangeFile(
-          visible()[Number(staged)].map((r) => r.id),
+          range ? visible()[Number(staged)].map((r) => r.id) : [],
           ids,
           row.id,
           old.staged === staged ? old.anchor : null,
@@ -292,6 +383,12 @@ export function ChangesView(p: { ui: UI }) {
       if (sameChangeTreeRows(stableRows, next)) return stableRows
       stableRows = next
       return next
+    })
+    const rowIndexById = computed(() => {
+      const list = rows()
+      const map = new Map<string, number>()
+      for (let i = 0; i < list.length; i += 1) map.set(list[i].id, i)
+      return map
     })
     const list = signal<ListRef | null>(null)
     // 仅在跨视图定向聚焦（如“在更改中查看”或冲突聚焦）时自动滚入视口；
@@ -455,7 +552,7 @@ export function ChangesView(p: { ui: UI }) {
               return
             }
             const currentRows = rows()
-            const i = currentRows.findIndex((r) => r.id === selection().primary)
+            const i = rowIndexById().get(selection().primary) ?? -1
             if (isTree() && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && currentRows[i]?.kind === 'directory') {
               const dir = currentRows[i]
               const isCollapsed = folded[index]().has(dir.path)
@@ -481,8 +578,10 @@ export function ChangesView(p: { ui: UI }) {
           }}
         >
           {(row) => {
-            // 每行独立记录悬停对象 ID，移动鼠标只通知当前回收单元，且单元复用时不会误显旧按钮。
+            // 每行独立记录悬停对象 ID 与选中/折叠布尔派生，移动鼠标或上下切换只更新受影响的单元。
             const hoveredRowId = signal('')
+            const isSelected = computed(() => selected(row().id))
+            const isCollapsed = computed(() => row().kind === 'directory' && folded[index]().has(row().path))
             return (
               <View
                 class="flex-row items-stretch"
@@ -493,7 +592,7 @@ export function ChangesView(p: { ui: UI }) {
                   height: row().kind === 'directory' ? 29 : 36,
                   borderBottomWidth: 1,
                   borderColor: token('lineSoft'),
-                  backgroundColor: token(selected(row().id) ? 'accent' : 'background')
+                  backgroundColor: token(isSelected() ? 'accent' : 'background')
                 }}
                 hoverStyle={{ backgroundColor: token('hover') }}
               >
@@ -506,8 +605,8 @@ export function ChangesView(p: { ui: UI }) {
                   accessibilityLabel={row().path}
                   accessibilityState={
                     row().kind === 'directory'
-                      ? { expanded: !folded[index]().has(row().path), selected: selected(row().id) }
-                      : { selected: selected(row().id) }
+                      ? { expanded: !isCollapsed(), selected: isSelected() }
+                      : { selected: isSelected() }
                   }
                   testID={(staged ? 'staged-' : 'unstaged-') + row().path}
                   tooltip={<Hint text={row().path} />}
@@ -521,7 +620,7 @@ export function ChangesView(p: { ui: UI }) {
                     // 仅双击行执行暂存/取消暂存，避免键盘 Space 误触发写操作（Enter 已由 List onKeyDown 处理）。
                     if (e.clickCount === 2) {
                       if (!blocked())
-                        void desk.stage(selected(row().id) && chosen().length ? chosen() : rowFiles(row()), staged)
+                        void desk.stage(isSelected() && chosen().length ? chosen() : rowFiles(row()), staged)
                     } else select(staged, row(), e.modifiers.control || e.modifiers.platform, e.modifiers.shift, false)
                   }}
                 >
@@ -534,7 +633,7 @@ export function ChangesView(p: { ui: UI }) {
                       </View>
                     }
                   >
-                    <Icon name={folded[index]().has(row().path) ? 'folder' : 'folder-open'} tone="muted-foreground" />
+                    <Icon name={isCollapsed() ? 'folder' : 'folder-open'} tone="muted-foreground" />
                   </If>
                   <View class="flex-1">
                     <Text
@@ -610,9 +709,9 @@ export function ChangesView(p: { ui: UI }) {
                   >
                     <Tool
                       id={'fold-' + prefix + row().path}
-                      icon={folded[index]().has(row().path) ? 'chevron-right' : 'chevron-down'}
+                      icon={isCollapsed() ? 'chevron-right' : 'chevron-down'}
                       label={row().path}
-                      expanded={!folded[index]().has(row().path)}
+                      expanded={!isCollapsed()}
                       size={11}
                       width={15}
                       onPress={() => toggle(row(), index)}
@@ -731,13 +830,7 @@ export function ChangesView(p: { ui: UI }) {
                 borderColor: token('border')
               }}
             >
-              <Filter
-                ui={ui}
-                id="filter-changes"
-                label={t('filterPathsOrFiles')}
-                value={query()}
-                change={(s) => query.set(s)}
-              />
+              <Filter ui={ui} id="filter-changes" label={t('filterPathsOrFiles')} value={query()} change={setQuery} />
               <If when={files().length > 1}>
                 <Text style={{ fontSize: 10, color: token('muted-foreground') }}>
                   {ui.fmt('status.selectedObjectCount', { count: files().length })}

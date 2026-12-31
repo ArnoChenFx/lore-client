@@ -5,9 +5,11 @@ use image::{
     ImageEncoder,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::Cursor;
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 fn encode_data_url(mime: &str, bytes: &[u8]) -> String {
@@ -88,9 +90,31 @@ fn looks_encrypted_pdf(bytes: &[u8]) -> bool {
             .any(|w| w == b"/Encrypt")
 }
 
-/// 进程级有界 PDF 文档 LRU 缓存（2 槽，对应对比视图前后两侧），翻页时复用已解析文档，
-/// 避免缓存多份数 MB 的原始 PDF 字节常驻内存。
-type PdfCache = Mutex<VecDeque<(u64, Arc<hayro::hayro_syntax::Pdf>)>>;
+/// 进程级有界 PDF 文档 LRU 缓存（2 槽，对应对比视图前后两侧），翻页时直接命中已校验源与已解析文档，
+/// 免去每次翻页重新争抢 HEAVY_READ_LOCK、重复读取整份 PDF 文件或二次全量解码。
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PdfSourceKey {
+    Revision {
+        root: String,
+        path: String,
+        revision: String,
+        limit_bits: u64,
+    },
+    Workspace {
+        root: String,
+        path: String,
+        stamp: lore_core::reader::WorkspaceFileStamp,
+        limit_bits: u64,
+    },
+}
+
+struct CachedPdfEntry {
+    source_key: PdfSourceKey,
+    size: u64,
+    doc: Arc<hayro::hayro_syntax::Pdf>,
+}
+
+type PdfCache = Mutex<VecDeque<CachedPdfEntry>>;
 const MAX_CACHED_PDFS: usize = 2;
 
 fn pdf_cache() -> &'static PdfCache {
@@ -106,60 +130,71 @@ pub fn clear_pdf_cache() {
     }
 }
 
-fn fnv1a_bytes_key(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for &b in &(bytes.len() as u64).to_le_bytes() {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x100000001b3);
+/// 在阻塞池内查表并复核工作区文件边界（不持锁执行任何文件系统 I/O，不阻塞异步执行器线程）。
+fn lookup_cached_pdf_by_source(
+    root: &str,
+    path: &str,
+    revision: Option<&str>,
+    limit_bits: u64,
+) -> Option<(Arc<hayro::hayro_syntax::Pdf>, u64)> {
+    if let Some(req_rev) = revision {
+        let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let pos = cache.iter().position(|entry| {
+            matches!(
+                &entry.source_key,
+                PdfSourceKey::Revision {
+                    root: r,
+                    path: p,
+                    revision: rev,
+                    limit_bits: lb,
+                } if r == root && p == path && rev == req_rev && *lb == limit_bits
+            )
+        })?;
+        let entry = cache.remove(pos).expect("index exists");
+        let doc = Arc::clone(&entry.doc);
+        let size = entry.size;
+        cache.push_back(entry);
+        return Some((doc, size));
     }
-    // 对头部、中部、尾部采样结合总长度做快速指纹（避免为每页翻页计算全量 SHA-256）。
-    let len = bytes.len();
-    let slices: [&[u8]; 3] = [
-        &bytes[..len.min(4096)],
-        &bytes[len / 2..(len / 2 + 4096).min(len)],
-        &bytes[len.saturating_sub(4096)..],
-    ];
-    for slice in slices {
-        for &b in slice {
-            hash ^= u64::from(b);
-            hash = hash.wrapping_mul(0x100000001b3);
+
+    // 工作区 PDF 先在锁内快照候选，再在锁外复核仓库根目录、相对路径、符号链接归属与 mtime/len。
+    let candidate = {
+        let cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.iter().find_map(|entry| match &entry.source_key {
+            PdfSourceKey::Workspace {
+                root: r,
+                path: p,
+                stamp,
+                limit_bits: lb,
+            } if r == root && p == path && *lb == limit_bits => Some((
+                entry.source_key.clone(),
+                stamp.clone(),
+                Arc::clone(&entry.doc),
+                entry.size,
+            )),
+            _ => None,
+        })
+    }?;
+    let (candidate_key, stamp, doc, size) = candidate;
+    let valid = lore_core::reader::verify_workspace_file_stamp(root, path, &stamp);
+    let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if valid {
+        if let Some(pos) = cache.iter().position(|e| e.source_key == candidate_key) {
+            let entry = cache.remove(pos).expect("index exists");
+            cache.push_back(entry);
         }
+        Some((doc, size))
+    } else {
+        // 文件已修改或符号链接越界，立即驱逐过时条目并回退完整读取校验。
+        cache.retain(|e| e.source_key != candidate_key);
+        None
     }
-    hash
 }
 
-fn draw_page(bytes: Vec<u8>, page_index: u32) -> Result<(String, usize), String> {
-    let cache_key = fnv1a_bytes_key(&bytes);
-    let doc = {
-        let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = cache.iter().position(|(k, _)| *k == cache_key) {
-            let entry = cache.remove(pos).expect("index exists");
-            let doc = Arc::clone(&entry.1);
-            cache.push_back(entry);
-            Some(doc)
-        } else {
-            None
-        }
-    };
-    let doc = match doc {
-        Some(existing) => existing,
-        None => {
-            let encrypted_hint = looks_encrypted_pdf(&bytes);
-            let parsed = Arc::new(hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| {
-                if encrypted_hint {
-                    "pdf_password_protected"
-                } else {
-                    "native_asset_invalid"
-                }
-            })?);
-            let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
-            while cache.len() >= MAX_CACHED_PDFS {
-                cache.pop_front();
-            }
-            cache.push_back((cache_key, Arc::clone(&parsed)));
-            parsed
-        }
-    };
+fn render_pdf_page(
+    doc: &hayro::hayro_syntax::Pdf,
+    page_index: u32,
+) -> Result<(String, usize), String> {
     let pages = doc.pages();
     let page = pages
         .iter()
@@ -182,8 +217,48 @@ fn draw_page(bytes: Vec<u8>, page_index: u32) -> Result<(String, usize), String>
         &Default::default(),
         &cfg,
     );
-    let raw = image.into_png().map_err(|_| "native_asset_invalid")?;
+    // 背景固定为不透明白色（alpha=255），premultiplied RGBA8 与直通 RGBA8 等价，直接用 Fast PNG 编码加速翻页。
+    let pw = u32::from(image.width());
+    let ph = u32::from(image.height());
+    let mut raw = Vec::with_capacity((pw as usize) * (ph as usize));
+    PngEncoder::new_with_quality(&mut raw, CompressionType::Fast, FilterType::Sub)
+        .write_image(
+            image.data_as_u8_slice(),
+            pw,
+            ph,
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|_| "native_asset_invalid")?;
     Ok((png(&raw)?, pages.len()))
+}
+
+fn draw_page(
+    bytes: Vec<u8>,
+    page_index: u32,
+    source_key: Option<PdfSourceKey>,
+    file_size: u64,
+) -> Result<(String, usize), String> {
+    let encrypted_hint = looks_encrypted_pdf(&bytes);
+    let parsed = Arc::new(hayro::hayro_syntax::Pdf::new(bytes).map_err(|_| {
+        if encrypted_hint {
+            "pdf_password_protected"
+        } else {
+            "native_asset_invalid"
+        }
+    })?);
+    if let Some(key) = source_key {
+        let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|entry| entry.source_key != key);
+        while cache.len() >= MAX_CACHED_PDFS {
+            cache.pop_front();
+        }
+        cache.push_back(CachedPdfEntry {
+            source_key: key,
+            size: file_size,
+            doc: Arc::clone(&parsed),
+        });
+    }
+    render_pdf_page(&parsed, page_index)
 }
 
 use crate::renderer::{Materials, Triangle};
@@ -842,61 +917,60 @@ fn geometry(bytes: &[u8], mime: &str) -> Result<(Vec<Triangle>, Materials, bool)
         let mut vertex_budget = 2_000_000usize;
         let root_nodes = collect_gltf_root_nodes(root);
         if !root_nodes.is_empty() {
-            // 按祖先栈检测环而非全局排重，既防死循环也兼容合法复用子节点的导出器。
-            struct Frame {
-                node_index: usize,
-                parent: Matrix,
-                ancestors: Vec<usize>,
+            // 共享单条 DFS 祖先栈检测环，消除每个子节点 Vec::clone() 堆分配，同时兼容合法复用子节点。
+            enum WalkStep {
+                Enter(usize, Matrix),
+                Exit,
             }
-            let mut work: Vec<Frame> = root_nodes
+            let mut work: Vec<WalkStep> = root_nodes
                 .into_iter()
                 .rev()
-                .map(|node_index| Frame {
-                    node_index,
-                    parent: IDENTITY_MATRIX,
-                    ancestors: Vec::new(),
-                })
+                .map(|node_index| WalkStep::Enter(node_index, IDENTITY_MATRIX))
                 .collect();
+            let mut ancestors: Vec<usize> = Vec::with_capacity(32);
             let mut instance_count = 0usize;
-            while let Some(frame) = work.pop() {
-                if frame.ancestors.len() >= 128 || frame.ancestors.contains(&frame.node_index) {
-                    return Err("native_asset_invalid".into());
-                }
-                instance_count += 1;
-                if instance_count > 100_000 {
-                    return Err("native_preview_limit".into());
-                }
-                let Some(node) = root.nodes.get(frame.node_index) else {
-                    continue;
-                };
-                let world = compose(frame.parent, node_local_matrix(node));
-                if let Some(children) = &node.children {
-                    let mut next_ancestors = frame.ancestors;
-                    next_ancestors.push(frame.node_index);
-                    for child in children.iter().rev() {
-                        if child.value() < root.nodes.len() {
-                            work.push(Frame {
-                                node_index: child.value(),
-                                parent: world,
-                                ancestors: next_ancestors.clone(),
-                            });
-                        }
+            while let Some(step) = work.pop() {
+                match step {
+                    WalkStep::Exit => {
+                        ancestors.pop();
                     }
-                }
-                if let Some(mesh_idx) = node.mesh {
-                    if let Some(mesh) = root.meshes.get(mesh_idx.value()) {
-                        append_gltf_mesh(
-                            root,
-                            &buffers,
-                            mesh,
-                            world,
-                            &mut faces,
-                            &mut materials,
-                            &mut vertex_budget,
-                            &mut truncated,
-                        )?;
-                        if truncated {
-                            break;
+                    WalkStep::Enter(node_index, parent) => {
+                        if ancestors.len() >= 128 || ancestors.contains(&node_index) {
+                            return Err("native_asset_invalid".into());
+                        }
+                        instance_count += 1;
+                        if instance_count > 100_000 {
+                            return Err("native_preview_limit".into());
+                        }
+                        let Some(node) = root.nodes.get(node_index) else {
+                            continue;
+                        };
+                        let world = compose(parent, node_local_matrix(node));
+                        if let Some(children) = &node.children {
+                            ancestors.push(node_index);
+                            work.push(WalkStep::Exit);
+                            for child in children.iter().rev() {
+                                if child.value() < root.nodes.len() {
+                                    work.push(WalkStep::Enter(child.value(), world));
+                                }
+                            }
+                        }
+                        if let Some(mesh_idx) = node.mesh {
+                            if let Some(mesh) = root.meshes.get(mesh_idx.value()) {
+                                append_gltf_mesh(
+                                    root,
+                                    &buffers,
+                                    mesh,
+                                    world,
+                                    &mut faces,
+                                    &mut materials,
+                                    &mut vertex_budget,
+                                    &mut truncated,
+                                )?;
+                                if truncated {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -1138,6 +1212,45 @@ fn texture(bytes: &[u8]) -> Option<String> {
     png(&raw).ok()
 }
 
+#[derive(Serialize)]
+struct PreviewPayload<'a, D: Serialize = ()> {
+    size: u64,
+    kind: &'a str,
+    mime: &'a str,
+    state: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<D>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pages: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    truncated: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    csv: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PreviewOk<'a, D: Serialize = ()> {
+    #[serde(rename = "Ok")]
+    ok: PreviewPayload<'a, D>,
+}
+
+#[derive(Serialize)]
+struct PreviewErr<'a> {
+    #[serde(rename = "Err")]
+    err: PreviewErrCode<'a>,
+}
+
+#[derive(Serialize)]
+struct PreviewErrCode<'a> {
+    code: &'a str,
+}
+
 pub async fn preview(
     root: String,
     path: String,
@@ -1146,56 +1259,180 @@ pub async fn preview(
     limit: f64,
     page: u32,
 ) -> Result<String, String> {
+    let limit_bits = limit.to_bits();
+    // PDF 翻页直接命中已校验源的进程缓存，所有工作区复核与栅格化都在阻塞池内完成，
+    // 无需再次争抢 HEAVY_READ_LOCK 或重读数十 MiB 文件，也不在异步执行器线程上阻塞 I/O。
+    if !metadata_only
+        && Path::new(&path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+    {
+        let lookup_root = root.clone();
+        let lookup_path = path.clone();
+        let lookup_rev = revision.clone();
+        if let Some(cached_json) = nsh_core::prelude::blocking(move || {
+            let (doc, size) = lookup_cached_pdf_by_source(
+                &lookup_root,
+                &lookup_path,
+                lookup_rev.as_deref(),
+                limit_bits,
+            )?;
+            let rendered = match render_pdf_page(&doc, page) {
+                Ok((src, pages)) => serde_json::to_string(&PreviewOk {
+                    ok: PreviewPayload::<()> {
+                        size,
+                        kind: "pdf",
+                        mime: "application/pdf",
+                        state: "available",
+                        details: None,
+                        audio: None,
+                        image: Some(src),
+                        pages: Some(pages),
+                        model: None,
+                        truncated: None,
+                        csv: None,
+                    },
+                })
+                .unwrap_or_else(|_| json!({"Err":{"code":"native_asset_invalid"}}).to_string()),
+                Err(code) => serde_json::to_string(&PreviewErr {
+                    err: PreviewErrCode { code: &code },
+                })
+                .unwrap_or_else(|_| json!({"Err":{"code":"native_asset_invalid"}}).to_string()),
+            };
+            Some(rendered)
+        })
+        .await
+        .map_err(|_| "native_asset_invalid".to_owned())?
+        {
+            return Ok(cached_json);
+        }
+    }
+
+    let pdf_root = root.clone();
+    let pdf_path = path.clone();
+    let pdf_rev = revision.clone();
     let result = lore_core::reader::asset(root, path, revision, metadata_only, limit).await;
     let file = match result {
         Ok(value) => value,
-        Err(e) => return Ok(json!({"Err":{"code":e.code}}).to_string()),
+        Err(e) => {
+            return Ok(serde_json::to_string(&PreviewErr {
+                err: PreviewErrCode { code: e.code },
+            })
+            .unwrap_or_else(|_| json!({"Err":{"code":"native_asset_invalid"}}).to_string()));
+        }
     };
-    // 所有解码及 JSON 序列化在阻塞池中完成。空正文与拒绝预览保留原始大小。
-    nsh_core::prelude::blocking(move||{
-        let mut response=json!({"size":file.size,"kind":file.kind,"mime":file.mime_type,"state":file.content_state,"details":file.structured_preview});
-        let decode=||->Result<Value,String>{
-            if response["state"]=="available"&&!file.data.is_empty(){
-                match file.kind{
-                    "audio" if file.data.len()<=64*1024*1024=>{
-                        response["audio"]=json!(encode_data_url(file.mime_type, &file.data));
+    // 所有解码及类型化 JSON 序列化在阻塞池中完成；解码完成后立即释放 file.data，避免与结果字符串同时驻留内存。
+    nsh_core::prelude::blocking(move || {
+        let size = file.size;
+        let kind = file.kind;
+        let mime_type = file.mime_type;
+        let content_state = file.content_state;
+        let structured_preview = file.structured_preview;
+        let workspace_stamp = file.workspace_stamp;
+        let data = file.data;
+        let mut payload = PreviewPayload {
+            size,
+            kind,
+            mime: mime_type,
+            state: content_state.as_str(),
+            details: structured_preview,
+            audio: None,
+            image: None,
+            pages: None,
+            model: None,
+            truncated: None,
+            csv: None,
+        };
+        let decode = || -> Result<(), String> {
+            if payload.state == "available" && !data.is_empty() {
+                match kind {
+                    "audio" if data.len() <= 64 * 1024 * 1024 => {
+                        payload.audio = Some(encode_data_url(mime_type, &data));
+                        drop(data);
                     }
-                    "audio"=>response["state"]=json!("tooLarge"),
-                    "font"=>response["image"]=json!(font_sample(&file.data)?),
-                    "texture"=>response["image"]=json!(texture(&file.data)),
-                    "pdf"=>{let(src,pages)=draw_page(file.data,page)?;response["image"]=json!(src);response["pages"]=json!(pages);}
-                    "model"=>{
-                        match geometry(&file.data,file.mime_type) {
-                            Ok((faces,materials,truncated)) => {
-                                response["model"]=json!(crate::renderer::store(faces,materials));
-                                response["truncated"]=json!(truncated);
-                            }
-                            Err(code) if code == "native_asset_unsupported_compression" => {
-                                response["state"]=json!("unsupported");
-                            }
-                            Err(code) => {
-                                log::warn!("Failed to decode 3D model preview ({}): {}", file.mime_type, code);
-                                return Err(code);
-                            }
+                    "audio" => {
+                        drop(data);
+                        payload.state = "tooLarge";
+                    }
+                    "font" => {
+                        let src = font_sample(&data)?;
+                        drop(data);
+                        payload.image = Some(src);
+                    }
+                    "texture" => {
+                        let src = texture(&data);
+                        drop(data);
+                        payload.image = src;
+                    }
+                    "pdf" => {
+                        let source_key = match pdf_rev {
+                            Some(rev) => Some(PdfSourceKey::Revision {
+                                root: pdf_root,
+                                path: pdf_path,
+                                revision: rev,
+                                limit_bits,
+                            }),
+                            None => workspace_stamp.map(|stamp| PdfSourceKey::Workspace {
+                                root: pdf_root,
+                                path: pdf_path,
+                                stamp,
+                                limit_bits,
+                            }),
+                        };
+                        let (src, pages) = draw_page(data, page, source_key, size)?;
+                        payload.image = Some(src);
+                        payload.pages = Some(pages);
+                    }
+                    "model" => match geometry(&data, mime_type) {
+                        Ok((faces, materials, truncated)) => {
+                            drop(data);
+                            payload.model = Some(crate::renderer::store(faces, materials));
+                            payload.truncated = Some(truncated);
                         }
-                    }
-                    "csv"=>{
-                        let text=std::str::from_utf8(&file.data).map_err(|_|"native_asset_invalid")?;
+                        Err(code) if code == "native_asset_unsupported_compression" => {
+                            drop(data);
+                            payload.state = "unsupported";
+                        }
+                        Err(code) => {
+                            log::warn!("Failed to decode 3D model preview ({mime_type}): {code}");
+                            return Err(code);
+                        }
+                    },
+                    "csv" => {
+                        let text =
+                            std::str::from_utf8(&data).map_err(|_| "native_asset_invalid")?;
                         let clipped = text
                             .char_indices()
                             .nth(256 * 1024)
-                            .map(|(i, _)| &text[..i])
-                            .unwrap_or(text);
-                        response["csv"]=json!(clipped);
+                            .map(|(i, _)| text[..i].to_owned())
+                            .unwrap_or_else(|| text.to_owned());
+                        drop(data);
+                        payload.csv = Some(clipped);
                     }
-                    _ if file.mime_type.starts_with("image/")=>{response["image"]=json!(raster(&file.data,file.mime_type)?);}
-                    _=>{}
+                    _ if mime_type.starts_with("image/") => {
+                        let src = raster(&data, mime_type)?;
+                        drop(data);
+                        payload.image = Some(src);
+                    }
+                    _ => drop(data),
                 }
+            } else {
+                drop(data);
             }
-            Ok(response)
+            Ok(())
         };
-        match decode(){Ok(data)=>json!({"Ok":data}).to_string(),Err(code)=>json!({"Err":{"code":code}}).to_string()}
-    }).await.map_err(|_|"native_asset_invalid".to_owned())
+        match decode() {
+            Ok(()) => serde_json::to_string(&PreviewOk { ok: payload })
+                .unwrap_or_else(|_| json!({"Err":{"code":"native_asset_invalid"}}).to_string()),
+            Err(code) => serde_json::to_string(&PreviewErr {
+                err: PreviewErrCode { code: &code },
+            })
+            .unwrap_or_else(|_| json!({"Err":{"code":"native_asset_invalid"}}).to_string()),
+        }
+    })
+    .await
+    .map_err(|_| "native_asset_invalid".to_owned())
 }
 
 #[cfg(test)]

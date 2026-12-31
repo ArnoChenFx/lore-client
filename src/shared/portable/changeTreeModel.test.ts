@@ -318,4 +318,31 @@ describe('local changes multi-selection', () => {
     const leafNames = expanded.filter((row) => row.kind === 'file').map((row) => row.name)
     expect(leafNames).toEqual(['item10.png', 'item2.png', '说明.txt', 'note2.txt', 'note10.txt'])
   })
+
+  it('matches zh-CN numeric collator ordering across punctuation, leading zeros, and mixed scripts', () => {
+    const names = [
+      'a-1.ts',
+      'a_1.ts',
+      'a.1.ts',
+      'a0.ts',
+      'a1.ts',
+      'a02.ts',
+      'a10.ts',
+      'a10x.ts',
+      'a1x.ts',
+      '中文.ts',
+      'B.ts'
+    ]
+    const mixedFiles: ChangeFile[] = names.map((name, idx) => ({
+      ...files[0],
+      id: `m-${idx}`,
+      path: '.',
+      name
+    }))
+    const rows = buildChangeTreeRows(mixedFiles, new Set(), 'unstaged')
+    const actual = rows.map((row) => row.name)
+    const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+    const expected = [...names].sort((a, b) => collator.compare(a, b))
+    expect(actual).toEqual(expected)
+  })
 })

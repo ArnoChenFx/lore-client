@@ -122,4 +122,15 @@ describe('latest task queue', () => {
     expect(results[0]).toEqual({ status: 'fulfilled', value: 1 })
     expect(results[1]?.status).toBe('rejected')
   })
+
+  it('recovers cleanly when a task throws synchronously before returning a promise', async () => {
+    const queue = new LatestTaskQueue()
+    await expect(
+      queue.run(() => {
+        throw new Error('sync boom')
+      })
+    ).rejects.toThrow('sync boom')
+
+    await expect(queue.run(async () => 'recovered')).resolves.toBe('recovered')
+  })
 })

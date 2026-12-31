@@ -152,7 +152,19 @@ pub(super) fn run_operation(
     operation: &'static str,
     call: impl FnOnce(LoreEventCallback) -> i32,
 ) -> Result<LoreOperationResult, LoreCommandError> {
-    run_operation_inner(operation, |callback| Some(call(callback)))?.ok_or_else(|| {
+    run_operation_with_event_filter(operation, |_| true, call)
+}
+
+/// 运行操作并在原生 `LoreEvent` 回调边界直接消费高频事件。
+///
+/// `on_event` 返回 `false` 时跳过该事件的 `serde_json::Value` 序列化，同时完整保留
+/// `OperationContext`、进度流、AuthUrl/Dismiss、未认证重登信号与结构化日志。
+pub(super) fn run_operation_with_event_filter(
+    operation: &'static str,
+    on_event: impl Fn(&LoreEvent) -> bool + Send + Sync + 'static,
+    call: impl FnOnce(LoreEventCallback) -> i32,
+) -> Result<LoreOperationResult, LoreCommandError> {
+    run_operation_inner(operation, on_event, |callback| Some(call(callback)))?.ok_or_else(|| {
         LoreCommandError::new("lore_operation_aborted", "Lore operation did not finish")
     })
 }
@@ -171,14 +183,19 @@ pub(super) fn run_operation_with_timeout<Fut>(
 where
     Fut: std::future::Future<Output = i32>,
 {
-    run_operation_inner(operation, |callback| {
-        lore::runtime()
-            .block_on(async move { tokio::time::timeout(timeout, call(callback)).await.ok() })
-    })
+    run_operation_inner(
+        operation,
+        |_| true,
+        |callback| {
+            lore::runtime()
+                .block_on(async move { tokio::time::timeout(timeout, call(callback)).await.ok() })
+        },
+    )
 }
 
 fn run_operation_inner(
     operation: &'static str,
+    on_event: impl Fn(&LoreEvent) -> bool + Send + Sync + 'static,
     call: impl FnOnce(LoreEventCallback) -> Option<i32>,
 ) -> Result<Option<LoreOperationResult>, LoreCommandError> {
     let context = current_operation_context()?;
@@ -221,7 +238,7 @@ fn run_operation_inner(
                 emit_operation_stream(stream_event);
             }
         }
-        if retain_in_result(event) {
+        if on_event(event) && retain_in_result(event) {
             let serialized = serialize_lore_event(event);
             if let Ok(mut target) = event_target.lock() {
                 target.push(serialized);

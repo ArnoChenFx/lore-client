@@ -47,29 +47,44 @@ const pathCollator = new Intl.Collator('zh-CN', {
   sensitivity: 'base'
 })
 
-function isAsciiString(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    if (value.charCodeAt(i) >= 128) return false
+/**
+ * 模块加载时用同一个 `zh-CN` Collator 为可见 ASCII（32..126）一次性构建主序秩表，
+ * 使快路径与 `pathCollator` 在标点/数字/字母间保持严格一致的全序关系（满足传递性）。
+ */
+const ASCII_PATH_RANK = (() => {
+  const table = new Uint8Array(128)
+  const chars = Array.from({ length: 95 }, (_, index) => index + 32)
+  chars.sort((a, b) => pathCollator.compare(String.fromCharCode(a), String.fromCharCode(b)))
+  let rank = 1
+  for (let i = 0; i < chars.length; i += 1) {
+    if (i > 0 && pathCollator.compare(String.fromCharCode(chars[i - 1]), String.fromCharCode(chars[i])) !== 0) {
+      rank += 1
+    }
+    table[chars[i]] = rank
   }
-  return true
-}
+  return table
+})()
 
 function isAsciiDigit(code: number): boolean {
   return code >= 48 && code <= 57
 }
 
-function toAsciiLower(code: number): number {
-  return code >= 65 && code <= 90 ? code + 32 : code
+/** 仅当路径含连续或首尾斜杠时才规范化，避免对万级规范相对路径反复 `split/filter/join`。 */
+function normalizeTreeDirectoryPath(raw: string): string {
+  if (!raw || raw === '.') return ''
+  const len = raw.length
+  if (raw.charCodeAt(0) !== 47 && raw.charCodeAt(len - 1) !== 47 && !raw.includes('//')) {
+    return raw
+  }
+  return raw.split('/').filter(Boolean).join('/')
 }
 
 /**
- * 纯 ASCII 文件名走零 ICU 跨越的自然序比较，大目录展开时比 `Intl.Collator` 快一个数量级；
- * 含非 ASCII 字符（如中文目录名）时回退 `zh-CN` 数值排序保持本地习惯。
+ * 纯可见 ASCII 文件名走与 `zh-CN` numeric Collator 严格等价的零 ICU 快路径；
+ * 遇到控制字符或非 ASCII 码点立即回退 `pathCollator`，保证全序与传递性一致。
  */
 function comparePathSegmentNames(left: string, right: string): number {
-  if (!isAsciiString(left) || !isAsciiString(right)) {
-    return pathCollator.compare(left, right)
-  }
+  if (left === right) return 0
   let i = 0
   let j = 0
   const leftLen = left.length
@@ -77,6 +92,9 @@ function comparePathSegmentNames(left: string, right: string): number {
   while (i < leftLen && j < rightLen) {
     const a = left.charCodeAt(i)
     const b = right.charCodeAt(j)
+    if (a < 32 || a > 126 || b < 32 || b > 126) {
+      return pathCollator.compare(left, right)
+    }
     if (isAsciiDigit(a) && isAsciiDigit(b)) {
       let iEnd = i + 1
       while (iEnd < leftLen && isAsciiDigit(left.charCodeAt(iEnd))) iEnd += 1
@@ -99,13 +117,23 @@ function comparePathSegmentNames(left: string, right: string): number {
       j = jEnd
       continue
     }
-    const la = toAsciiLower(a)
-    const lb = toAsciiLower(b)
-    if (la !== lb) return la - lb
+    const ra = ASCII_PATH_RANK[a]
+    const rb = ASCII_PATH_RANK[b]
+    if (ra !== rb) return ra - rb
     i += 1
     j += 1
   }
-  return leftLen - rightLen
+  const leftRest = leftLen - i
+  const rightRest = rightLen - j
+  if (leftRest === 0 && rightRest === 0) return 0
+  if (leftRest > 0) {
+    const tail = left.charCodeAt(i)
+    if (tail < 32 || tail > 126) return pathCollator.compare(left, right)
+    return 1
+  }
+  const tail = right.charCodeAt(j)
+  if (tail < 32 || tail > 126) return pathCollator.compare(left, right)
+  return -1
 }
 
 /** 返回 Lore 使用的正斜杠仓库相对路径。 */
@@ -258,8 +286,10 @@ export function buildChangeTreeRows(
       }
     }
 
-    const sortedFiles = [...directory.files].sort((left, right) => comparePathSegmentNames(left.name, right.name))
-    for (const file of sortedFiles) {
+    if (directory.files.length > 1) {
+      directory.files.sort((left, right) => comparePathSegmentNames(left.name, right.name))
+    }
+    for (const file of directory.files) {
       rows.push({
         id: changeFileObjectId(file.id),
         kind: 'file',
@@ -283,8 +313,7 @@ export function buildChangeTreeRows(
 export function collectChangeDirectoryPaths(files: readonly ChangeFile[]): Set<string> {
   const directories = new Set<string>()
   for (const file of files) {
-    if (!file.path || file.path === '.') continue
-    let path = file.path.split('/').filter(Boolean).join('/')
+    let path = normalizeTreeDirectoryPath(file.path)
     while (path) {
       if (directories.has(path)) break
       directories.add(path)
@@ -327,7 +356,7 @@ export function resolveSelectedChangeFilesDirect(
       continue
     }
     if (!dirPathSet || !file.path || file.path === '.') continue
-    let current = file.path.includes('//') ? file.path.split('/').filter(Boolean).join('/') : file.path
+    let current = normalizeTreeDirectoryPath(file.path)
     while (current) {
       if (dirPathSet.has(current)) {
         matched.push(file)
@@ -350,10 +379,10 @@ export function collectChangeObjectIds(files: ChangeFile[]): Set<string> {
   const available = new Set<string>()
   for (const file of files) {
     available.add(changeFileObjectId(file.id))
-    if (!file.path || file.path === '.') continue
+    let path = normalizeTreeDirectoryPath(file.path)
+    if (!path) continue
     const scope = file.staged ? 'staged' : 'unstaged'
     // 已登记的目录必然已登记所有祖先。相邻文件共享目录时到这里即可结束。
-    let path = file.path.split('/').filter(Boolean).join('/')
     while (path) {
       const id = changeDirectoryObjectId(scope, path)
       if (available.has(id)) break

@@ -240,9 +240,18 @@ export function createUpdaterController(
     })
 
     try {
+      // 节流高频下载进度回调（约 60ms 或百分比推进时发帧），避免高速网络下每 chunk 触发整页重绘。
+      let lastEmitAt = 0
+      let lastPercent: number | null = null
       await adapter.downloadUpdate(
         (progress) => {
           if (disposed || activeAbort !== abortController) return
+          const now = Date.now()
+          const pct = computeUpdatePercent(progress)
+          const finished = progress.total != null && progress.total > 0 && progress.received >= progress.total
+          if (!finished && lastEmitAt > 0 && now - lastEmitAt < 60 && pct === lastPercent) return
+          lastEmitAt = now
+          lastPercent = pct
           emit({ progress })
         },
         { signal: abortController.signal }

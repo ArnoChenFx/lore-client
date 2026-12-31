@@ -264,8 +264,10 @@ async fn execute(request: Envelope) -> Result<String, LoreCommandError> {
             Action::lore_open_workspace { .. }
                 | Action::lore_reveal_workspace_file { .. }
                 | Action::lore_open_workspace_file { .. }
+                | Action::lore_notification_subscribe { .. }
+                | Action::lore_notification_unsubscribe { .. }
         );
-    let _guard = if !needs_write_lock {
+    let guard = if !needs_write_lock {
         None
     } else {
         Some(writer(context.workspace_key.as_deref()).lock_owned().await)
@@ -273,6 +275,8 @@ async fn execute(request: Envelope) -> Result<String, LoreCommandError> {
     request.action.preflight(&context).await?;
     let name = request.action.name();
     let result = request.action.dispatch(context).await;
+    // 命令执行完毕立即释放仓库写锁，不让审计日志磁盘写入阻塞下一个排队操作。
+    drop(guard);
     // 日志只保留操作名和状态，不写路径、参数、认证事件或原始错误详情。
     if policy != Policy::Read || result.is_err() {
         let ok = result.is_ok();
@@ -301,8 +305,10 @@ pub fn execute_json(
 }
 
 /// 回调线程不接触 QuickJS。只保留进度摘要、通知和短暂的设备授权提示，既不复制
-/// 文件内容也不收集命令参数。消费时整体取走，满队列优先淘汰中间进度。
+/// 文件内容也不收集命令参数。消费时整体取走，满队列优先淘汰流式操作进度，保护控制事件。
 static EVENTS: OnceLock<Mutex<VecDeque<Value>>> = OnceLock::new();
+static HAS_EVENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub(super) fn emit(name: &str, event: &impl Serialize) {
     let queue = EVENTS.get_or_init(Default::default);
     let Ok(payload) = serde_json::to_value(event) else {
@@ -312,17 +318,29 @@ pub(super) fn emit(name: &str, event: &impl Serialize) {
     if events.len() >= 256 {
         let index = events
             .iter()
-            .position(|event| event["payload"]["phase"] == "streaming")
+            .position(|event| {
+                event["name"] == "operation" && event["payload"]["phase"] == "streaming"
+            })
+            .or_else(|| events.iter().position(|event| event["name"] == "operation"))
             .unwrap_or(0);
         events.remove(index);
     }
     events.push_back(serde_json::json!({"name":name,"payload":payload}));
+    HAS_EVENTS.store(true, Ordering::Release);
 }
+
 pub fn drain_events() -> String {
+    // 队列为空时走无锁快路径，避免轮询线程争抢 Mutex 或反复序列化空数组。
+    if !HAS_EVENTS.swap(false, Ordering::AcqRel) {
+        return "[]".to_owned();
+    }
     let mut queue = EVENTS
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    if queue.is_empty() {
+        return "[]".to_owned();
+    }
     let events = std::mem::take(&mut *queue);
     drop(queue);
     serde_json::to_string(&events).expect("serializable event list")
@@ -348,6 +366,22 @@ mod tests {
         );
         let action=parse(serde_json::json!({"command":"lore_branch_archive","args":{"repositoryPath":"repo","branch":"dev","includeLayers":false}})).unwrap();
         assert!(action.enforced_policy() == Policy::Confirm);
+    }
+    #[test]
+    fn event_queue_fast_path_and_control_event_protection() {
+        let _ = drain_events();
+        assert_eq!(drain_events(), "[]");
+        emit("reauth", &serde_json::json!({"reason":"expired"}));
+        for i in 0..270u32 {
+            emit(
+                "operation",
+                &serde_json::json!({"phase":"streaming","seq":i}),
+            );
+        }
+        let drained: Vec<Value> = serde_json::from_str(&drain_events()).unwrap();
+        assert!(drained.len() <= 256);
+        assert!(drained.iter().any(|item| item["name"] == "reauth"));
+        assert_eq!(drain_events(), "[]");
     }
 }
 

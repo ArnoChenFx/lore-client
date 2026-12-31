@@ -159,4 +159,59 @@ describe('diff overview ruler projection', () => {
     expect(resolveCurrentDiffMarkOrdinal(marks, 1, 1900, 500)).toBe(2)
     expect(resolveCurrentDiffMarkOrdinal(marks, 0, 2400, 500)).toBe(2)
   })
+
+  it('binary searches hit targets and adjacent marks accurately on large hunk lists', () => {
+    const count = 120
+    const bounds = Array.from({ length: count }, (_, i) => ({ index: i, top: i * 100 + 20, height: 30 }))
+    const hunks = Array.from({ length: count }, (_, i) => ({ index: i, oldLines: i % 2, newLines: 1 }))
+    const marks = computeDiffOverviewMarks(bounds, hunks, count * 100 + 200, 600, 3)
+
+    expect(hitTestDiffOverviewMark(marks, marks[0].top + 1, 4)?.index).toBe(0)
+    expect(hitTestDiffOverviewMark(marks, marks[60].top + 1, 4)?.index).toBe(60)
+    expect(hitTestDiffOverviewMark(marks, marks[count - 1].top + 1, 4)?.index).toBe(count - 1)
+    expect(hitTestDiffOverviewMark(marks, -50, 4)).toBeNull()
+    expect(hitTestDiffOverviewMark(marks, 9999, 4)).toBeNull()
+
+    // With scrollY=5050 and viewportHeight=400, reading anchorY = 5050 + 88 = 5138 (between mark 51 at 5120 and mark 52 at 5220).
+    expect(resolveAdjacentDiffMark(marks, null, 5050, 400, 'next')?.index).toBe(52)
+    expect(resolveAdjacentDiffMark(marks, null, 5050, 400, 'previous')?.index).toBe(51)
+    // Mark 50 ends at 5050 (touching scrollY=5050), so Mark 51 (1-based ordinal 52) is first inside the viewport.
+    expect(resolveCurrentDiffMarkOrdinal(marks, null, 5050, 400)).toBe(52)
+    expect(resolveCurrentDiffMarkOrdinal(marks, null, 5030, 400)).toBe(51)
+  })
+
+  it('hits bottom-clamped marks accurately even when top is non-monotonic and breaks ties toward earlier marks', () => {
+    // Track height 100: mark 0 sits at y=94 (h=3), mark 1 starts at y=95 with h=12 and clamps to top=88 (< 94).
+    const marks = computeDiffOverviewMarks(
+      [
+        { index: 0, top: 940, height: 10 },
+        { index: 1, top: 950, height: 120 }
+      ],
+      [
+        { index: 0, oldLines: 1, newLines: 0 },
+        { index: 1, oldLines: 0, newLines: 12 }
+      ],
+      1000,
+      100,
+      3
+    )
+    expect(marks[1].top).toBeLessThan(marks[0].top)
+    expect(hitTestDiffOverviewMark(marks, 89, 2)?.index).toBe(1)
+
+    // Equal-distance tie-break selects the earlier mark.
+    const symmetric = computeDiffOverviewMarks(
+      [
+        { index: 0, top: 100, height: 10 },
+        { index: 1, top: 140, height: 10 }
+      ],
+      [
+        { index: 0, oldLines: 1, newLines: 0 },
+        { index: 1, oldLines: 0, newLines: 1 }
+      ],
+      1000,
+      1000,
+      10
+    )
+    expect(hitTestDiffOverviewMark(symmetric, 125, 20)?.index).toBe(0)
+  })
 })

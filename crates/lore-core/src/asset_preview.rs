@@ -1212,22 +1212,67 @@ fn parse_unreal_asset_from_reader(
     if !byte_swapped {
         if let Some(table_offsets) = unreal_thumbnail_table_candidates(&summary, file_size) {
             // 缩略图表不只在包尾：UE 资产常把表放在摘要之后、名称表之前（如
-            // TwinBlast 资产的偏移仅几千字节）。因此不能按偏移降序截断候选，
-            // 必须与内存解析路径一样遍历全部候选，否则真实偏移被垃圾整数挤出
-            // 验证名单。4 KiB 探针有固定窗口上界（512 个字节位置，去重后
-            // 候选数仍受其约束）；昂贵的 1 MiB 扩大读取和对象正文读取分别设
-            // 总次数与总字节上限，防止恶意摘要把远端叶片下载放大到无界。
+            // TwinBlast 资产的偏移仅几千字节）。优先检查完全落在已加载摘要内的候选
+            // （零额外 Seek/远端读取），再按 4 字节对齐优先探测摘要外偏移并限制外部探针
+            // 总次数，避免无缩略图的百兆 `.uasset`/`.umap` 触发数百次远端 64 KiB 分块下载。
             let mut expansions = 0;
+            let mut external_probes = 0usize;
             let mut object_bytes_read = 0usize;
-            'tables: for table_offset in table_offsets {
-                let table_probe = read_bounded_range(
-                    reader,
-                    file_size,
-                    table_offset,
-                    UNREAL_THUMBNAIL_TABLE_PROBE_BYTES,
-                )?;
-                let thumbnail_offsets =
-                    unreal_thumbnail_offsets_from_table(&table_probe, file_size).or_else(|| {
+            let summary_len = summary.len() as u64;
+            const MAX_UNREAL_EXTERNAL_TABLE_PROBES: usize = 64;
+            let is_in_summary_probe = |offset: u64| -> bool {
+                if offset >= summary_len {
+                    return false;
+                }
+                let start = offset as usize;
+                let end = start
+                    .saturating_add(UNREAL_THUMBNAIL_TABLE_PROBE_BYTES)
+                    .min(summary.len());
+                let want = file_size
+                    .saturating_sub(offset)
+                    .min(UNREAL_THUMBNAIL_TABLE_PROBE_BYTES as u64)
+                    as usize;
+                end - start >= want
+            };
+            let mut in_summary_offsets = Vec::new();
+            let mut external_aligned_offsets = Vec::new();
+            let mut external_unaligned_offsets = Vec::new();
+            for offset in table_offsets {
+                if is_in_summary_probe(offset) {
+                    in_summary_offsets.push(offset);
+                } else if offset % 4 == 0 {
+                    external_aligned_offsets.push(offset);
+                } else {
+                    external_unaligned_offsets.push(offset);
+                }
+            }
+            let ordered_offsets = in_summary_offsets
+                .into_iter()
+                .chain(external_aligned_offsets)
+                .chain(external_unaligned_offsets);
+            'tables: for table_offset in ordered_offsets {
+                let owned_probe;
+                let table_probe: &[u8] = if is_in_summary_probe(table_offset) {
+                    let start = table_offset as usize;
+                    let end = start
+                        .saturating_add(UNREAL_THUMBNAIL_TABLE_PROBE_BYTES)
+                        .min(summary.len());
+                    &summary[start..end]
+                } else {
+                    if external_probes >= MAX_UNREAL_EXTERNAL_TABLE_PROBES {
+                        continue;
+                    }
+                    external_probes += 1;
+                    owned_probe = read_bounded_range(
+                        reader,
+                        file_size,
+                        table_offset,
+                        UNREAL_THUMBNAIL_TABLE_PROBE_BYTES,
+                    )?;
+                    &owned_probe
+                };
+                let thumbnail_offsets = unreal_thumbnail_offsets_from_table(table_probe, file_size)
+                    .or_else(|| {
                         let entry_count = table_probe
                             .get(..4)
                             .and_then(|bytes| bytes.try_into().ok())
@@ -1254,10 +1299,20 @@ fn parse_unreal_asset_from_reader(
                     continue;
                 };
                 for thumbnail_offset in thumbnail_offsets {
-                    let Ok(object_header) =
-                        read_exact_range(reader, file_size, thumbnail_offset, 12)
-                    else {
-                        continue;
+                    let owned_header;
+                    let object_header: &[u8] = if thumbnail_offset
+                        .checked_add(12)
+                        .is_some_and(|end| end <= summary_len)
+                    {
+                        let start = thumbnail_offset as usize;
+                        &summary[start..start + 12]
+                    } else {
+                        let Ok(bytes) = read_exact_range(reader, file_size, thumbnail_offset, 12)
+                        else {
+                            continue;
+                        };
+                        owned_header = bytes;
+                        &owned_header
                     };
                     let compressed_size =
                         i32::from_le_bytes(object_header[8..12].try_into().unwrap());
@@ -1281,12 +1336,23 @@ fn parse_unreal_asset_from_reader(
                         Some(total) if total <= MAX_UNREAL_THUMBNAIL_READ_BYTES => total,
                         _ => break 'tables,
                     };
-                    let Ok(object) =
-                        read_exact_range(reader, file_size, thumbnail_offset, object_size)
-                    else {
-                        continue;
+                    let owned_object;
+                    let object: &[u8] = if thumbnail_offset
+                        .checked_add(object_size as u64)
+                        .is_some_and(|end| end <= summary_len)
+                    {
+                        let start = thumbnail_offset as usize;
+                        &summary[start..start + object_size]
+                    } else {
+                        let Ok(bytes) =
+                            read_exact_range(reader, file_size, thumbnail_offset, object_size)
+                        else {
+                            continue;
+                        };
+                        owned_object = bytes;
+                        &owned_object
                     };
-                    if let Some(decoded) = unreal_object_thumbnail(&object, 0) {
+                    if let Some(decoded) = unreal_object_thumbnail(object, 0) {
                         thumbnail = Some(decoded);
                         break 'tables;
                     }

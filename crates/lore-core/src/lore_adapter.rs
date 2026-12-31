@@ -710,6 +710,15 @@ pub struct LoreRevisionFile {
     pub content_classification: FileContentClassification,
 }
 
+/// 工作区预览文件的规范路径与时间戳指纹，仅用于原生进程内缓存校验，不跨 IPC 序列化。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceFileStamp {
+    pub canonical_root: PathBuf,
+    pub canonical_path: PathBuf,
+    pub len: u64,
+    pub modified_nanos: u128,
+}
+
 /// 前端可直接渲染的受控二进制文件内容。
 ///
 /// `kind` 与 `mime_type` 都由扩展名白名单产生，调用方不能通过 IPC 注入任意 MIME；
@@ -725,6 +734,8 @@ pub struct LoreFilePreview {
     pub content_state: LoreFilePreviewContentState,
     /// 归档目录与引擎资产元数据由 Rust 解析，React 不接触不可信二进制结构。
     pub structured_preview: Option<StructuredAssetPreview>,
+    /// 仅工作区文件完整读取且未发生并发变更时填充，供原生 PDF 缓存安全复核。
+    pub workspace_stamp: Option<WorkspaceFileStamp>,
 }
 
 /// Raw IPC 预览正文的可用状态；前端据此区分真实空文件与不同原因的安全省略内容。
@@ -735,6 +746,17 @@ pub enum LoreFilePreviewContentState {
     TooLarge,
     Unsupported,
     MetadataOnly,
+}
+
+impl LoreFilePreviewContentState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::TooLarge => "tooLarge",
+            Self::Unsupported => "unsupported",
+            Self::MetadataOnly => "metadataOnly",
+        }
+    }
 }
 
 /** Raw IPC 二进制信封前部的轻量 JSON 元数据。 */

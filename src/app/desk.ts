@@ -155,6 +155,7 @@ function noteFor(name: Command): Word {
 }
 
 interface Activity {
+  id: number
   command: Command
   phase: Word
   root: string
@@ -171,6 +172,17 @@ const WORKSPACE_ONLY_MUTATIONS = new Set<Command>([
   'lore_ignore_paths',
   'lore_file_unmergeable_set'
 ])
+
+/** 仅修改暂存区标记而不改变工作区磁盘文件内容或 HEAD 的命令，无需触发 Diff/预览重载。 */
+const STAGE_ONLY_MUTATIONS = new Set<Command>(['lore_stage', 'lore_unstage', 'lore_stage_move'])
+
+function sameStringMap(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a.size !== b.size) return false
+  for (const [k, v] of a) {
+    if (b.get(k) !== v) return false
+  }
+  return true
+}
 
 /** 大仓库小批量暂存/取消暂存启用局部 Status 增量回读的变更规模与目标路径数阈值。 */
 const SCOPED_STATUS_MIN_CHANGES = 200
@@ -310,7 +322,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   }
   let authorTicket = 0
   // 缓存以仓库和当前绑定账户为作用域，不能使用当前提交身份回填历史作者。
-  async function authors() {
+  async function authors(revalidateOnline = false) {
     const workspace = state().workspace
     const request = ++authorTicket
     if (!workspace?.id) return
@@ -331,20 +343,24 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       )
       if (disposed || authorTicket !== request || root() !== workspace.root) return
       const names = new Map(cached.map((entry) => [entry.userId, entry.displayName]))
-      authorNames.set(new Map(names))
+      if (!sameStringMap(authorNames(), names)) authorNames.set(new Map(names))
+      // 常规打开与后台同步仅补查未命中的作者 ID；用户显式刷新且在线时重校验全量作者以同步远端改名。
+      const targetIds =
+        revalidateOnline && workspace.remoteState === 'online' ? ids : ids.filter((id) => !names.has(id))
+      if (!targetIds.length) return
       if (!binding && workspace.remoteState !== 'online') return
       const command =
         workspace.remoteState === 'online' ? 'lore_auth_user_info' : 'lore_auth_repository_local_user_info'
-      const { events } = await gateway.call(command, { repositoryPath: workspace.root, userIds: ids })
+      const { events } = await gateway.call(command, { repositoryPath: workspace.root, userIds: targetIds })
       if (disposed || authorTicket !== request || root() !== workspace.root) return
-      const idSet = new Set(ids)
-      const authors = events
+      const idSet = new Set(targetIds)
+      const resolved = events
         .filter((e) => e.tagName === 'authUserInfo')
         .map((e) => ({ userId: readString(e.data.id), displayName: readString(e.data.name) }))
         .filter((item) => idSet.has(item.userId) && item.displayName && item.displayName !== item.userId)
-      for (const item of authors) names.set(item.userId, item.displayName)
-      authorNames.set(names)
-      if (authors.length) await gateway.device('lore_revision_author_cache_store', [key, authors])
+      for (const item of resolved) names.set(item.userId, item.displayName)
+      if (!sameStringMap(authorNames(), names)) authorNames.set(names)
+      if (resolved.length) await gateway.device('lore_revision_author_cache_store', [key, resolved])
     } catch {
       /* 仅补全显示名，缓存或网络失败时保留原始历史身份。 */
     }
@@ -408,14 +424,15 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     if (next !== commitDrafts()) commitDrafts.set(next)
   }
   let sequence = 0,
+    nextActivityId = 0,
     disposed = false
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
-  let resizeTimer: ReturnType<typeof setTimeout> | undefined
-  let pendingLayout: Partial<Options> = {}
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
   let activeRequest = ''
   let subscription = ''
   let watching = false
+  let lastScanFinishedAt = 0
   function notify(text: Word | null) {
     if (noticeTimer) clearTimeout(noticeTimer)
     notice.set(text)
@@ -425,38 +442,56 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     controller.configure({ desktop: { ...options(), ...next } })
   }
   function flushLayout() {
-    if (resizeTimer) clearTimeout(resizeTimer)
-    resizeTimer = undefined
-    const latest = pendingLayout
-    pendingLayout = {}
-    if (Object.keys(latest).length) save(latest)
+    controller.flushResize()
   }
   function resize(value: Partial<Options>) {
-    // 不同方向的手柄可能在一次布局中同时变化。合并各自的尺寸，不能让后一次覆盖前一次。
-    pendingLayout = { ...pendingLayout, ...value }
-    if (resizeTimer) clearTimeout(resizeTimer)
-    resizeTimer = setTimeout(flushLayout, 180)
+    // 立即同步内存偏好、仅防抖磁盘写入，避免多方向拖拽、折叠目录与快速切页互相覆盖或写回旧状态。
+    controller.resize({ desktop: { ...options(), ...value } })
   }
   function activate(view: Options['view']) {
+    if (tab() === view && !overview()) return
     overview.set(null)
     tab.set(view)
-    if (options().view !== view) save({ view })
-    if (root() && !busy()) void scanQuiet()
+    // 视图切换偏好走防抖合并落盘，避免快速切页时同步反复写配置文件。
+    if (options().view !== view) resize({ view })
+    const activeRoot = root()
+    const needsScan =
+      (view === 'changes' || view === 'browse') &&
+      options().watch !== false &&
+      (status()?.root !== activeRoot || Date.now() - lastScanFinishedAt >= 2000)
+    if (activeRoot && !busy() && needsScan) void scanQuiet()
   }
   function clearHistory() {
     history.set(history().filter((item) => ['queued', 'running', 'streaming'].includes(item.phase)))
   }
   function track(command: Command, phase: Word, owner: string, start: number, detail?: string) {
+    const current = history()
+    const existing = current.find((item) => item.start === start && item.command === command)
+    const id = existing ? existing.id : ++nextActivityId
     history.set(
-      [{ command, phase, root: owner, start, detail }, ...history().filter((item) => item.start !== start)].slice(
-        0,
-        100
-      )
+      [{ id, command, phase, root: owner, start, detail }, ...current.filter((item) => item.id !== id)].slice(0, 100)
     )
+  }
+  function scheduleDrain() {
+    if (drainTimer !== undefined) {
+      clearTimeout(drainTimer)
+      drainTimer = undefined
+    }
+    if (disposed) return
+    // 仅在执行操作、切换通知订阅或保持远端通知订阅时按需调度事件消费；本地仓库空闲或欢迎页零轮询唤醒。
+    const interval = busy() || watching ? 180 : subscription ? 1200 : 0
+    if (!interval) return
+    drainTimer = setTimeout(() => {
+      drainTimer = undefined
+      if (disposed) return
+      drain()
+      scheduleDrain()
+    }, interval)
   }
   async function watch() {
     if (watching) return
     watching = true
+    scheduleDrain()
     const desired = () => (!disposed && state().workspace?.remoteState === 'online' ? root() : '')
     try {
       while (subscription !== desired()) {
@@ -479,6 +514,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       // 远端通知属于附加实时能力，订阅失败时静默降级，避免打断离线或本地工作流（与 Tauri 对齐）。
     } finally {
       watching = false
+      scheduleDrain()
     }
   }
   function drain() {
@@ -502,20 +538,10 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
         const event = payload.event as { tagName?: string; data?: Record<string, unknown> } | undefined
         const next = advanceOperationProgress(progress(), event?.tagName, event?.data, Date.now())
         if (next !== progress()) progress.set(next)
-        track(item.command, 'streaming', item.root, item.start)
+        if (item.phase !== 'streaming') track(item.command, 'streaming', item.root, item.start)
       }
     }
   }
-  let idleDrainTick = 0
-  const timer = setInterval(() => {
-    if (busy() || watching) {
-      idleDrainTick = 0
-      drain()
-    } else if (subscription) {
-      idleDrainTick = (idleDrainTick + 1) % 3
-      if (idleDrainTick === 0) drain()
-    }
-  }, 180)
   function setStatusSnapshot(next: StatusSnapshot | null): boolean {
     if (sameStatusSnapshot(status(), next)) return false
     status.set(next)
@@ -523,14 +549,14 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   }
   let lastScanDurationMs = 0
   function pollIntervalMs(focused = true): number {
-    const base = focused ? (tab() === 'history' ? 4000 : 2500) : 5000
+    const base = focused ? (tab() === 'history' ? 5000 : 3000) : 15000
     const changeCount = status()?.changes.length ?? 0
     if (changeCount < 1000 && lastScanDurationMs <= 250) return base
     // 变更规模达到上千或单次扫描耗时明显上升时按实测耗时自适应降频，
     // 避免后台轮询与用户主动暂存争抢同一仓库的 Lore 读写锁。
     const multiplier = focused ? 4 : 6
-    const adaptive = Math.max(focused ? 4000 : 5000, Math.round(lastScanDurationMs * multiplier))
-    return Math.min(15000, Math.max(base, adaptive))
+    const adaptive = Math.max(base, Math.round(lastScanDurationMs * multiplier))
+    return Math.min(20000, Math.max(base, adaptive))
   }
   let quietScanInFlight = false
   let pendingForceReloadPreview = false
@@ -565,7 +591,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     try {
       const next = await gateway.status(path)
       if (ticket !== sequence || path !== root() || disposed || busy()) return
-      lastScanDurationMs = Date.now() - scanStartedAt
+      lastScanFinishedAt = Date.now()
+      lastScanDurationMs = lastScanFinishedAt - scanStartedAt
       const shouldForce = Boolean(scanOptions?.forceReloadPreview || pendingForceReloadPreview)
       pendingForceReloadPreview = false
       const revisionDrifted = hasExternalRevisionDrift(state().workspace, status(), next)
@@ -600,7 +627,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     try {
       const next = await gateway.status(path)
       if (id !== sequence || path !== root() || disposed) return
-      lastScanDurationMs = Date.now() - scanStartedAt
+      lastScanFinishedAt = Date.now()
+      lastScanDurationMs = lastScanFinishedAt - scanStartedAt
       const revisionDrifted = hasExternalRevisionDrift(state().workspace, status(), next)
       // 状态未变化时复用已有快照，避免未变更列表重建与滚动条跳动。
       setStatusSnapshot(next)
@@ -627,6 +655,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       if (id !== sequence || path !== root() || disposed) return
       const merged = mergeScopedStatusSnapshot(priorSnapshot, scoped, paths)
       if (!merged) return scan()
+      lastScanFinishedAt = Date.now()
       setStatusSnapshot(merged)
       conflictByRoot.set(path, Boolean(merged.conflict))
       syncCommitDrafts()
@@ -641,12 +670,14 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     const current = root()
     await controller.open(current)
     if (root() !== current || disposed) return
-    epoch.update((n) => n + 1)
-    void authors()
+    void authors(true)
     void loadRepositoryIdentity(current)
     void loadLocks(current, state().workspace?.branch ?? '')
     void watch()
-    return scan()
+    // 先等待状态快照刷新完成再递增 epoch，避免 Diff 与文件浏览视图在旧快照上提前触发一次冗余读取。
+    const next = await scan()
+    if (root() === current && !disposed) epoch.update((n) => n + 1)
+    return next
   }
   async function open(path: string) {
     if (!path || busy() || state().busy === 'opening') return
@@ -655,13 +686,17 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     await controller.open(path)
     const workspace = state().workspace
     if (!workspace || workspace === previous) return
-    if (previous && previous.root !== workspace.root) {
-      void gateway.releaseRepository(previous.root)
+    const switchedRepo = previous?.root !== workspace.root
+    if (previous && switchedRepo) {
+      // 仅在确认切换到新仓库后再取消旧仓库的在途读取队列并释放后端缓存，避免打开失败中断当前工作区。
+      void gateway.releaseRepository(previous.root, true)
     }
     ++sequence
     lastScanDurationMs = 0
+    lastScanFinishedAt = 0
     loading.set(false)
     setStatusSnapshot(null)
+    revisionSelection.set(null)
     fileFocus.set('')
     popup.set(null)
     showingPicker.set(false)
@@ -679,36 +714,41 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     })
     overview.set(null)
     tab.set(view === 'tools' ? 'history' : view)
-    epoch.update((n) => n + 1)
     void watch()
     await scan()
+    // 切换不同仓库时 root 变化已触发视图重建与重新读取；仅重新打开同一仓库时再递增 epoch。
+    if (!switchedRepo && root() === workspace.root && !disposed) epoch.update((n) => n + 1)
   }
   async function closeTab(path: string) {
     if (!path || busy() || state().busy === 'opening') return
     const roots = options().openRoots.filter((item) => item !== path)
     conflictByRoot.delete(path)
-    save({ openRoots: roots })
     if (root() !== path) {
+      save({ openRoots: roots })
       syncCommitDrafts(roots)
-      void gateway.releaseRepository(path)
+      // 关闭后台标签只释放该仓库后端上下文，保留当前活跃仓库的语法高亮缓存与在途读取。
+      void gateway.releaseRepository(path, false)
       return
     }
     controller.close()
-    void gateway.releaseRepository(path)
+    void gateway.releaseRepository(path, true)
     ++sequence
     lastScanDurationMs = 0
+    lastScanFinishedAt = 0
     loading.set(false)
     setStatusSnapshot(null)
+    revisionSelection.set(null)
     repositoryIdentity.set('')
     locks.set(new Map())
     syncCommitDrafts(roots)
     const next = roots.at(-1)
-    controller.configure({ lastRoot: next ?? null })
+    controller.configure({ lastRoot: next ?? null, desktop: { ...options(), openRoots: roots } })
     if (next) await open(next)
     else void watch()
   }
   async function closeOtherTabs(path: string) {
     if (!path || busy() || state().busy === 'opening') return
+    const activeRoot = root()
     const removedRoots = options().openRoots.filter((item) => item !== path)
     for (const key of [...conflictByRoot.keys()]) {
       if (key !== path) conflictByRoot.delete(key)
@@ -716,27 +756,29 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     save({ openRoots: [path] })
     syncCommitDrafts([path])
     for (const removed of removedRoots) {
-      void gateway.releaseRepository(removed)
+      void gateway.releaseRepository(removed, removed === activeRoot)
     }
-    if (root() !== path) await open(path)
+    if (activeRoot !== path) await open(path)
   }
   function closeAllTabs() {
     if (busy() || state().busy === 'opening') return
-    const removedRoots = [...new Set([...options().openRoots, ...(root() ? [root()] : [])])]
+    const activeRoot = root()
+    const removedRoots = [...new Set([...options().openRoots, ...(activeRoot ? [activeRoot] : [])])]
     conflictByRoot.clear()
-    save({ openRoots: [] })
     controller.close()
     for (const removed of removedRoots) {
-      void gateway.releaseRepository(removed)
+      void gateway.releaseRepository(removed, removed === activeRoot)
     }
     ++sequence
     lastScanDurationMs = 0
+    lastScanFinishedAt = 0
     loading.set(false)
     setStatusSnapshot(null)
+    revisionSelection.set(null)
     repositoryIdentity.set('')
     locks.set(new Map())
     syncCommitDrafts([])
-    controller.configure({ lastRoot: null })
+    controller.configure({ lastRoot: null, desktop: { ...options(), openRoots: [] } })
     void watch()
   }
   function makeForm(command: Command, values: Values = {}, fixed: string[] = [], impact?: Word): Form {
@@ -802,6 +844,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     notify(null)
     progress.set(null)
     busy.set(command)
+    scheduleDrain()
     const priorSnapshot = status()
     const prior = priorSnapshot?.conflict
     if (mutates) track(command, 'running', owner, start)
@@ -909,7 +952,10 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
           // 跳过重型 controller.open()，并在大仓库小批量暂存时用真实局部 Status 增量回读。
           const scopedPaths = scopedStagePaths(command, args, priorSnapshot, owner)
           next = scopedPaths && priorSnapshot ? await scanScoped(scopedPaths, priorSnapshot) : await scan()
-          if (next && root() === owner && !disposed) epoch.update((n) => n + 1)
+          // 纯暂存/取消暂存不会改变磁盘正文或 HEAD，跳过递增 epoch，防止当前正在浏览的 Diff/模型/PDF 被重载。
+          if (next && root() === owner && !disposed && !STAGE_ONLY_MUTATIONS.has(command)) {
+            epoch.update((n) => n + 1)
+          }
         } else {
           next = await refresh()
         }
@@ -972,6 +1018,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       busy.set(null)
       authUrl.set(null)
       progress.set(null)
+      scheduleDrain()
       // Clone / Initialize 完成后把自动打开仓库放到清理写锁之后执行，防止 finally 覆盖并发操作状态。
       if (openAfterFinish && !disposed) {
         void open(openAfterFinish)
@@ -1075,13 +1122,16 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     disposed = true
     ++sequence
     const activeRoot = root()
-    clearInterval(timer)
+    if (drainTimer !== undefined) {
+      clearTimeout(drainTimer)
+      drainTimer = undefined
+    }
     clearInterval(minute)
     if (detectionTimer) clearTimeout(detectionTimer)
     if (noticeTimer) clearTimeout(noticeTimer)
     if (refreshTimer) clearTimeout(refreshTimer)
     flushLayout()
-    if (activeRoot) void gateway.releaseRepository(activeRoot)
+    if (activeRoot) void gateway.releaseRepository(activeRoot, true)
     void watch()
   }
   return {

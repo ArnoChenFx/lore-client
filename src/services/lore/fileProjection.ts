@@ -9,53 +9,64 @@ import { formatBytes, readBoolean, readNumber, readString, readFileContentClassi
  * Stage 整目录删除后 Lore 只报告目录本身，丢弃它会让待提交的删除在暂存区不可见。
  */
 export function parseChanges(events: LoreEvent[]): ChangeFile[] {
-  const statusEvents = events.filter((event) => event.tagName === 'repositoryStatusFile')
-  const directoriesWithChanges = new Set<string>()
-  for (const event of statusEvents) {
+  const statusEvents: LoreEvent[] = []
+  const stagedDirs = new Set<string>()
+  const unstagedDirs = new Set<string>()
+
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i]
+    if (event.tagName !== 'repositoryStatusFile') continue
+    statusEvents.push(event)
     const path = readString(event.data.path)
-    const staged = readBoolean(event.data.flagStaged)
-    for (let index = path.indexOf('/'); index >= 0; index = path.indexOf('/', index + 1)) {
-      directoriesWithChanges.add(`${staged}:${path.slice(0, index)}`)
+    const dirSet = readBoolean(event.data.flagStaged) ? stagedDirs : unstagedDirs
+    // 反向按目录层级登记并在已命中祖先处早停，避免大仓每轮轮询分配数万模板串与切片。
+    for (let slash = path.lastIndexOf('/'); slash > 0; slash = path.lastIndexOf('/', slash - 1)) {
+      const dir = path.slice(0, slash)
+      if (dirSet.has(dir)) break
+      dirSet.add(dir)
     }
   }
 
-  return statusEvents
-    .filter(
-      (event) =>
-        readString(event.data.type).toLowerCase() !== 'directory' ||
-        (readString(event.data.action).toLowerCase() === 'delete' &&
-          !directoriesWithChanges.has(`${readBoolean(event.data.flagStaged)}:${readString(event.data.path)}`))
-    )
-    .map((event, index): ChangeFile => {
-      const fullPath = readString(event.data.path, `unknown-${index}`)
-      const separatorIndex = fullPath.lastIndexOf('/')
-      const action = readString(event.data.action).toLowerCase()
-      const status: ChangeStatus =
-        action === 'add' || action === 'copy'
-          ? 'added'
-          : action === 'delete'
-            ? 'deleted'
-            : action === 'move'
-              ? 'renamed'
-              : 'modified'
-      const contentClassification = readFileContentClassification(event.data.contentClassification, 'unavailable')
+  const result: ChangeFile[] = []
+  for (let i = 0; i < statusEvents.length; i += 1) {
+    const event = statusEvents[i]
+    const data = event.data
+    const staged = readBoolean(data.flagStaged)
+    const action = readString(data.action).toLowerCase()
+    const rawPath = readString(data.path)
+    if (readString(data.type).toLowerCase() === 'directory') {
+      const dirSet = staged ? stagedDirs : unstagedDirs
+      if (action !== 'delete' || dirSet.has(rawPath)) continue
+    }
+    const fullPath = rawPath || `unknown-${result.length}`
+    const separatorIndex = fullPath.lastIndexOf('/')
+    const status: ChangeStatus =
+      action === 'add' || action === 'copy'
+        ? 'added'
+        : action === 'delete'
+          ? 'deleted'
+          : action === 'move'
+            ? 'renamed'
+            : 'modified'
+    const fromPath = readString(data.fromPath)
 
-      return {
-        // 路径在一次仓库快照内唯一，使用它作为稳定 ID，视图切换和刷新后仍能保留选择。
-        id: fullPath,
-        path: separatorIndex >= 0 ? fullPath.slice(0, separatorIndex) : '.',
-        name: separatorIndex >= 0 ? fullPath.slice(separatorIndex + 1) : fullPath,
-        status,
-        staged: readBoolean(event.data.flagStaged),
-        additions: 0,
-        deletions: 0,
-        contentClassification,
-        size: formatBytes(readNumber(event.data.size)),
-        previousPath: readString(event.data.fromPath).replaceAll('\\', '/') || undefined,
-        conflict: readBoolean(event.data.flagConflict),
-        conflictUnresolved: readBoolean(event.data.flagConflictUnresolved)
-      }
+    result.push({
+      // 路径在一次仓库快照内唯一，使用它作为稳定 ID，视图切换和刷新后仍能保留选择。
+      id: fullPath,
+      path: separatorIndex >= 0 ? fullPath.slice(0, separatorIndex) : '.',
+      name: separatorIndex >= 0 ? fullPath.slice(separatorIndex + 1) : fullPath,
+      status,
+      staged,
+      additions: 0,
+      deletions: 0,
+      contentClassification: readFileContentClassification(data.contentClassification, 'unavailable'),
+      size: formatBytes(readNumber(data.size)),
+      previousPath: fromPath ? (fromPath.includes('\\') ? fromPath.replaceAll('\\', '/') : fromPath) : undefined,
+      conflict: readBoolean(data.flagConflict),
+      conflictUnresolved: readBoolean(data.flagConflictUnresolved)
     })
+  }
+  return result
 }
 
 export function parseFileHistory(events: LoreEvent[]): FileHistoryEntry[] {
@@ -80,25 +91,45 @@ export function parseFileHistory(events: LoreEvent[]): FileHistoryEntry[] {
     .filter((entry) => entry.path.length > 0 && entry.revision.length > 0)
 }
 
+/** 仅在首个 hunk 头部之前检测 `Binary files differ`，避免扫完整份多 MB 补丁正文或把代码字面量误判为二进制。 */
+function patchHeaderIndicatesBinary(patch: string): boolean {
+  if (!patch) return false
+  let cursor = 0
+  const length = patch.length
+  while (cursor <= length) {
+    const end = patch.indexOf('\n', cursor)
+    const lineEnd = end === -1 ? length : end
+    if (patch.startsWith('@@', cursor)) return false
+    if (patch.slice(cursor, lineEnd).includes('Binary files differ')) return true
+    if (end === -1) break
+    cursor = end + 1
+  }
+  return false
+}
+
 export function parseWorkingTreeDiffs(events: LoreEvent[]): WorkingTreeDiff[] {
-  return events
-    .filter((event) => event.tagName === 'fileDiff')
-    .map((event): WorkingTreeDiff => {
-      const patch = readString(event.data.patch)
-      return {
-        path: readString(event.data.path),
-        patch,
-        action: readString(event.data.action, 'keep').toLowerCase(),
-        /*
-         * 移动来源只在补丁头的 `move from <路径>` 行里，事件本身没有该字段；
-         * 非移动/重命名动作没有这一行，因此 `undefined` 就是准确的“没有来源”。
-         */
-        previousPath: readMoveSourceFromPatch(patch),
-        contentClassification: {
-          kind: patch.includes('Binary files differ') ? 'binary' : 'text',
-          source: 'loreDiff'
-        }
+  const result: WorkingTreeDiff[] = []
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i]
+    if (event.tagName !== 'fileDiff') continue
+    const path = readString(event.data.path)
+    if (!path) continue
+    const patch = readString(event.data.patch)
+    const action = readString(event.data.action, 'keep').toLowerCase()
+    result.push({
+      path,
+      patch,
+      action,
+      /*
+       * 移动来源只在补丁头的 `move from <路径>` 行里，事件本身没有该字段；
+       * 仅在移动/重命名动作上读取，避免对非移动补丁做多余头部解析。
+       */
+      previousPath: action === 'move' ? readMoveSourceFromPatch(patch) : undefined,
+      contentClassification: {
+        kind: patchHeaderIndicatesBinary(patch) ? 'binary' : 'text',
+        source: 'loreDiff'
       }
     })
-    .filter((diff) => diff.path.length > 0)
+  }
+  return result
 }

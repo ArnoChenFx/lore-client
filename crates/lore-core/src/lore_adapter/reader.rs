@@ -4,6 +4,7 @@ use super::*;
 
 pub use super::{
     LoreCommandError, LoreRevisionChange, LoreRevisionFile, LoreRevisionHistoryEntry, LoreTag,
+    WorkspaceFileStamp,
 };
 
 /// 只在第一次实际读取前配置全局并发，NSH 枚举模块、生成类型时不启动 Lore。
@@ -180,8 +181,16 @@ pub async fn open(directory: String, limit: u32) -> Result<ReaderWorkspace, Lore
             ))
         })
         .await?;
-    let list = branch::lore_branch_list(ctx.clone(), root.clone(), true, online).await?;
+    // 分支列表与标签列表彼此独立，联网打开时并发请求可省去一次完整远端往返延迟。
+    // 使用 join! 等待双端完整结束并优先检查分支列表错误，避免 tag_metadata_read_failed 掩盖
+    // auth_required / reader_offline / reader_permission_denied，也不提前丢弃阻塞任务。
+    let (list_res, tags_res) = tokio::join!(
+        branch::lore_branch_list(ctx.clone(), root.clone(), true, online),
+        composition::lore_tag_list_with_remote(ctx, root.clone(), online),
+    );
+    let list = list_res?;
     check_status(list.status, &list.events)?;
+    let tags = tags_res?;
     let branches = parse_branches(&list.events)?;
     // 本地分支 Latest 优先，脱离分支或缺失指针才从锚点开始。全零哨兵不是真实历史。
     let anchor = branches
@@ -193,7 +202,6 @@ pub async fn open(directory: String, limit: u32) -> Result<ReaderWorkspace, Lore
         Some(id) => history(root.clone(), id.clone(), limit).await?,
         None => Vec::new(),
     };
-    let tags = composition::lore_tag_list_with_remote(ctx, root.clone(), online).await?;
     Ok(ReaderWorkspace {
         id: repository_id,
         root,
@@ -1321,6 +1329,43 @@ mod tests {
             "{\"entries\":9}"
         );
     }
+}
+
+/// 复核工作区文件仍位于同一合法仓库根内，且规范路径、长度与修改时间未漂移。
+///
+/// 供原生 PDF 缓存复用与 `build_file_preview` 共享同一套仓库相对路径与符号链接越界边界。
+pub fn verify_workspace_file_stamp(
+    root: &str,
+    path: &str,
+    stamp: &super::WorkspaceFileStamp,
+) -> bool {
+    let Ok(canonical_root) = validate_repository_path(root) else {
+        return false;
+    };
+    if canonical_root != stamp.canonical_root {
+        return false;
+    }
+    let Ok(canonical_path) = validate_workspace_file_in_root(&canonical_root, path) else {
+        return false;
+    };
+    if canonical_path != stamp.canonical_path {
+        return false;
+    }
+    let Ok(meta) = std::fs::metadata(&canonical_path) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() != stamp.len {
+        return false;
+    }
+    let Some(modified_nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+    else {
+        return false;
+    };
+    modified_nanos == stamp.modified_nanos
 }
 
 /// 只开放单主选区的预览，复用不可变树、越界校验、资产白名单和栅格化。

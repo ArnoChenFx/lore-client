@@ -49,6 +49,9 @@ export type ParsedConflictRegionsResult =
   | { status: 'ready'; normalized: NormalizedLoreConflictContent; regions: ConflictRegionAction[] }
   | { status: 'invalid' }
 
+const STUCK_MARKER_PATTERN = /([^\r\n])((?:<{7,}|>{7,}|\|{7,})(?=[\t ]|\r?\n|$)|={7,}(?=\r?\n|$))/g
+const EMPTY_SYNTHETIC_LINES: ReadonlySet<number> = new Set()
+
 /**
  * 把 Lore 在“某一侧原文没有结尾换行”时粘到正文末尾的冲突标记恢复为独立行。
  *
@@ -57,7 +60,22 @@ export type ParsedConflictRegionsResult =
  * 保留标记前补换行，不修改普通短序列，也不改写传给 Rust 乐观并发校验的原始正文。
  */
 export function normalizeLoreConflictContent(content: string): NormalizedLoreConflictContent {
-  const markerPattern = /([^\r\n])((?:<{7,}|>{7,}|\|{7,})(?=[\t ]|\r?\n|$)|={7,}(?=\r?\n|$))/g
+  // 先用低成本 indexOf 探测是否存在任意 7 字符冲突标记，无标记大文件零正则扫描直接返回。
+  if (
+    !content.includes('<<<<<<<') &&
+    !content.includes('>>>>>>>') &&
+    !content.includes('|||||||') &&
+    !content.includes('=======')
+  ) {
+    return { contents: content, syntheticMarkerLineIndices: EMPTY_SYNTHETIC_LINES }
+  }
+
+  STUCK_MARKER_PATTERN.lastIndex = 0
+  let firstMatch = STUCK_MARKER_PATTERN.exec(content)
+  if (!firstMatch) {
+    return { contents: content, syntheticMarkerLineIndices: EMPTY_SYNTHETIC_LINES }
+  }
+
   const syntheticMarkerLineIndices = new Set<number>()
   let contents = ''
   let sourceIndex = 0
@@ -71,15 +89,16 @@ export function normalizeLoreConflictContent(content: string): NormalizedLoreCon
     }
   }
 
-  for (const match of content.matchAll(markerPattern)) {
-    const matchIndex = match.index
-    const contentBeforeMarkerEnd = matchIndex + match[1].length
+  while (firstMatch) {
+    const matchIndex = firstMatch.index
+    const contentBeforeMarkerEnd = matchIndex + firstMatch[1].length
     append(content.slice(sourceIndex, contentBeforeMarkerEnd))
     append('\n')
     // 补入 LF 后，下一个行号正好等于累计 LF 数；记录它以便解决时移除合成换行。
     syntheticMarkerLineIndices.add(newlineCount)
-    append(match[2])
-    sourceIndex = matchIndex + match[0].length
+    append(firstMatch[2])
+    sourceIndex = matchIndex + firstMatch[0].length
+    firstMatch = STUCK_MARKER_PATTERN.exec(content)
   }
   append(content.slice(sourceIndex))
 
@@ -112,11 +131,15 @@ export function parseConflictRegions(rawContent: string): ParsedConflictRegionsR
   let separatorLineIndex = -1
 
   for (let index = 0; index < lines.length; index += 1) {
-    const bare = stripLineEnding(lines[index])
-    const isStart = START_MARKER.test(bare)
-    const isBase = BASE_MARKER.test(bare)
-    const isSeparator = SEPARATOR_MARKER.test(bare)
-    const isEnd = END_MARKER.test(bare)
+    const line = lines[index]
+    const lead = line.charCodeAt(0)
+    // 99.9% 的普通代码行首字符不是 `<` (60)、`|` (124)、`=` (61)、`>` (62)，跳过行尾清洗与 4 次正则。
+    if (lead !== 60 && lead !== 124 && lead !== 61 && lead !== 62) continue
+    const bare = stripLineEnding(line)
+    const isStart = lead === 60 && START_MARKER.test(bare)
+    const isBase = lead === 124 && BASE_MARKER.test(bare)
+    const isSeparator = lead === 61 && SEPARATOR_MARKER.test(bare)
+    const isEnd = lead === 62 && END_MARKER.test(bare)
 
     if (state === 'outside') {
       if (isStart) {

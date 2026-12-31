@@ -222,6 +222,7 @@ function SubmenuOverlay(p: {
   keyboard: boolean
   closeAll: () => void
   closeSubmenu: () => void
+  onHoverEnter?: () => void
 }) {
   const items = computed(() => p.items)
   const group = focusGroup(
@@ -244,6 +245,7 @@ function SubmenuOverlay(p: {
       <View
         testID={p.id + '-submenu'}
         role="menu"
+        onMouseEnter={() => p.onHoverEnter?.()}
         style={{
           width: p.width,
           padding: 5,
@@ -354,11 +356,27 @@ export function Menu(p: {
     (i) => !!items()[i]?.disabled
   )
   let mounted = true
+  let submenuCloseTimer: ReturnType<typeof setTimeout> | undefined
+  const cancelSubmenuClose = () => {
+    if (submenuCloseTimer !== undefined) {
+      clearTimeout(submenuCloseTimer)
+      submenuCloseTimer = undefined
+    }
+  }
+  const scheduleSubmenuClose = () => {
+    cancelSubmenuClose()
+    // 给斜向移入子菜单的指针留出 130ms 缓冲，避免擦过相邻行瞬间合上子菜单。
+    submenuCloseTimer = setTimeout(() => {
+      submenuCloseTimer = undefined
+      if (mounted) openSubmenuId.set(null)
+    }, 130)
+  }
   const later = setTimeout(() => {
     if (mounted && p.keyboard) group.move('Home')
   }, 24)
   cleanup(() => {
     mounted = false
+    cancelSubmenuClose()
     clearTimeout(later)
   })
   const activeSubmenu = computed(() => {
@@ -393,6 +411,7 @@ export function Menu(p: {
           }}
           captureKeys={['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']}
           onKeyDown={(e) => {
+            cancelSubmenuClose()
             if (e.key === 'ArrowRight') {
               const current = focusedIndex >= 0 ? items()[focusedIndex] : undefined
               if (current?.submenu?.length && !current.disabled) {
@@ -469,10 +488,21 @@ export function Menu(p: {
                     onMouseEnter={() => {
                       const current = item()
                       if (current.submenu?.length && !current.disabled) {
+                        cancelSubmenuClose()
                         openSubmenuByKeyboard.set(false)
                         openSubmenuId.set(current.id)
-                      } else if (openSubmenuId()) {
-                        openSubmenuId.set(null)
+                      } else {
+                        const openId = openSubmenuId()
+                        if (openId) {
+                          const openIndex = items().findIndex((row) => row.id === openId)
+                          // 指针擦过紧邻子菜单入口的 ±1 行时保留 130ms 斜向移入缓冲；移到更远行则立即收起子菜单。
+                          if (openIndex >= 0 && Math.abs(i() - openIndex) <= 1) {
+                            scheduleSubmenuClose()
+                          } else {
+                            cancelSubmenuClose()
+                            openSubmenuId.set(null)
+                          }
+                        }
                       }
                     }}
                     testID={item().id}
@@ -499,6 +529,7 @@ export function Menu(p: {
                     onPress={() => {
                       const action = item()
                       if (action.disabled) return
+                      cancelSubmenuClose()
                       if (action.submenu?.length) {
                         openSubmenuByKeyboard.set(false)
                         openSubmenuId.set(openSubmenuId() === action.id ? null : action.id)
@@ -554,6 +585,7 @@ export function Menu(p: {
               id={sub().item.id}
               width={p.width ?? 224}
               keyboard={openSubmenuByKeyboard()}
+              onHoverEnter={cancelSubmenuClose}
               closeAll={p.close}
               closeSubmenu={() => {
                 const restoreId = sub().item.id

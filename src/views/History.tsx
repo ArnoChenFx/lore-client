@@ -1,4 +1,17 @@
-import { List, Overlay, Scroll, Text, View, computed, effect, signal, token, type ListRef, type ViewRef } from 'nsh'
+import {
+  List,
+  Overlay,
+  Scroll,
+  Text,
+  View,
+  cleanup,
+  computed,
+  effect,
+  signal,
+  token,
+  type ListRef,
+  type ViewRef
+} from 'nsh'
 import { Button } from 'nsh/base'
 
 import { nativeTimestamp } from '../features/native-reader/layout'
@@ -30,6 +43,26 @@ export function History(props: { ui: UI }) {
   const showAuthor = computed(() => !ui.desk.options().hideAuthor)
   const showTime = computed(() => !ui.desk.options().hideTime)
   const query = signal('')
+  const debouncedQuery = signal('')
+  let queryTimer: ReturnType<typeof setTimeout> | undefined
+  cleanup(() => {
+    if (queryTimer !== undefined) clearTimeout(queryTimer)
+  })
+  function setQuery(value: string) {
+    query.set(value)
+    if (queryTimer !== undefined) {
+      clearTimeout(queryTimer)
+      queryTimer = undefined
+    }
+    if (rows().length <= 300 || !value.trim()) {
+      debouncedQuery.set(value)
+      return
+    }
+    queryTimer = setTimeout(() => {
+      queryTimer = undefined
+      debouncedQuery.set(value)
+    }, 90)
+  }
   const mergesOnly = signal(false)
   const filterOpen = signal(false)
   const filterAnchor = signal<ViewRef | null>(null)
@@ -88,22 +121,41 @@ export function History(props: { ui: UI }) {
     const repo = { branch: current.branch, revision: current.head ?? '' }
     const branches = current.branches.map((b) => ({ ...b, latest: b.latest ?? undefined }))
     const revisions = projectRevisionHistory(current.entries, repo, current.branches)
-    const all = revisions.map((revision, i) => ({
-      entry: current.entries[i],
-      revision,
-      tags: labels.get(revision.id) ?? []
-    }))
+    const all = revisions.map((revision, i) => {
+      const entry = current.entries[i]
+      const entryTags = labels.get(revision.id) ?? []
+      const searchParts = [entry.revision, entry.message, entry.authorIdentity]
+      for (const tag of entryTags) searchParts.push(tag.name)
+      for (const b of revision.branchPointers) searchParts.push(b.name)
+      return {
+        entry,
+        revision,
+        tags: entryTags,
+        searchText: searchParts.join('\0').toLowerCase()
+      }
+    })
     if (!flatHistory()) return { all, flat: null }
     const firstParents = new Set(revisionsForLaneMode(revisions, repo, branches, 'flat').map((r) => r.id))
     const flat = all
       .filter((item) => firstParents.has(item.revision.id))
-      .map((item) => ({
-        ...item,
-        revision: {
-          ...item.revision,
-          branchPointers: branchPointersForLaneMode(item.revision.branchPointers, repo, branches, 'flat')
+      .map((item) => {
+        const branchPointers = branchPointersForLaneMode(item.revision.branchPointers, repo, branches, 'flat')
+        let searchText = item.searchText
+        if (branchPointers.length !== item.revision.branchPointers.length) {
+          const parts = [item.entry.revision, item.entry.message, item.entry.authorIdentity]
+          for (const tag of item.tags) parts.push(tag.name)
+          for (const b of branchPointers) parts.push(b.name)
+          searchText = parts.join('\0').toLowerCase()
         }
-      }))
+        return {
+          ...item,
+          searchText,
+          revision: {
+            ...item.revision,
+            branchPointers
+          }
+        }
+      })
     return { all, flat, firstParents }
   })
   // 用户显式定位到合并来源时，不能把被平铺隐藏的目标冒充为第一行。
@@ -122,24 +174,17 @@ export function History(props: { ui: UI }) {
   )
   // 筛选只限制已有历史。图谱按显示序列的真实 parentIds 重新计算，禁止按分支名猜连线。
   const filtered = computed(() => {
-    const term = query().trim().toLowerCase()
+    const term = debouncedQuery().trim().toLowerCase()
     const onlyMerges = mergesOnly()
     let data = rows()
     if (onlyMerges) data = data.filter(({ revision }) => revision.parentCount > 1)
     if (term) {
-      data = data.filter(({ entry, tags, revision }) =>
-        [
-          entry.revision,
-          entry.message,
-          entry.authorIdentity,
-          ...tags.map((tag) => tag.name),
-          ...revision.branchPointers.map((b) => b.name)
-        ].some((text) => text.toLowerCase().includes(term))
-      )
+      data = data.filter(({ searchText }) => searchText.includes(term))
     }
-    const graph = (isFlat() ? calculateFlatRevisionGraphLayout : calculateRevisionGraphLayout)(
-      data.map((r) => r.revision)
-    )
+    const revs = data.map((r) => r.revision)
+    const graph = isFlat()
+      ? calculateFlatRevisionGraphLayout(revs)
+      : calculateRevisionGraphLayout(revs, { pruneMissingParents: Boolean(term || onlyMerges) })
     return data.map((item, i) => ({ ...item, layout: graph.rows[i], lanes: graph.laneCount }))
   })
   const list = signal<ListRef | null>(null)
@@ -193,8 +238,10 @@ export function History(props: { ui: UI }) {
           : ui.count('daysAgo', Math.floor(minutes / 1440))
   }
   const width = signal(720)
+  const isNarrow = computed(() => width() < 570)
+  const isWide = computed(() => width() > 760)
   const authorWidth = computed(() => Math.min(168, Math.max(73, Math.round(width() * 0.125))))
-  const timeWidth = computed(() => (width() > 760 ? 97 : 81))
+  const timeWidth = computed(() => (isWide() ? 97 : 81))
   const columns = signal(false)
   const anchor = signal<ViewRef | null>(null)
   function badge(
@@ -244,7 +291,7 @@ export function History(props: { ui: UI }) {
         <Text
           style={{
             numberOfLines: 1,
-            maxWidth: width() < 570 ? 79 : 127,
+            maxWidth: isNarrow() ? 79 : 127,
             fontSize: 10,
             color: token(tone),
             fontFamily: 'monospace'
@@ -268,13 +315,7 @@ export function History(props: { ui: UI }) {
           borderColor: token('border')
         }}
       >
-        <Filter
-          ui={ui}
-          id="history-filter"
-          label={t('filterRevisions')}
-          value={query()}
-          change={(value) => query.set(value)}
-        />
+        <Filter ui={ui} id="history-filter" label={t('filterRevisions')} value={query()} change={setQuery} />
         <View onFocusOut={() => filterOpen.set(false)}>
           <Tool
             id="history-filter-options"
@@ -605,29 +646,27 @@ export function History(props: { ui: UI }) {
         accessibilityLabel={t('revisionHistory')}
       >
         {(row) => {
+          const revId = () => row().entry.revision
+          const isSelected = computed(() => active() === revId())
+          const isHead = computed(() => workspace()?.head === revId())
+          const isAhead = computed(() => aheadOfHeadIds().has(revId()))
           const timestamp = computed(() => nativeTimestamp(row().entry.committedAt))
           return (
             <View
               class="flex-row items-center"
-              testID={'revision-' + row().entry.revision}
+              testID={'revision-' + revId()}
               role="button"
-              accessibilityLabel={row().entry.message || row().entry.revision}
-              accessibilityState={{ selected: active() === row().entry.revision }}
+              accessibilityLabel={row().entry.message || revId()}
+              accessibilityState={{ selected: isSelected() }}
               tooltip={<Hint text={row().entry.message + '\n' + row().entry.authorIdentity} />}
               style={{
                 height: 50,
-                backgroundColor: token(
-                  row().entry.revision === active()
-                    ? 'accent'
-                    : aheadOfHeadIds().has(row().entry.revision)
-                      ? 'subtle'
-                      : 'background'
-                ),
-                opacity: aheadOfHeadIds().has(row().entry.revision) && row().entry.revision !== active() ? 0.68 : 1
+                backgroundColor: token(isSelected() ? 'accent' : isAhead() ? 'subtle' : 'background'),
+                opacity: isAhead() && !isSelected() ? 0.68 : 1
               }}
               hoverStyle={{ backgroundColor: token('hover') }}
               onContextMenu={(e) => {
-                suppressScrollRevision = row().entry.revision
+                suppressScrollRevision = revId()
                 void controller.selectRevision(row().entry)
                 ui.desk.context({ revision: row().entry }, e.pagePosition)
               }}
@@ -639,22 +678,16 @@ export function History(props: { ui: UI }) {
                   const branch = branchFor(row().entry, ws.branches, ws.entries)
                   ui.desk.form(
                     'lore_revision_checkout',
-                    { revision: row().entry.revision, branch },
+                    { revision: revId(), branch },
                     branch ? ['revision', 'branch'] : ['revision']
                   )
                 } else {
-                  suppressScrollRevision = row().entry.revision
+                  suppressScrollRevision = revId()
                   void controller.selectRevision(row().entry)
                 }
               }}
             >
-              <Graph
-                row={row().layout}
-                lanes={row().lanes}
-                height={50}
-                head={row().entry.revision === workspace()?.head}
-                selected={row().entry.revision === active()}
-              />
+              <Graph row={row().layout} lanes={row().lanes} height={50} head={isHead()} selected={isSelected()} />
               <View style={{ flex: 1, minWidth: 0, gap: 3, paddingRight: 6, overflow: 'hidden' }}>
                 <View class="gap-1 flex-row items-center">
                   <If when={row().revision.parentCount > 1}>
@@ -756,7 +789,7 @@ export function History(props: { ui: UI }) {
                   <Text style={{ fontSize: 11, color: token('muted-foreground'), numberOfLines: 1 }}>
                     {relative(row().entry.committedAt)}
                   </Text>
-                  <If when={width() > 760}>
+                  <If when={isWide()}>
                     <Text style={{ fontSize: 10, color: token('faint') }}>{timestamp().slice(5)}</Text>
                   </If>
                 </View>

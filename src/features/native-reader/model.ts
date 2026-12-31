@@ -86,8 +86,19 @@ function revisionParent(revision: LoreRevisionHistoryEntry | null, index: number
   return revision ? (revision.parentIds[index] ?? revision.parentIds[0]) : undefined
 }
 
-export function makeReaderPatchKey(root: string, revision: string, parent: string | undefined, path: string) {
-  return `${root}\0${revision}\0${parent ?? ''}\0${path}`
+export function makeReaderPatchKey(
+  root: string,
+  revision: string,
+  parent: string | undefined,
+  path: string,
+  options?: {
+    contextLines?: number
+    ignoreWhitespaceEol?: boolean
+    ignoreWhitespaceInline?: boolean
+  }
+) {
+  if (!options) return `${root}\0${revision}\0${parent ?? ''}\0${path}`
+  return `${root}\0${revision}\0${parent ?? ''}\0${path}\0${options.contextLines ?? 3}\0${options.ignoreWhitespaceEol ? 1 : 0}\0${options.ignoreWhitespaceInline ? 1 : 0}`
 }
 
 function errorCode(error: unknown) {
@@ -128,7 +139,7 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
         pendingSave = null
         try {
           await api.save(next)
-          update({ prefsError: null })
+          if (state.prefsError !== null) update({ prefsError: null })
         } catch (error) {
           update({ prefsError: errorCode(error) })
         }
@@ -138,21 +149,104 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     }
   }
 
-  function configure(next: Partial<NativeReaderPreferences>) {
-    update({ prefs: { ...state.prefs, ...next } })
-    pendingSave = state.prefs
+  function scheduleSave(nextPrefs: NativeReaderPreferences) {
+    pendingSave = nextPrefs
     void flush()
   }
 
-  // 移动分隔线只改变布局。鼠标停下后才合并写盘，避免每个指针事件都 fsync。
-  function resize(next: Partial<Pick<NativeReaderPreferences, 'sidebarWidth' | 'inspectorWidth' | 'filesWidth'>>) {
-    update({ prefs: { ...state.prefs, ...next } })
+  function shouldSkipPatchLoad(selection: NativeReaderChange, prefs: NativeReaderPreferences): boolean {
+    const desktop = prefs.desktop
+    // 右侧 Diff 面板收起，或在展开全文模式下已确认为文本文件时，跳过无用 unified patch 读取以避开 Rust 重锁争抢。
+    if (desktop?.revisionChangesDiffVisible === false) return true
+    if (desktop?.expandFullFile && selection.contentClassification.kind === 'text') return true
+    return false
+  }
+
+  function configure(next: Partial<NativeReaderPreferences>) {
+    const previousPrefs = state.prefs
+    const nextPrefs = { ...state.prefs, ...next }
+    if (resizeTimer !== undefined) {
+      clearTimeout(resizeTimer)
+      resizeTimer = undefined
+    }
+    update({ prefs: nextPrefs })
+    scheduleSave(nextPrefs)
+    // 当右侧 Diff 可见性、展开全文、二进制开关、上下文行数或空白忽略变化时，及时同步当前修订补丁。
+    if (
+      state.workspace &&
+      state.revision &&
+      state.selection &&
+      (state.busy === null || state.busy === 'diff') &&
+      nextPrefs.inspector !== 'files'
+    ) {
+      const prevDesktop = previousPrefs.desktop
+      const nextDesktop = nextPrefs.desktop
+      const diffPrefChanged =
+        prevDesktop?.revisionChangesDiffVisible !== nextDesktop?.revisionChangesDiffVisible ||
+        prevDesktop?.expandFullFile !== nextDesktop?.expandFullFile ||
+        prevDesktop?.binaryDiff !== nextDesktop?.binaryDiff ||
+        prevDesktop?.contextLines !== nextDesktop?.contextLines ||
+        prevDesktop?.ignoreWhitespace !== nextDesktop?.ignoreWhitespace ||
+        prevDesktop?.ignoreWhitespaceEol !== nextDesktop?.ignoreWhitespaceEol ||
+        prevDesktop?.ignoreWhitespaceInline !== nextDesktop?.ignoreWhitespaceInline
+      if (diffPrefChanged) {
+        const nextReadable =
+          canReadPatch(state.selection, nextDesktop?.binaryDiff ?? true) &&
+          !shouldSkipPatchLoad(state.selection, nextPrefs)
+        if (nextReadable) {
+          const parent = revisionParent(state.revision, state.compareParentIndex)
+          const expectedKey = makeReaderPatchKey(
+            state.workspace.root,
+            state.revision.revision,
+            parent,
+            state.selection.path,
+            diffOptionsFromPrefs(nextPrefs)
+          )
+          if (state.patch === null || state.patchKey !== expectedKey || state.busy === 'diff') {
+            void selectFile(state.selection, true)
+          }
+        } else if (state.patch !== null || state.busy === 'diff') {
+          ++version
+          update({ patch: null, patchKey: null, patchSelection: state.selection, busy: null, error: null })
+        }
+      }
+    }
+  }
+
+  // 移动分隔线、切换视图或折叠目录只改变界面布局，立即同步内存偏好并防抖合并写盘，避免高频 fsync 与并发覆盖。
+  function resize(
+    next: Partial<Pick<NativeReaderPreferences, 'sidebarWidth' | 'inspectorWidth' | 'filesWidth'>> & {
+      desktop?: Partial<NonNullable<NativeReaderPreferences['desktop']>>
+    }
+  ) {
+    const { desktop, ...rest } = next
+    const nextPrefs: NativeReaderPreferences = {
+      ...state.prefs,
+      ...rest,
+      ...(desktop
+        ? {
+            desktop: {
+              ...(state.prefs.desktop ?? {}),
+              ...desktop
+            } as NonNullable<NativeReaderPreferences['desktop']>
+          }
+        : {})
+    }
+    update({ prefs: nextPrefs })
     if (resizeTimer !== undefined) clearTimeout(resizeTimer)
     resizeTimer = setTimeout(() => {
       resizeTimer = undefined
       pendingSave = state.prefs
       void flush()
     }, 180)
+  }
+
+  function flushResize() {
+    if (resizeTimer === undefined) return
+    clearTimeout(resizeTimer)
+    resizeTimer = undefined
+    pendingSave = state.prefs
+    void flush()
   }
 
   async function start() {
@@ -191,21 +285,24 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       const followNewHead = headAdvanced && (!previousRevision || previousRevision.revision === previous?.head)
       const preferred = isSameRoot && !followNewHead ? previousRevision?.revision : workspace.head
       const nextRevision = workspace.entries.find((e) => e.revision === preferred) ?? workspace.entries[0]
-      if (state.prefs.lastRoot !== workspace.root) configure({ lastRoot: workspace.root })
+      let prefsPatch: Partial<ReaderState> = {}
+      if (state.prefs.lastRoot !== workspace.root) {
+        const nextPrefs = { ...state.prefs, lastRoot: workspace.root }
+        prefsPatch = { prefs: nextPrefs }
+        scheduleSave(nextPrefs)
+      }
       // 同一仓库刷新且仍在查看同一个不可变修订时，保留已加载的变更/文件树/Diff，避免历史差异面板闪空重载。
       if (isSameRoot && nextRevision && previousRevision?.revision === nextRevision.revision && !previousError) {
-        update({ workspace, revision: nextRevision, busy: null, error: null })
-        await loadInspector()
+        await loadInspector({ ...prefsPatch, workspace, revision: nextRevision, error: null })
         return
       }
       // 同一仓库 HEAD 推进（如外部 CLI 提交）时保留上一修订画面直至新 HEAD 加载完成；切换不同仓库必须彻底清空防止串显。
       if (isSameRoot && nextRevision) {
-        update({ workspace, busy: null, error: null })
-        await selectRevision(nextRevision)
+        await selectRevision(nextRevision, { ...prefsPatch, workspace })
         return
       }
-      update({ ...cleared, workspace })
-      await selectRevision(nextRevision)
+      api.clearCache?.(previous?.root)
+      await selectRevision(nextRevision, { ...cleared, ...prefsPatch, workspace })
     } catch (error) {
       if (current(id)) update({ busy: null, error: errorCode(error) })
     }
@@ -215,8 +312,9 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
   function replaceHistory(entries: LoreRevisionHistoryEntry[]) {
     if (!state.workspace || !entries.length) return
     ++version
-    update({ workspace: { ...state.workspace, entries, anchor: entries[0].revision }, busy: null, error: null })
-    void selectRevision(entries[0])
+    void selectRevision(entries[0], {
+      workspace: { ...state.workspace, entries, anchor: entries[0].revision }
+    })
   }
 
   async function browse(anchor: string, limit = 100, force = false) {
@@ -234,21 +332,21 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       if (!current(id)) return
       const exact = entries.find((entry) => entry.revision === anchor)
       if (!exact) throw new ReaderError('reader_missing_object')
-      update({ workspace: { ...workspace, entries, anchor }, busy: null, error: null })
-      await selectRevision(exact)
+      await selectRevision(exact, { workspace: { ...workspace, entries, anchor } })
     } catch (error) {
       if (current(id)) update({ busy: null, error: errorCode(error) })
     }
   }
 
-  async function selectRevision(revision?: LoreRevisionHistoryEntry) {
-    if (state.busy === 'opening') return
+  async function selectRevision(revision?: LoreRevisionHistoryEntry, basePatch: Partial<ReaderState> = {}) {
+    if (state.busy === 'opening' && !basePatch.workspace) return
     if (!revision) {
       ++version
-      update({ ...cleared, revision: null })
+      update({ ...cleared, ...basePatch, revision: null })
       return
     }
     if (
+      !Object.keys(basePatch).length &&
       state.revision?.revision === revision.revision &&
       state.compareParentIndex === 0 &&
       !state.error &&
@@ -257,34 +355,37 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       return
     }
     ++version
-    // 切换修订时保留先前已加载的变更/文件树/补丁，待目标修订加载完成后再一次性切换，避免闪出“正在读取...”。
-    update({ revision, compareParentIndex: 0, busy: null, error: null })
-    await loadInspector()
+    // 把修订切换与加载态合并进同一次原子发布，避免出现中间 `busy: null` 帧导致检查器卸载重建闪烁。
+    await loadInspector({ ...basePatch, revision, compareParentIndex: 0, error: null })
   }
 
-  async function loadInspector() {
-    const { workspace, revision, prefs } = state
-    if (!workspace || !revision) return
+  async function loadInspector(pendingPatch: Partial<ReaderState> = {}) {
+    const nextState: ReaderState = { ...state, ...pendingPatch }
+    const { workspace, revision, prefs } = nextState
+    if (!workspace || !revision) {
+      if (Object.keys(pendingPatch).length) update({ ...pendingPatch, busy: null })
+      return
+    }
     const target = revision.revision
-    const parentIndex = state.compareParentIndex
-    const sameChanges = state.changesRevision?.revision === target && state.changesCompareParentIndex === parentIndex
-    const sameFiles = state.filesRevision?.revision === target
+    const parentIndex = nextState.compareParentIndex
+    const sameChanges =
+      nextState.changesRevision?.revision === target && nextState.changesCompareParentIndex === parentIndex
+    const sameFiles = nextState.filesRevision?.revision === target
 
     const id = ++version
     const { root } = workspace
     const parent = revisionParent(revision, parentIndex)
-    const binaryDiff = state.prefs.desktop?.binaryDiff ?? true
     let loadedChanges: NativeReaderChange[] | null = null
     let loadedSelection: NativeReaderChange | null = null
     try {
       if (prefs.inspector === 'files') {
-        if (state.files !== null && sameFiles) {
-          if (state.previousInspector !== null || state.busy !== null) {
-            update({ previousInspector: null, busy: null, error: null })
+        if (nextState.files !== null && sameFiles) {
+          if (Object.keys(pendingPatch).length || nextState.previousInspector !== null || nextState.busy !== null) {
+            update({ ...pendingPatch, previousInspector: null, busy: null, error: null })
           }
           return
         }
-        update({ busy: 'files', error: null })
+        update({ ...pendingPatch, busy: 'files', error: null })
         const files = await api.files(root, target)
         if (!current(id)) return
         update({
@@ -298,21 +399,23 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
         return
       }
 
-      const changesReady = state.changes !== null && sameChanges
-      let changes = changesReady ? state.changes! : null
+      const changesReady = nextState.changes !== null && sameChanges
+      let changes = changesReady ? nextState.changes! : null
       if (!changes) {
-        update({ busy: 'changes', error: null })
+        update({ ...pendingPatch, busy: 'changes', error: null })
         changes = await api.changes(root, target, parent)
         if (!current(id)) return
         loadedChanges = changes
       }
 
-      const nextSelection = changesReady ? (state.selection ?? changes[0] ?? null) : (changes[0] ?? null)
+      const nextSelection = changesReady ? (nextState.selection ?? changes[0] ?? null) : (changes[0] ?? null)
       loadedSelection = nextSelection
       const staleFilesPatch = sameFiles ? {} : clearedFiles
+      const baseUpdate = changesReady ? pendingPatch : {}
 
       if (!nextSelection) {
         update({
+          ...baseUpdate,
           changes,
           changesRevision: revision,
           changesCompareParentIndex: parentIndex,
@@ -328,15 +431,21 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
         return
       }
 
-      const targetPatchKey = makeReaderPatchKey(root, target, parent, nextSelection.path)
-      if (changesReady && state.patch !== null && state.patchKey === targetPatchKey) {
+      // 变更清单加载期间用户可能切换了 Diff 参数（展开全文/上下文/二进制开关等），此处重新读取最新偏好。
+      const latestPrefs = changesReady ? prefs : state.prefs
+      const latestBinaryDiff = latestPrefs.desktop?.binaryDiff ?? true
+      const diffOpts = diffOptionsFromPrefs(latestPrefs)
+      const targetPatchKey = makeReaderPatchKey(root, target, parent, nextSelection.path, diffOpts)
+      if (changesReady && nextState.patch !== null && nextState.patchKey === targetPatchKey) {
         if (
-          state.selection !== nextSelection ||
-          state.patchSelection !== nextSelection ||
-          state.previousInspector !== null ||
-          state.busy !== null
+          Object.keys(baseUpdate).length ||
+          nextState.selection !== nextSelection ||
+          nextState.patchSelection !== nextSelection ||
+          nextState.previousInspector !== null ||
+          nextState.busy !== null
         ) {
           update({
+            ...baseUpdate,
             selection: nextSelection,
             patchSelection: nextSelection,
             previousInspector: null,
@@ -347,8 +456,9 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
         return
       }
 
-      if (!canReadPatch(nextSelection, binaryDiff)) {
+      if (!canReadPatch(nextSelection, latestBinaryDiff) || shouldSkipPatchLoad(nextSelection, latestPrefs)) {
         update({
+          ...baseUpdate,
           changes,
           changesRevision: revision,
           changesCompareParentIndex: parentIndex,
@@ -366,6 +476,7 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
 
       if (nextSelection.size > 2 * 1024 * 1024) {
         update({
+          ...baseUpdate,
           changes,
           changesRevision: revision,
           changesCompareParentIndex: parentIndex,
@@ -382,8 +493,8 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       }
 
       // 保持上一份完整画面，待首文件 diff 返回后一次性切换变更列表与差异内容。
-      update({ busy: 'diff', error: null })
-      const patch = await api.diff(root, target, nextSelection.path, parent, diffOptionsFromPrefs())
+      update({ ...baseUpdate, busy: 'diff', error: null })
+      const patch = await api.diff(root, target, nextSelection.path, parent, diffOpts)
       if (!current(id)) return
       if (patch.path !== nextSelection.path) throw new ReaderError('reader_incompatible')
       update({
@@ -430,8 +541,7 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     const clamped = Math.max(0, Math.min(index, Math.max(0, revision.parentIds.length - 1)))
     if (clamped === state.compareParentIndex) return
     ++version
-    update({ compareParentIndex: clamped, busy: null, error: null })
-    await loadInspector()
+    await loadInspector({ compareParentIndex: clamped, error: null })
   }
 
   async function inspector(tab: NativeReaderPreferences['inspector']) {
@@ -439,13 +549,13 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     if (state.prefs.inspector === tab && !state.error) return
     ++version
     const previousInspector = state.prefs.inspector
-    update({ previousInspector, busy: null, error: null })
-    configure({ inspector: tab })
-    await loadInspector()
+    const nextPrefs = { ...state.prefs, inspector: tab }
+    scheduleSave(nextPrefs)
+    await loadInspector({ previousInspector, prefs: nextPrefs, error: null })
   }
 
-  function diffOptionsFromPrefs() {
-    const desktop = state.prefs.desktop
+  function diffOptionsFromPrefs(prefs: NativeReaderPreferences = state.prefs) {
+    const desktop = prefs.desktop
     const contextLines = desktop?.contextLines ?? 3
     const ignoreWhitespaceEol = desktop?.ignoreWhitespaceEol ?? desktop?.ignoreWhitespace ?? false
     const ignoreWhitespaceInline = desktop?.ignoreWhitespaceInline ?? desktop?.ignoreWhitespace ?? false
@@ -454,9 +564,22 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
 
   async function selectFile(selection?: NativeReaderChange, forceReload = false) {
     const { workspace, revision } = state
-    if (!workspace || !revision || !selection || state.busy === 'opening' || state.busy === 'history') return
+    if (
+      !workspace ||
+      !revision ||
+      !selection ||
+      state.busy === 'opening' ||
+      state.busy === 'history' ||
+      state.busy === 'changes' ||
+      (state.changesRevision &&
+        (state.changesRevision.revision !== revision.revision ||
+          state.changesCompareParentIndex !== state.compareParentIndex))
+    ) {
+      return
+    }
     const parent = revisionParent(revision, state.compareParentIndex)
-    const targetPatchKey = makeReaderPatchKey(workspace.root, revision.revision, parent, selection.path)
+    const diffOpts = diffOptionsFromPrefs()
+    const targetPatchKey = makeReaderPatchKey(workspace.root, revision.revision, parent, selection.path, diffOpts)
     if (
       !forceReload &&
       state.selection?.path === selection.path &&
@@ -470,8 +593,11 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
       return
     }
     const id = ++version
-    // 二进制或专用资产由原生预览按路径读取，不把字节交给文本差异控件。
-    if (!canReadPatch(selection, state.prefs.desktop?.binaryDiff ?? true)) {
+    // 二进制或专用资产由原生预览按路径读取；右侧隐藏或展开全文文本文件同样跳过无用 unified patch 读取。
+    if (
+      !canReadPatch(selection, state.prefs.desktop?.binaryDiff ?? true) ||
+      (!forceReload && shouldSkipPatchLoad(selection, state.prefs))
+    ) {
       update({ selection, patch: null, patchKey: null, patchSelection: selection, busy: null, error: null })
       return
     }
@@ -489,7 +615,7 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     // 切换或重读文本文件时保留上一份补丁（patch 与 patchSelection），待新补丁就绪后再原子切换。
     update({ selection, busy: 'diff', error: null })
     try {
-      const patch = await api.diff(workspace.root, revision.revision, selection.path, parent, diffOptionsFromPrefs())
+      const patch = await api.diff(workspace.root, revision.revision, selection.path, parent, diffOpts)
       if (!current(id)) return
       if (patch.path !== selection.path) throw new ReaderError('reader_incompatible')
       update({ selection, patch, patchKey: targetPatchKey, patchSelection: selection, busy: null, error: null })
@@ -521,6 +647,8 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
 
   function close() {
     ++version
+    api.cancelPending?.()
+    api.clearCache?.(state.workspace?.root)
     update({ ...cleared, workspace: null })
   }
 
@@ -538,14 +666,13 @@ export function createReader(api: ReaderApi, publish: (state: ReaderState) => vo
     clearFile,
     configure,
     resize,
+    flushResize,
     dismiss: () => update({ error: null, prefsError: null }),
     dispose: () => {
       ++version
-      if (resizeTimer !== undefined) {
-        clearTimeout(resizeTimer)
-        pendingSave = state.prefs
-        void flush()
-      }
+      api.cancelPending?.()
+      api.clearCache?.()
+      flushResize()
     }
   }
 }

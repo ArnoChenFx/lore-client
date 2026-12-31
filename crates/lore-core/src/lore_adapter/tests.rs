@@ -2868,6 +2868,7 @@ fn file_preview_envelope_preserves_metadata_and_payload() {
         size: payload.len() as u64,
         content_state: LoreFilePreviewContentState::Available,
         structured_preview: None,
+        workspace_stamp: None,
     })
     .expect("A valid preview should be encoded into an IPC envelope");
 

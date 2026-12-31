@@ -1,4 +1,4 @@
-import { Overlay, Text, View, computed, signal, token, type ViewRef } from 'nsh'
+import { Overlay, Text, View, cleanup, computed, signal, token, type ViewRef } from 'nsh'
 import { Button, Input } from 'nsh/base'
 
 import { Icon, Tool } from './Surface'
@@ -140,22 +140,58 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
       (showTextLayout() && (state().prefs.split || !!opts().expandFullFile))
   )
   const contextDraft = signal(String(opts().contextLines))
+  let contextTimer: ReturnType<typeof setTimeout> | undefined
+  cleanup(() => {
+    if (contextTimer !== undefined) clearTimeout(contextTimer)
+  })
+
+  function closeMenu() {
+    if (!visible()) return
+    if (contextTimer !== undefined) flushContextLines()
+    visible.set(false)
+  }
 
   function openMenu() {
+    if (visible()) {
+      closeMenu()
+      return
+    }
+    if (contextTimer !== undefined) {
+      clearTimeout(contextTimer)
+      contextTimer = undefined
+    }
     contextDraft.set(String(opts().contextLines))
-    visible.set(!visible())
+    visible.set(true)
+  }
+
+  function commitContextLines(raw: string) {
+    const parsed = Number.parseInt(raw, 10)
+    if (!Number.isFinite(parsed)) return
+    const clamped = Math.max(0, Math.min(100, parsed))
+    if (clamped !== opts().contextLines) {
+      desk.save({ contextLines: clamped })
+    }
   }
 
   function applyContextLines(raw: string) {
     const digitsOnly = raw.replace(/[^0-9]/g, '')
     contextDraft.set(digitsOnly)
-    const parsed = Number.parseInt(digitsOnly, 10)
-    if (!Number.isFinite(parsed)) return
-    const clamped = Math.max(0, Math.min(100, parsed))
-    if (clamped !== opts().contextLines) {
-      desk.save({ contextLines: clamped })
-      if (!p.workspace) void controller.reloadPatch()
+    if (contextTimer !== undefined) clearTimeout(contextTimer)
+    if (!digitsOnly) return
+    // 输入多位上下文行数时做短防抖，避免每次按键触发磁盘持久化与后端重算 Diff。
+    contextTimer = setTimeout(() => {
+      contextTimer = undefined
+      commitContextLines(digitsOnly)
+    }, 240)
+  }
+
+  function flushContextLines() {
+    if (contextTimer !== undefined) {
+      clearTimeout(contextTimer)
+      contextTimer = undefined
     }
+    commitContextLines(contextDraft())
+    contextDraft.set(String(opts().contextLines))
   }
 
   function toggleWhitespace(kind: 'eol' | 'inline') {
@@ -166,11 +202,10 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
       ignoreWhitespaceInline: nextInline,
       ignoreWhitespace: nextEol && nextInline
     })
-    if (!p.workspace) void controller.reloadPatch()
   }
 
   return (
-    <View onFocusOut={() => visible.set(false)}>
+    <View onFocusOut={closeMenu}>
       <Tool
         id="diff-options"
         icon="sliders-horizontal"
@@ -191,8 +226,8 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
           align="end"
           placement="bottom"
           margin={4}
-          onPressOutside={() => visible.set(false)}
-          onCancel={() => visible.set(false)}
+          onPressOutside={closeMenu}
+          onCancel={closeMenu}
         >
           <View
             testID="diff-menu"
@@ -292,7 +327,6 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
               label={t('showBinaryDiff')}
               set={(next) => {
                 desk.save({ binaryDiff: next })
-                if (!p.workspace) void controller.reloadPatch()
               }}
             />
 
@@ -306,7 +340,8 @@ export function DiffControls(p: { ui: UI; workspace?: boolean; showTextLayoutOpt
                   label={t('diffContextLines')}
                   value={contextDraft()}
                   set={applyContextLines}
-                  blur={() => contextDraft.set(String(opts().contextLines))}
+                  blur={flushContextLines}
+                  submit={flushContextLines}
                   height={26}
                   maxLength={3}
                 />

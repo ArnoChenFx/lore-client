@@ -1,4 +1,4 @@
-import { List, View, Text, computed, signal, token, type ListRef } from 'nsh'
+import { List, View, Text, batch, computed, signal, token, type ListRef } from 'nsh'
 
 import { buildSidebarPathTree, type SidebarPathTreeNode } from '../shared/portable'
 import type { NativeReaderBranch, LoreTag } from '../types'
@@ -25,32 +25,37 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
   const query = signal('')
   const filters = signal({ branches: '', tags: '' })
   function switchTab(next: 'branches' | 'tags') {
-    filters.set({ ...filters(), [mode()]: query() })
-    mode.set(next)
-    query.set(filters()[next])
+    if (next === mode()) return
+    batch(() => {
+      const nextFilters = { ...filters(), [mode()]: query() }
+      filters.set(nextFilters)
+      mode.set(next)
+      query.set(nextFilters[next])
+    })
   }
   const selected = signal('')
   const collapsed = signal(new Set(p.popup ? ['archive'] : ['remote', 'archive']))
   const focus = signal('')
   const list = signal<ListRef | null>(null)
-  // 将树构建（仅随仓库快照与筛选词变化）和行拍平（随折叠态与页签变化）拆分，避免每次折叠重排整棵指针树。
-  const treeModel = computed(() => {
+  const searchTerm = computed(() => query().trim().toLowerCase())
+  function matchesPointer(v: Pointer, term: string): boolean {
+    if (!term) return true
+    if (v.name.toLowerCase().includes(term)) return true
+    if (v.revision?.toLowerCase().includes(term)) return true
+    if (v.tag) {
+      return v.tag.branch.toLowerCase().includes(term) || v.tag.message.toLowerCase().includes(term)
+    }
+    return false
+  }
+  // 将分支树与标签树拆分为按需惰性派生：下拉弹层切到分支页签或侧栏收起标签组时不构建未展示的树。
+  const branchesTree = computed(() => {
     const data = ws()
     if (!data) return null
-    const term = query().trim().toLowerCase()
-    const matches = (v: Pointer) => {
-      if (!term) return true
-      if (v.name.toLowerCase().includes(term)) return true
-      if (v.revision?.toLowerCase().includes(term)) return true
-      if (v.tag) {
-        return v.tag.branch.toLowerCase().includes(term) || v.tag.message.toLowerCase().includes(term)
-      }
-      return false
-    }
+    const term = searchTerm()
     const branches = data.branches
       .map((branch) => ({ id: branch.id, name: branch.name, revision: branch.latest, branch }))
-      .filter(matches)
-    const sections = (['local', 'remote', 'archive'] as const).map((section) => {
+      .filter((v) => matchesPointer(v, term))
+    return (['local', 'remote', 'archive'] as const).map((section) => {
       const entries = branches.filter(({ branch: b }) =>
         section === 'archive' ? b.archived && !b.remote : !b.archived && b.remote === (section === 'remote')
       )
@@ -64,21 +69,24 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
         )
       }
     })
+  })
+  const tagsTree = computed(() => {
+    const data = ws()
+    if (!data) return null
+    const term = searchTerm()
     const tags = data.tags
       .map((tag) => ({ id: 'tag:' + tag.id, name: tag.name, revision: tag.revision, tag }))
-      .filter(matches)
-    const tagNodes = buildSidebarPathTree(
+      .filter((v) => matchesPointer(v, term))
+    return buildSidebarPathTree(
       tags,
       (v) => v.name,
       (v) => v.id
     )
-    return { term, sections, tagNodes }
   })
   const items = computed(() => {
-    const model = treeModel()
     const rows: Row[] = []
-    if (!model) return rows
-    const { term, sections, tagNodes } = model
+    if (!ws()) return rows
+    const term = searchTerm()
     const folded = collapsed()
     const open = (id: string) => (term ? true : !folded.has(id))
     function directory(group: string, nodes: SidebarPathTreeNode<Pointer>[], level: number) {
@@ -92,7 +100,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
     }
     if (!p.popup) rows.push({ id: 'branches', title: t('branches'), type: 'group', level: 0, open: open('branches') })
     if ((!p.popup || mode() === 'branches') && open('branches')) {
-      for (const { section, count, nodes } of sections) {
+      for (const { section, count, nodes } of branchesTree() ?? []) {
         if (term && !count) continue
         rows.push({
           id: section,
@@ -106,7 +114,7 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
       }
     }
     if (!p.popup) rows.push({ id: 'tags', title: t('tags'), level: 0, type: 'group', open: open('tags') })
-    if ((!p.popup || mode() === 'tags') && open('tags')) directory('tags', tagNodes, 1)
+    if ((!p.popup || mode() === 'tags') && open('tags')) directory('tags', tagsTree() ?? [], 1)
     return rows
   })
   const match = (row: Row) => {
@@ -331,133 +339,137 @@ export function References(p: { ui: UI; popup?: boolean; dismiss?: () => void })
         captureKeys={['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight', 'Enter']}
         onKeyDown={(e) => keypress(e.key)}
       >
-        {(row) => (
-          <View
-            class="flex-row items-center"
-            style={{
-              height: row().type === 'group' ? 29 : 25,
-              marginHorizontal: 5,
-              backgroundColor: match(row()) ? token('chosen') : 'transparent',
-              borderRadius: 2
-            }}
-          >
+        {(row) => {
+          const isMatched = computed(() => match(row()))
+          const isFocused = computed(() => focus() === row().id)
+          return (
             <View
-              testID={'reference-' + row().id}
-              role="button"
-              focusable
-              disabled={row().empty}
-              accessibilityState={row().pointer ? { selected: match(row()) } : { expanded: row().open }}
-              accessibilityLabel={row().pointer?.name ?? row().title}
-              class="flex-1 flex-row items-center"
+              class="flex-row items-center"
               style={{
-                height: '100%',
-                paddingLeft: 4 + row().level * 12,
-                gap: 4,
-                borderLeftWidth: 2,
-                borderColor: match(row()) ? token('primary') : 'transparent',
-                opacity: row().empty ? 0.62 : 1,
-                backgroundColor: focus() === row().id ? token('hover') : 'transparent'
+                height: row().type === 'group' ? 29 : 25,
+                marginHorizontal: 5,
+                backgroundColor: isMatched() ? token('chosen') : 'transparent',
+                borderRadius: 2
               }}
-              hoverStyle={{ backgroundColor: token(match(row()) ? 'chosen' : 'hover') }}
-              focusVisibleStyle={{ borderColor: token('focus') }}
-              onPress={(e) => choose(row(), e.clickCount === 2)}
-              onContextMenu={(e) => context(row(), e.pagePosition)}
-              tooltip={<Hint text={row().pointer?.name ?? row().title} />}
             >
-              <If when={row().type !== 'target'}>
-                <Icon name={row().open ? 'chevron-down' : 'chevron-right'} size={11} tone="muted-foreground" />
-              </If>
-              <If when={row().type === 'folder'}>
-                <Icon name={row().open ? 'folder-open' : 'folder'} size={13} tone="muted-foreground" />
-              </If>
-              <If when={row().pointer}>
-                {(pointer) => (
-                  <View style={{ marginLeft: 8 }}>
-                    <Icon
-                      size={13}
-                      name={pointer().tag ? 'tag' : pointer().branch?.archived ? 'archive' : 'git-branch'}
-                      tone={
-                        pointer().tag
-                          ? 'tag'
-                          : pointer().branch?.remote
-                            ? 'remote'
-                            : pointer().branch?.archived
-                              ? 'faint'
-                              : 'local'
-                      }
-                    />
-                  </View>
-                )}
-              </If>
-              <Text
+              <View
+                testID={'reference-' + row().id}
+                role="button"
+                focusable
+                disabled={row().empty}
+                accessibilityState={row().pointer ? { selected: isMatched() } : { expanded: row().open }}
+                accessibilityLabel={row().pointer?.name ?? row().title}
+                class="flex-1 flex-row items-center"
                 style={{
-                  fontSize: row().type === 'section' ? 11 : 12,
-                  numberOfLines: 1,
-                  textOverflow: 'ellipsis',
-                  flex: 1,
-                  fontWeight: match(row()) ? '600' : '400',
-                  color: token(
-                    row().type === 'target' ? 'foreground' : row().type === 'section' ? 'muted-foreground' : 'soft'
-                  )
+                  height: '100%',
+                  paddingLeft: 4 + row().level * 12,
+                  gap: 4,
+                  borderLeftWidth: 2,
+                  borderColor: isMatched() ? token('primary') : 'transparent',
+                  opacity: row().empty ? 0.62 : 1,
+                  backgroundColor: isFocused() ? token('hover') : 'transparent'
                 }}
+                hoverStyle={{ backgroundColor: token(isMatched() ? 'chosen' : 'hover') }}
+                focusVisibleStyle={{ borderColor: token('focus') }}
+                onPress={(e) => choose(row(), e.clickCount === 2)}
+                onContextMenu={(e) => context(row(), e.pagePosition)}
+                tooltip={<Hint text={row().pointer?.name ?? row().title} />}
               >
-                {row().title}
-              </Text>
-              <If when={row().pointer?.branch?.current}>
-                <Icon name="circle-dot" tone="brand" size={11} />
-                <If when={ws()?.ahead}>
-                  {(n) => <Text style={{ fontSize: 10, color: token('brand'), marginRight: 4 }}>{'↑' + n()}</Text>}
+                <If when={row().type !== 'target'}>
+                  <Icon name={row().open ? 'chevron-down' : 'chevron-right'} size={11} tone="muted-foreground" />
                 </If>
-                <If when={ws()?.behind}>
-                  {(n) => <Text style={{ fontSize: 10, color: token('alert'), marginRight: 4 }}>{'↓' + n()}</Text>}
+                <If when={row().type === 'folder'}>
+                  <Icon name={row().open ? 'folder-open' : 'folder'} size={13} tone="muted-foreground" />
                 </If>
-              </If>
-              <If when={p.popup && row().pointer?.revision}>
+                <If when={row().pointer}>
+                  {(pointer) => (
+                    <View style={{ marginLeft: 8 }}>
+                      <Icon
+                        size={13}
+                        name={pointer().tag ? 'tag' : pointer().branch?.archived ? 'archive' : 'git-branch'}
+                        tone={
+                          pointer().tag
+                            ? 'tag'
+                            : pointer().branch?.remote
+                              ? 'remote'
+                              : pointer().branch?.archived
+                                ? 'faint'
+                                : 'local'
+                        }
+                      />
+                    </View>
+                  )}
+                </If>
                 <Text
                   style={{
-                    fontFamily: 'monospace',
-                    fontSize: 10,
-                    color: token('muted-foreground'),
-                    width: 66,
-                    textAlign: 'right',
-                    marginRight: 2
+                    fontSize: row().type === 'section' ? 11 : 12,
+                    numberOfLines: 1,
+                    textOverflow: 'ellipsis',
+                    flex: 1,
+                    fontWeight: isMatched() ? '600' : '400',
+                    color: token(
+                      row().type === 'target' ? 'foreground' : row().type === 'section' ? 'muted-foreground' : 'soft'
+                    )
                   }}
                 >
-                  {row().pointer?.revision?.slice(0, 8)}
+                  {row().title}
                 </Text>
+                <If when={row().pointer?.branch?.current}>
+                  <Icon name="circle-dot" tone="brand" size={11} />
+                  <If when={ws()?.ahead}>
+                    {(n) => <Text style={{ fontSize: 10, color: token('brand'), marginRight: 4 }}>{'↑' + n()}</Text>}
+                  </If>
+                  <If when={ws()?.behind}>
+                    {(n) => <Text style={{ fontSize: 10, color: token('alert'), marginRight: 4 }}>{'↓' + n()}</Text>}
+                  </If>
+                </If>
+                <If when={p.popup && row().pointer?.revision}>
+                  <Text
+                    style={{
+                      fontFamily: 'monospace',
+                      fontSize: 10,
+                      color: token('muted-foreground'),
+                      width: 66,
+                      textAlign: 'right',
+                      marginRight: 2
+                    }}
+                  >
+                    {row().pointer?.revision?.slice(0, 8)}
+                  </Text>
+                </If>
+              </View>
+              <If when={p.popup && row().pointer?.revision}>
+                <Tool
+                  id={'locate-' + row().id}
+                  label={t('locateRevisionInHistory')}
+                  icon="history"
+                  size={12}
+                  width={22}
+                  height={22}
+                  onPress={() => locate(row())}
+                />
+              </If>
+              <If when={row().type === 'group'}>
+                <Tool
+                  id={row().id === 'tags' ? 'add-tag' : 'add-branch'}
+                  label={t(row().id === 'tags' ? 'newTag_2' : 'newBranch_2')}
+                  icon="plus"
+                  disabled={!ws()?.head}
+                  onPress={() => add(row().id === 'tags')}
+                />
+                <Tool
+                  id={row().id === 'tags' ? 'all-tags' : 'all-branches'}
+                  label={t(row().id === 'tags' ? 'tagList' : 'branchOverview')}
+                  icon="list-tree"
+                  onPress={() => {
+                    p.dismiss?.()
+                    desk.showOverview(row().id === 'tags' ? 'allTags' : 'allBranches')
+                  }}
+                />
               </If>
             </View>
-            <If when={p.popup && row().pointer?.revision}>
-              <Tool
-                id={'locate-' + row().id}
-                label={t('locateRevisionInHistory')}
-                icon="history"
-                size={12}
-                width={22}
-                height={22}
-                onPress={() => locate(row())}
-              />
-            </If>
-            <If when={row().type === 'group'}>
-              <Tool
-                id={row().id === 'tags' ? 'add-tag' : 'add-branch'}
-                label={t(row().id === 'tags' ? 'newTag_2' : 'newBranch_2')}
-                icon="plus"
-                disabled={!ws()?.head}
-                onPress={() => add(row().id === 'tags')}
-              />
-              <Tool
-                id={row().id === 'tags' ? 'all-tags' : 'all-branches'}
-                label={t(row().id === 'tags' ? 'tagList' : 'branchOverview')}
-                icon="list-tree"
-                onPress={() => {
-                  p.dismiss?.()
-                  desk.showOverview(row().id === 'tags' ? 'allTags' : 'allBranches')
-                }}
-              />
-            </If>
-          </View>
-        )}
+          )
+        }}
       </List>
       <If when={query() && !items().some((r) => r.pointer)}>
         <Note text={t('nativeNoMatches')} />

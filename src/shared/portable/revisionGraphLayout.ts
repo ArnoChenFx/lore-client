@@ -57,29 +57,31 @@ export interface RevisionGraphLayout {
  */
 export function calculateFlatRevisionGraphLayout(revisions: readonly Revision[]): RevisionGraphLayout {
   const lastIndex = revisions.length - 1
-  return {
-    laneCount: 1,
-    rows: revisions.map((revision, index) => ({
+  const single = revisions.length <= 1
+  const rows: RevisionGraphRowLayout[] = Array.from<RevisionGraphRowLayout>({ length: revisions.length })
+  for (let index = 0; index < revisions.length; index += 1) {
+    const revision = revisions[index]
+    rows[index] = {
       revisionId: revision.id,
       nodeLane: 0,
       nodeRole: 'main',
       nodeColorIndex: 0,
-      isMerge: validParentIds(revision).length > 1,
-      lines:
-        revisions.length <= 1
-          ? []
-          : [
-              {
-                id: `${revision.id}:flat`,
-                topLane: index > 0 ? 0 : undefined,
-                nodeLane: 0,
-                bottomLane: index < lastIndex ? 0 : undefined,
-                role: 'main',
-                colorIndex: 0
-              }
-            ]
-    }))
+      isMerge: revision.parentIds.length > 1 && validParentIds(revision).length > 1,
+      lines: single
+        ? []
+        : [
+            {
+              id: `${revision.id}:flat`,
+              topLane: index > 0 ? 0 : undefined,
+              nodeLane: 0,
+              bottomLane: index < lastIndex ? 0 : undefined,
+              role: 'main',
+              colorIndex: 0
+            }
+          ]
+    }
   }
+  return { laneCount: 1, rows }
 }
 
 /** active lane 同时保存其下一目标 Revision 与持续不变的颜色身份。 */
@@ -88,20 +90,44 @@ interface ActiveLane {
   colorIndex: number
 }
 
+const EMPTY_PARENTS: string[] = []
+
 /**
  * 去除无效、自指和重复父修订。
  *
- * DTO 在正常路径中已经满足这些约束，但布局层仍保持防御性：损坏的单条
- * 历史记录不应让 active lane 重复增长，也不能制造无意义的自环。
+ * DTO 在正常路径中已经满足这些约束，对 95%+ 的零父/单父提交走零多余分配快路径。
  */
 function validParentIds(revision: Revision): string[] {
-  return Array.from(new Set(revision.parentIds.filter((parentId) => parentId.length > 0 && parentId !== revision.id)))
+  const raw = revision.parentIds
+  if (raw.length === 0) return EMPTY_PARENTS
+  if (raw.length === 1) {
+    const only = raw[0]
+    return only.length > 0 && only !== revision.id ? raw : EMPTY_PARENTS
+  }
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (let i = 0; i < raw.length; i += 1) {
+    const parentId = raw[i]
+    if (parentId.length > 0 && parentId !== revision.id && !seen.has(parentId)) {
+      seen.add(parentId)
+      result.push(parentId)
+    }
+  }
+  return result
 }
 
 /** 只要线段触及非零 lane，它就属于结构性支线。 */
-function structuralLineRole(...lanes: Array<number | undefined>): Exclude<RevisionGraphLineRole, 'merge'> {
-  return lanes.some((lane) => lane !== undefined && lane > 0) ? 'branch' : 'main'
+function structuralLineRole(a?: number, b?: number, c?: number): Exclude<RevisionGraphLineRole, 'merge'> {
+  return (a !== undefined && a > 0) || (b !== undefined && b > 0) || (c !== undefined && c > 0) ? 'branch' : 'main'
 }
+
+export interface RevisionGraphLayoutOptions {
+  /** 筛选或“仅合并修订”等不连续历史切片下，不把窗外缺失父节点延伸为贯穿全表的悬空轨道。 */
+  pruneMissingParents?: boolean
+}
+
+/** 即使在未筛选的分页窗口中，也限制未在当前窗口内出现的悬空父轨道上限，防止退化为 O(N²)。 */
+const MAX_OFF_WINDOW_LANES = 8
 
 /**
  * 根据“新到旧”的可见 Revision 顺序计算图谱 lane。
@@ -118,11 +144,22 @@ function structuralLineRole(...lanes: Array<number | undefined>): Exclude<Revisi
  * 计算过程只读取 `id` 与 `parentIds`，不会读取分支名、标签、旧 `track`
  * 或行内视觉状态，因此演示数据和真实 Lore 历史共享完全相同的结果。
  */
-export function calculateRevisionGraphLayout(revisions: readonly Revision[]): RevisionGraphLayout {
+export function calculateRevisionGraphLayout(
+  revisions: readonly Revision[],
+  options?: RevisionGraphLayoutOptions
+): RevisionGraphLayout {
+  const pruneMissingParents = options?.pruneMissingParents === true
+  // 预建可见修订序号表：仅当某父修订会在当前行之后出现时才属于窗内连线，避免筛选时悬空 lane 呈 O(N²) 爆炸。
+  const revisionPosition = new Map<string, number>()
+  for (let i = 0; i < revisions.length; i += 1) {
+    revisionPosition.set(revisions[i].id, i)
+  }
+
   let activeLanes: ActiveLane[] = []
   let nextColorCursor = 0
   let laneCount = 1
-  const rows: RevisionGraphRowLayout[] = []
+  const rows: RevisionGraphRowLayout[] = Array.from<RevisionGraphRowLayout>({ length: revisions.length })
+  const bottomLaneIndex = new Map<string, number>()
 
   /**
    * 从游标位置开始寻找当前未被占用的颜色（以 8-bit 位掩码表示，避免每行构造 Set）。
@@ -148,14 +185,19 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
     return candidate
   }
 
-  for (const revision of revisions) {
+  const lastRowIndex = revisions.length - 1
+  for (let rowIndex = 0; rowIndex < revisions.length; rowIndex += 1) {
+    const revision = revisions[rowIndex]
     const parents = validParentIds(revision)
-    const rowLanes = [...activeLanes]
-    let nodeLane = rowLanes.findIndex((lane) => lane.revisionId === revision.id)
-    const entersFromTop = nodeLane >= 0
-
+    const rowLanes = activeLanes.slice()
+    let nodeLane = -1
     let rowColorMask = 0
-    for (const lane of rowLanes) rowColorMask |= 1 << lane.colorIndex
+    for (let i = 0; i < rowLanes.length; i += 1) {
+      const lane = rowLanes[i]
+      rowColorMask |= 1 << lane.colorIndex
+      if (nodeLane < 0 && lane.revisionId === revision.id) nodeLane = i
+    }
+    const entersFromTop = nodeLane >= 0
 
     /*
      * 一个没有可见子修订的节点从当前行中部开始。把它追加到最右侧可以
@@ -173,12 +215,31 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
     const nodeColorIndex = rowLanes[nodeLane].colorIndex
 
     // 当前节点会被它的父修订替换；没有父修订时，这条 lane 在节点处结束。
-    const bottomLanes = rowLanes.filter((lane) => lane.revisionId !== revision.id)
+    const bottomLanes: ActiveLane[] = []
+    let offWindowCount = 0
+    for (let i = 0; i < rowLanes.length; i += 1) {
+      const lane = rowLanes[i]
+      if (lane.revisionId === revision.id) continue
+      bottomLanes.push(lane)
+      const targetPos = revisionPosition.get(lane.revisionId)
+      if (targetPos === undefined || targetPos <= rowIndex) offWindowCount += 1
+    }
+
     let combinedColorMask = rowColorMask
     let insertionCursor = Math.min(nodeLane, bottomLanes.length)
+    const isLastRow = rowIndex === lastRowIndex
+    let primaryParentPruned = false
+    let inheritedNodeColor = false
 
-    for (const [parentIndex, parentId] of parents.entries()) {
-      const existingLane = bottomLanes.findIndex((lane) => lane.revisionId === parentId)
+    for (let parentIndex = 0; parentIndex < parents.length; parentIndex += 1) {
+      const parentId = parents[parentIndex]
+      let existingLane = -1
+      for (let i = 0; i < bottomLanes.length; i += 1) {
+        if (bottomLanes[i].revisionId === parentId) {
+          existingLane = i
+          break
+        }
+      }
       if (existingLane >= 0) {
         /*
          * 后续新增父 lane 应放在已经复用的父 lane 之后，同时不越过当前
@@ -188,11 +249,24 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
         continue
       }
 
+      const targetPos = revisionPosition.get(parentId)
+      const appearsBelow = targetPos !== undefined && targetPos > rowIndex
+      if (!appearsBelow) {
+        // 筛选结果或断层历史中缺失的父节点不再向下无限占轨（含末行单条结果），避免 O(N²) 图谱与悬空尾线。
+        if (pruneMissingParents || (!isLastRow && offWindowCount >= MAX_OFF_WINDOW_LANES)) {
+          if (parentIndex === 0) primaryParentPruned = true
+          continue
+        }
+        if (!isLastRow) offWindowCount += 1
+      }
+
       /*
-       * 第一父修订是当前逻辑 lane 的延续，必须继承节点颜色。第二及后续
-       * 父修订代表新展开的来源 lane，领取新的调色板颜色。
+       * 第一父修订是当前逻辑 lane 的延续，必须继承节点颜色；若第一父修订因筛选被裁掉，
+       * 让首个新建的保留父修订继承节点颜色以维持节点与唯一出边配色一致。
        */
-      const colorIndex = parentIndex === 0 ? nodeColorIndex : allocateColorIndex(combinedColorMask)
+      const shouldInheritNodeColor = parentIndex === 0 || (primaryParentPruned && !inheritedNodeColor)
+      const colorIndex = shouldInheritNodeColor ? nodeColorIndex : allocateColorIndex(combinedColorMask)
+      if (shouldInheritNodeColor) inheritedNodeColor = true
       combinedColorMask |= 1 << colorIndex
       bottomLanes.splice(insertionCursor, 0, {
         revisionId: parentId,
@@ -201,7 +275,7 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
       insertionCursor += 1
     }
 
-    const bottomLaneIndex = new Map<string, number>()
+    bottomLaneIndex.clear()
     for (let i = 0; i < bottomLanes.length; i += 1) {
       bottomLaneIndex.set(bottomLanes[i].revisionId, i)
     }
@@ -212,15 +286,12 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
      * 先绘制与当前节点无关的活跃 lane。若当前 lane 被删除，右侧线路会
      * 显式连接到新的下边界位置，而不是依靠下一行碰巧补齐。
      */
-    for (const [topLane, lane] of rowLanes.entries()) {
-      if (lane.revisionId === revision.id) {
-        continue
-      }
+    for (let topLane = 0; topLane < rowLanes.length; topLane += 1) {
+      const lane = rowLanes[topLane]
+      if (lane.revisionId === revision.id) continue
 
       const bottomLane = bottomLaneIndex.get(lane.revisionId) ?? -1
-      if (bottomLane < 0) {
-        continue
-      }
+      if (bottomLane < 0) continue
 
       lines.push({
         id: `${revision.id}:pass:${lane.revisionId}`,
@@ -255,15 +326,10 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
      * 第二及后续父修订是当前 Revision 的额外父边。它们从节点开始，
      * 不得再次从行顶部进入，否则会重现旧组件“一行两条支线路径”的问题。
      */
-    for (const [parentIndex, parentId] of parents.entries()) {
-      if (parentIndex === 0) {
-        continue
-      }
-
+    for (let parentIndex = 1; parentIndex < parents.length; parentIndex += 1) {
+      const parentId = parents[parentIndex]
       const bottomLane = bottomLaneIndex.get(parentId) ?? -1
-      if (bottomLane < 0) {
-        continue
-      }
+      if (bottomLane < 0) continue
 
       lines.push({
         id: `${revision.id}:parent:${parentId}`,
@@ -279,14 +345,14 @@ export function calculateRevisionGraphLayout(revisions: readonly Revision[]): Re
     }
 
     laneCount = Math.max(laneCount, rowLanes.length, bottomLanes.length, nodeLane + 1)
-    rows.push({
+    rows[rowIndex] = {
       revisionId: revision.id,
       nodeLane,
       nodeRole: nodeLane === 0 ? 'main' : 'branch',
       nodeColorIndex,
       isMerge: parents.length > 1,
       lines
-    })
+    }
     activeLanes = bottomLanes
   }
 

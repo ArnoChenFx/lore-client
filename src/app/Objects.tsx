@@ -615,14 +615,16 @@ export function ObjectActions(p: { ui: UI; target: Target; point?: MenuAnchor; a
         () => void desk.execute('lore_discard_workspace_files', { ...repo, paths, revision: base ?? '' }),
         { disabled: !!conflict || !base, icon: 'trash-2', danger: true, separate: takeMutationSep() }
       )
-      const allUnstaged = (desk.status()?.changes ?? []).filter((item) => !item.staged)
+      // 仅在打开菜单时做 O(1) 存在性探测，实际点击“全部暂存”时再收集未暂存数组，避免万级变更右键卡顿。
+      const hasUnstaged = (desk.status()?.changes ?? []).some((item) => !item.staged)
       add(
         'stage-all',
         t('stageAll'),
         () => {
+          const allUnstaged = (desk.status()?.changes ?? []).filter((item) => !item.staged)
           if (allUnstaged.length) void desk.stage(allUnstaged, false)
         },
-        { disabled: !!conflict || allUnstaged.length === 0, icon: 'download' }
+        { disabled: !!conflict || !hasUnstaged, icon: 'download' }
       )
       add('ignore-menu', t('ignore'), () => {}, {
         disabled: !!conflict,
@@ -850,9 +852,10 @@ export function FileLog(p: { ui: UI; path: string }) {
     () => p.path,
     async (path) => gateway.history(desk.root(), path)
   )
+  const entries = computed(() => state().workspace?.entries)
   const historyByRev = computed(() => {
     const map = new Map<string, { message: string; authorIdentity: string; committedAt: number | null }>()
-    for (const entry of state().workspace?.entries ?? []) {
+    for (const entry of entries() ?? []) {
       map.set(entry.revision, entry)
     }
     return map

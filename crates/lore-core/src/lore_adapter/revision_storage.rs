@@ -68,6 +68,8 @@ pub(super) fn close_revision_tree(handle: LoreRevisionTree) {
             LoreRevisionTreeCloseArgs {
                 id: 1,
                 handle,
+                // 上游在回源读取远端 Revision State 时会写入 LocalImmutableStore，
+                // 跳过刷盘会导致未落盘句柄被保留或丢失本地缓存；干净时 flush_stores 会直接快退。
                 skip_flush: 0,
             },
             callback,
@@ -82,6 +84,7 @@ pub(super) fn close_revision_storage(handle: LoreStore) {
             LoreGlobalArgs::default(),
             LoreStorageCloseArgs {
                 handle,
+                // 保留上游安全刷盘流程，确保回源写入的本地不可变元数据落盘并正常释放文件锁。
                 skip_flush: 0,
             },
             callback,
@@ -282,61 +285,102 @@ pub(super) fn collect_revision_tree_files_filtered(
         let mut pending_directories = vec![(0u32, String::new())];
         let mut files = Vec::new();
 
+        struct DirectChild {
+            name: String,
+            kind: u64,
+            node_id: u32,
+            size: u64,
+            address: String,
+        }
+
         while let Some((parent_node_id, parent_path)) = pending_directories.pop() {
             let call_id = next_call_id;
             next_call_id += 1;
-            let result = run_operation("revision_tree.list_children", move |callback| {
-                lore::runtime().block_on(lore::revision_tree::list_children::list_children(
-                    LoreGlobalArgs::default(),
-                    LoreRevisionTreeListChildrenArgs {
-                        id: call_id,
-                        handle: tree_handle,
-                        parent_node_id,
-                    },
-                    callback,
-                ))
-            })?;
+            // 通过统一 run_operation_with_event_filter 直接提取 RevisionTreeChild，
+            // 省去十万级节点的 serde_json::Value 堆分配，同时保留认证检测与日志生命周期。
+            let listed_repo = Arc::new(Mutex::new(None::<String>));
+            let direct_children = Arc::new(Mutex::new(Vec::<DirectChild>::new()));
+            let repo_slot = Arc::clone(&listed_repo);
+            let child_slot = Arc::clone(&direct_children);
+            let result = run_operation_with_event_filter(
+                "revision_tree.list_children",
+                move |event| match event {
+                    LoreEvent::RevisionTreeListChildrenBegin(data) => {
+                        if let Ok(mut slot) = repo_slot.lock() {
+                            let repo = data.repository.to_string();
+                            if !repo.is_empty() {
+                                *slot = Some(repo);
+                            }
+                        }
+                        false
+                    }
+                    LoreEvent::RevisionTreeChild(data) => {
+                        let name = data.name.as_str();
+                        if !name.is_empty() {
+                            if let Ok(mut list) = child_slot.lock() {
+                                list.push(DirectChild {
+                                    name: name.to_owned(),
+                                    kind: u64::from(data.kind),
+                                    node_id: data.node_id,
+                                    size: data.size,
+                                    address: if data.kind == 1 {
+                                        data.address.to_string()
+                                    } else {
+                                        String::new()
+                                    },
+                                });
+                            }
+                        }
+                        false
+                    }
+                    _ => true,
+                },
+                move |callback| {
+                    lore::runtime().block_on(lore::revision_tree::list_children::list_children(
+                        LoreGlobalArgs::default(),
+                        LoreRevisionTreeListChildrenArgs {
+                            id: call_id,
+                            handle: tree_handle,
+                            parent_node_id,
+                        },
+                        callback,
+                    ))
+                },
+            )?;
             ensure_operation_success(&result, "Enumerate revision tree")?;
 
-            let listed_repository = result
-                .events
-                .iter()
-                .find(|event| event["tagName"] == "revisionTreeListChildrenBegin")
-                .and_then(|event| event["data"]["repository"].as_str())
-                .unwrap_or(&repository_id)
-                .to_owned();
+            let listed_repository = listed_repo
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .unwrap_or_else(|| repository_id.clone());
 
-            for event in result
-                .events
-                .iter()
-                .filter(|event| event["tagName"] == "revisionTreeChild")
-            {
-                let data = &event["data"];
-                let name = data["name"].as_str().unwrap_or_default();
-                if name.is_empty() {
-                    continue;
-                }
+            let children = direct_children
+                .lock()
+                .map(|mut list| std::mem::take(&mut *list))
+                .unwrap_or_default();
+
+            for child in children {
                 let path = if parent_path.is_empty() {
-                    name.to_owned()
+                    child.name
                 } else {
-                    format!("{parent_path}/{name}")
+                    format!("{parent_path}/{}", child.name)
                 };
-                let kind = data["kind"].as_u64().unwrap_or_default();
-                let node_id = data["nodeId"].as_u64().unwrap_or_default() as u32;
 
-                match kind {
+                match child.kind {
                     // LoreNodeType::Directory
-                    0 if should_visit_revision_tree_node(kind, &path, requested_paths) => {
-                        pending_directories.push((node_id, path));
+                    0 if should_visit_revision_tree_node(child.kind, &path, requested_paths) => {
+                        pending_directories.push((child.node_id, path));
                     }
                     // LoreNodeType::File
-                    1 if should_visit_revision_tree_node(kind, &path, requested_paths) => files
-                        .push(RevisionTreeFile {
+                    1 if should_visit_revision_tree_node(child.kind, &path, requested_paths) => {
+                        files.push(RevisionTreeFile {
                             path,
-                            size: data["size"].as_u64().unwrap_or_default(),
-                            address: data["address"].as_str().unwrap_or_default().to_owned(),
+                            size: child.size,
+                            address: child.address,
                             repository: listed_repository.clone(),
-                        }),
+                        });
+                    }
                     // LoreNodeType::Link 是一个已提交对象，但不是本仓库普通文件。
                     _ => {}
                 }
@@ -451,36 +495,47 @@ pub(super) fn collect_revision_tree_subtree_entries(
         while let Some((parent_node_id, parent_path)) = pending_directories.pop() {
             let call_id = next_call_id;
             next_call_id += 1;
-            let result = run_operation("revision_tree.list_children", move |callback| {
-                lore::runtime().block_on(lore::revision_tree::list_children::list_children(
-                    LoreGlobalArgs::default(),
-                    LoreRevisionTreeListChildrenArgs {
-                        id: call_id,
-                        handle: tree_handle,
-                        parent_node_id,
-                    },
-                    callback,
-                ))
-            })?;
+            let direct_children = Arc::new(Mutex::new(Vec::<(String, u64, u32)>::new()));
+            let child_slot = Arc::clone(&direct_children);
+            let result = run_operation_with_event_filter(
+                "revision_tree.list_children",
+                move |event| match event {
+                    LoreEvent::RevisionTreeListChildrenBegin(_) => false,
+                    LoreEvent::RevisionTreeChild(data) => {
+                        let name = data.name.as_str();
+                        if !name.is_empty() {
+                            if let Ok(mut list) = child_slot.lock() {
+                                list.push((name.to_owned(), u64::from(data.kind), data.node_id));
+                            }
+                        }
+                        false
+                    }
+                    _ => true,
+                },
+                move |callback| {
+                    lore::runtime().block_on(lore::revision_tree::list_children::list_children(
+                        LoreGlobalArgs::default(),
+                        LoreRevisionTreeListChildrenArgs {
+                            id: call_id,
+                            handle: tree_handle,
+                            parent_node_id,
+                        },
+                        callback,
+                    ))
+                },
+            )?;
             ensure_operation_success(&result, "Enumerate revision tree")?;
 
-            for event in result
-                .events
-                .iter()
-                .filter(|event| event["tagName"] == "revisionTreeChild")
-            {
-                let data = &event["data"];
-                let name = data["name"].as_str().unwrap_or_default();
-                if name.is_empty() {
-                    continue;
-                }
+            let children = direct_children
+                .lock()
+                .map(|mut list| std::mem::take(&mut *list))
+                .unwrap_or_default();
+            for (name, kind, node_id) in children {
                 let path = if parent_path.is_empty() {
-                    name.to_owned()
+                    name
                 } else {
                     format!("{parent_path}/{name}")
                 };
-                let kind = data["kind"].as_u64().unwrap_or_default();
-                let node_id = data["nodeId"].as_u64().unwrap_or_default() as u32;
 
                 if kind == 0 {
                     if should_descend(&path) {
@@ -693,10 +748,20 @@ struct StorageOperationStream {
     started_at: Instant,
     status: Option<i32>,
     completed: bool,
+    emit_events: bool,
 }
 
 impl StorageOperationStream {
     fn new(context: OperationContext) -> Self {
+        Self::with_emission(context, true)
+    }
+
+    fn for_kind(context: OperationContext, kind: StorageReadKind) -> Self {
+        // 内部前缀分类采样与缩略图区间探针不作为面向用户的操作流广播，避免挤占 256 槽事件队列。
+        Self::with_emission(context, kind == StorageReadKind::Content)
+    }
+
+    fn with_emission(context: OperationContext, emit_events: bool) -> Self {
         let stream = Self {
             context,
             operation_id: format!(
@@ -706,13 +771,19 @@ impl StorageOperationStream {
             started_at: Instant::now(),
             status: None,
             completed: false,
+            emit_events,
         };
-        stream.emit("queued", None, None);
-        stream.emit("running", None, None);
+        if emit_events {
+            stream.emit("queued", None, None);
+            stream.emit("running", None, None);
+        }
         stream
     }
 
     fn emit(&self, phase: &'static str, status: Option<i32>, duration_ms: Option<u128>) {
+        if !self.emit_events {
+            return;
+        }
         emit_operation_stream(LoreOperationStreamEvent {
             request_id: self.context.request_id.clone(),
             workspace_key: self.context.workspace_key.clone(),
@@ -771,7 +842,7 @@ fn run_storage_get_operation(
     requests: Vec<StorageRequest>,
     kind: StorageReadKind,
 ) -> Result<BTreeMap<u64, Vec<u8>>, LoreCommandError> {
-    let stream = StorageOperationStream::new(current_operation_context()?);
+    let stream = StorageOperationStream::for_kind(current_operation_context()?, kind);
     let mut capture = StorageGetCapture::default();
     let mut items = Vec::with_capacity(requests.len());
     for StorageRequest { item, size } in requests {
@@ -941,6 +1012,17 @@ pub(super) fn classify_revision_changes(
     target_files: &[RevisionTreeFile],
     changes: &mut [LoreRevisionChange],
 ) -> Result<(), LoreCommandError> {
+    // 与工作区状态分类对齐：超大提交（如导入上万资产）跳过批量前缀采样，仅对空文件零开销标定，
+    // 其余文件保持 `deferred` 并在用户点击具体文件读取真实 Diff/预览时收敛，防止历史面板卡死数秒。
+    if changes.len() > MAX_EAGER_WORKSPACE_CLASSIFICATION_FILES {
+        for change in changes.iter_mut() {
+            if change.size == 0 {
+                change.content_classification =
+                    FileContentClassification::text(FileContentClassificationSource::Empty);
+            }
+        }
+        return Ok(());
+    }
     let mut store = None;
     let result = sample_revision_changes(source_files, target_files, changes, |requests| {
         // 只在第一批非空请求到来时打开 Store，后续批次复用同一只读句柄。
@@ -1049,6 +1131,7 @@ pub(super) fn encode_file_preview_envelope(
         size,
         content_state,
         structured_preview,
+        workspace_stamp: _,
     } = preview;
     // 先为小端 JSON 长度留出四字节，再原地写入元数据，避免二次编码或复制。
     let mut prefix = vec![0; 4];
@@ -1096,6 +1179,7 @@ fn build_large_asset_preview_from_reader(
         size,
         content_state: LoreFilePreviewContentState::Available,
         structured_preview: prepared.structured_preview,
+        workspace_stamp: None,
     })
 }
 
@@ -1311,6 +1395,7 @@ fn build_full_revision_preview(
         size: original_size,
         content_state: LoreFilePreviewContentState::Available,
         structured_preview: prepared.structured_preview,
+        workspace_stamp: None,
     })
 }
 
@@ -1340,6 +1425,7 @@ pub(super) fn build_file_preview(
         size,
         content_state,
         structured_preview: None,
+        workspace_stamp: None,
     };
 
     if let Some(revision) = revision {
@@ -1418,8 +1504,9 @@ pub(super) fn build_file_preview(
         );
     }
 
-    let bytes = {
-        let workspace_path = validate_existing_workspace_file(repository_path, &normalized_path)?;
+    let (bytes, workspace_stamp) = {
+        let canonical_root = validate_repository_path(repository_path)?;
+        let workspace_path = validate_workspace_file_in_root(&canonical_root, &normalized_path)?;
         let size = std::fs::metadata(&workspace_path)
             .map_err(|error| {
                 LoreCommandError::new(
@@ -1487,17 +1574,57 @@ pub(super) fn build_file_preview(
                 LoreFilePreviewContentState::TooLarge,
             ));
         }
-        fs::File::open(&workspace_path)
-            .and_then(|file| complete_workspace_read(file, size, Vec::new()))
-            .map_err(|error| {
-                LoreCommandError::new(
-                    "workspace_preview_read_failed",
-                    format!(
-                        "Failed to read preview file {}: {error}",
-                        workspace_path.display()
-                    ),
-                )
-            })?
+        let file = fs::File::open(&workspace_path).map_err(|error| {
+            LoreCommandError::new(
+                "workspace_preview_read_failed",
+                format!(
+                    "Failed to open preview file {}: {error}",
+                    workspace_path.display()
+                ),
+            )
+        })?;
+        let opened_stamp = file.metadata().ok().and_then(|meta| {
+            let modified_nanos = meta
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            Some((meta.len(), modified_nanos))
+        });
+        let bytes = complete_workspace_read(file, size, Vec::new()).map_err(|error| {
+            LoreCommandError::new(
+                "workspace_preview_read_failed",
+                format!(
+                    "Failed to read preview file {}: {error}",
+                    workspace_path.display()
+                ),
+            )
+        })?;
+        // 仅当打开句柄前后文件长度与 mtime 一致且匹配已读字节数时才签发缓存指纹，杜绝读后 stat 竞态。
+        let after_stamp = std::fs::metadata(&workspace_path).ok().and_then(|meta| {
+            let modified_nanos = meta
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()?
+                .as_nanos();
+            Some((meta.len(), modified_nanos))
+        });
+        let workspace_stamp = match (opened_stamp, after_stamp) {
+            (Some((len, modified_nanos)), Some(after))
+                if (len, modified_nanos) == after && len == bytes.len() as u64 =>
+            {
+                Some(WorkspaceFileStamp {
+                    canonical_root,
+                    canonical_path: workspace_path,
+                    len,
+                    modified_nanos,
+                })
+            }
+            _ => None,
+        };
+        (bytes, workspace_stamp)
     };
     ensure_binary_preview_size(bytes.len() as u64, preview_limit_bytes)?;
     // size 报告原始资产字节；纹理转码后的 PNG 只进入 Raw IPC data。
@@ -1513,6 +1640,7 @@ pub(super) fn build_file_preview(
         size: original_size,
         content_state: LoreFilePreviewContentState::Available,
         structured_preview: prepared.structured_preview,
+        workspace_stamp,
     })
 }
 

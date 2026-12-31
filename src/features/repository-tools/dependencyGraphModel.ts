@@ -1,3 +1,4 @@
+import { compareEnglishNames } from '../../shared/portable'
 import type { LoreDependencyGraphEdge, LoreDependencyGraphNode, LoreDependencyGraphQuery } from '../../types'
 
 export interface DependencyGraphLayoutNode extends LoreDependencyGraphNode {
@@ -70,7 +71,7 @@ export function layoutDependencyGraph(query: LoreDependencyGraphQuery): Dependen
   for (const bucket of columns.values()) {
     bucket.sort((left, right) => {
       if (left.root !== right.root) return left.root ? -1 : 1
-      return left.path.localeCompare(right.path)
+      return compareEnglishNames(left.path, right.path)
     })
   }
 
@@ -138,20 +139,26 @@ export function findDependencyPath(edges: LoreDependencyGraphEdge[], source: str
   if (!source || !target) return null
   if (source === target) return [source]
 
-  const adjacency = new Map<string, string[]>()
+  const adjacency = new Map<string, Set<string>>()
   for (const edge of edges) {
-    const targets = adjacency.get(edge.sourcePath) ?? []
-    if (!targets.includes(edge.dependencyPath)) targets.push(edge.dependencyPath)
-    adjacency.set(edge.sourcePath, targets)
+    let targets = adjacency.get(edge.sourcePath)
+    if (!targets) {
+      targets = new Set<string>()
+      adjacency.set(edge.sourcePath, targets)
+    }
+    targets.add(edge.dependencyPath)
   }
 
   const visited = new Set([source])
   const queue: string[][] = [[source]]
-  while (queue.length > 0) {
-    const path = queue.shift()
-    if (!path) break
+  let head = 0
+  while (head < queue.length) {
+    const path = queue[head]
+    head += 1
     const current = path[path.length - 1]
-    for (const next of adjacency.get(current) ?? []) {
+    const neighbors = adjacency.get(current)
+    if (!neighbors) continue
+    for (const next of neighbors) {
       if (next === target) return [...path, next]
       if (visited.has(next)) continue
       visited.add(next)
@@ -163,13 +170,22 @@ export function findDependencyPath(edges: LoreDependencyGraphEdge[], source: str
 
 /** 返回第一条确定性循环路径；无循环时返回空值。 */
 export function findDependencyCycle(edges: LoreDependencyGraphEdge[]): string[] | null {
-  const adjacency = new Map<string, string[]>()
+  const adjacencySets = new Map<string, Set<string>>()
+  const allNodes = new Set<string>()
   for (const edge of edges) {
-    const targets = adjacency.get(edge.sourcePath) ?? []
-    if (!targets.includes(edge.dependencyPath)) targets.push(edge.dependencyPath)
-    adjacency.set(edge.sourcePath, targets)
+    allNodes.add(edge.sourcePath)
+    allNodes.add(edge.dependencyPath)
+    let targets = adjacencySets.get(edge.sourcePath)
+    if (!targets) {
+      targets = new Set<string>()
+      adjacencySets.set(edge.sourcePath, targets)
+    }
+    targets.add(edge.dependencyPath)
   }
-  for (const targets of adjacency.values()) targets.sort()
+  const adjacency = new Map<string, string[]>()
+  for (const [key, targets] of adjacencySets) {
+    adjacency.set(key, Array.from(targets).sort())
+  }
 
   const visited = new Set<string>()
   const active = new Set<string>()
@@ -193,7 +209,7 @@ export function findDependencyCycle(edges: LoreDependencyGraphEdge[]): string[] 
     return null
   }
 
-  const nodes = [...new Set([...adjacency.keys(), ...[...adjacency.values()].flat()])].sort()
+  const nodes = Array.from(allNodes).sort()
   for (const node of nodes) {
     if (visited.has(node)) continue
     const cycle = visit(node)

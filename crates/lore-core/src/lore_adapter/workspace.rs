@@ -3,6 +3,8 @@
 //! 本模块由原 `lore_adapter.rs` 按职责机械迁移而来。共享 DTO、调度与错误语义仍由
 //! 父模块统一管理，避免模块化重构改变现有 IPC 契约或 Lore 调用行为。
 
+use std::collections::HashSet;
+
 use super::*;
 use crate::atomic_file::write_resolved_file_atomically;
 
@@ -65,33 +67,41 @@ fn reset_legacy_dirty_only_anchor_before_stage(
 
     let mut inspect_globals = global_args(repository_path)?;
     inspect_globals.local = 1;
-    let status = run_operation("repository.status.pre-stage-inspect", move |callback| {
-        lore::runtime().block_on(lore::repository::status(
-            inspect_globals,
-            LoreRepositoryStatusArgs {
-                staged: 1,
-                scan: 0,
-                check_dirty: 0,
-                reset: 0,
-                sync_point: 0,
-                revision_only: 0,
-                count: 0,
-                paths: LoreArray::default(),
-            },
-            callback,
-        ))
-    })?;
-    ensure_operation_success(&status, "Inspect staged state before Stage")?;
+    // 通过统一 run_operation_with_event_filter 直接检查三项显式标记，
+    // 避免为万级状态文件分配 serde_json::Value，同时保留完整操作生命周期。
+    let has_explicit_state = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let state_flag = Arc::clone(&has_explicit_state);
+    let inspect_result = run_operation_with_event_filter(
+        "repository.status.pre-stage-inspect",
+        move |event| match event {
+            LoreEvent::RepositoryStatusFile(file) => {
+                if file.flag_staged != 0 || file.flag_merged != 0 || file.flag_conflict != 0 {
+                    state_flag.store(true, Ordering::Relaxed);
+                }
+                false
+            }
+            _ => true,
+        },
+        move |callback| {
+            lore::runtime().block_on(lore::repository::status(
+                inspect_globals,
+                LoreRepositoryStatusArgs {
+                    staged: 1,
+                    scan: 0,
+                    check_dirty: 0,
+                    reset: 0,
+                    sync_point: 0,
+                    revision_only: 0,
+                    count: 0,
+                    paths: LoreArray::default(),
+                },
+                callback,
+            ))
+        },
+    )?;
+    ensure_operation_success(&inspect_result, "Inspect staged state before Stage")?;
 
-    let has_explicit_state = status.events.iter().any(|event| {
-        if event["tagName"] != "repositoryStatusFile" {
-            return false;
-        }
-        ["flagStaged", "flagMerged", "flagConflict"]
-            .into_iter()
-            .any(|key| event["data"][key].as_bool() == Some(true))
-    });
-    if has_explicit_state {
+    if has_explicit_state.load(Ordering::Relaxed) {
         return Ok(());
     }
 
@@ -209,66 +219,117 @@ fn select_deleted_ancestors_for_stage(
         })
         .collect::<Vec<_>>();
 
-    let mut ancestor_dirs = BTreeSet::new();
-    let mut staged_deleted_paths = Vec::new();
+    let mut ancestor_dirs: HashSet<&str> = HashSet::new();
+    let mut staged_deleted_set: HashSet<&str> = HashSet::new();
     for &(path, node_type, action, staged) in &entries {
         if staged && action == "delete" && (node_type == "file" || node_type == "directory") {
-            staged_deleted_paths.push(path);
+            staged_deleted_set.insert(path);
         }
         let mut current = path;
         while let Some((parent, _)) = current.rsplit_once('/') {
-            ancestor_dirs.insert(parent);
+            if !ancestor_dirs.insert(parent) {
+                break;
+            }
             current = parent;
+        }
+    }
+
+    // 反向按每个条目的祖先链查表（O(depth)），将原 O(D × (E + B × S)) 嵌套扫描降为线性复杂度。
+    let absent_set: HashSet<&str> = absent_ancestors.iter().map(String::as_str).collect();
+    let mut has_tracked: HashSet<&str> = HashSet::with_capacity(absent_ancestors.len());
+    let mut has_baseline: HashSet<&str> = HashSet::with_capacity(absent_ancestors.len());
+    let mut disqualified: HashSet<&str> = HashSet::new();
+
+    for &(path, node_type, action, staged) in &entries {
+        let mut matched_any = false;
+        let mut current = path;
+        loop {
+            if absent_set.contains(current) {
+                has_tracked.insert(current);
+                matched_any = true;
+            }
+            let Some((parent, _)) = current.rsplit_once('/') else {
+                break;
+            };
+            current = parent;
+        }
+        if !matched_any {
+            continue;
+        }
+        let entry_disqualifies = (node_type != "file" && node_type != "directory")
+            || action != "delete"
+            || (!staged
+                && (node_type != "directory" || !ancestor_dirs.contains(path))
+                && !is_unstaged_leaf_covered(path));
+        if entry_disqualifies {
+            let mut current = path;
+            loop {
+                if absent_set.contains(current) {
+                    disqualified.insert(current);
+                }
+                let Some((parent, _)) = current.rsplit_once('/') else {
+                    break;
+                };
+                current = parent;
+            }
+        }
+    }
+
+    // 核对不受 View 过滤的不可变基线树：若目录下存在任何 Link 或未被本次/已暂存覆盖的文件
+    // （例如被 `.lore/view` 排除的 `*.target` 文件），拒绝提升该目录，防止静默误删。
+    for (baseline_path, kind) in baseline_subtree_entries {
+        let mut matched_any = false;
+        let mut current = baseline_path.as_str();
+        while let Some((parent, _)) = current.rsplit_once('/') {
+            if absent_set.contains(parent) {
+                has_baseline.insert(parent);
+                matched_any = true;
+            }
+            current = parent;
+        }
+        if !matched_any {
+            continue;
+        }
+        let covered_by_staged_delete = if staged_deleted_set.is_empty() {
+            false
+        } else {
+            let mut probe = baseline_path.as_str();
+            let mut hit = false;
+            loop {
+                if staged_deleted_set.contains(probe) {
+                    hit = true;
+                    break;
+                }
+                let Some((parent, _)) = probe.rsplit_once('/') else {
+                    break;
+                };
+                probe = parent;
+            }
+            hit
+        };
+        if *kind != 1 || (!covered_by_staged_delete && !is_baseline_file_covered(baseline_path)) {
+            let mut current = baseline_path.as_str();
+            while let Some((parent, _)) = current.rsplit_once('/') {
+                if absent_set.contains(parent) {
+                    disqualified.insert(parent);
+                }
+                current = parent;
+            }
         }
     }
 
     let mut promotable = BTreeSet::new();
     for directory in absent_ancestors {
-        let mut has_tracked_entry = false;
-        let mut eligible = true;
-        for &(path, node_type, action, staged) in &entries {
-            if !is_path_equal_or_under(path, directory) {
-                continue;
-            }
-            has_tracked_entry = true;
-            if (node_type != "file" && node_type != "directory") || action != "delete" {
-                eligible = false;
-                break;
-            }
-            if !staged
-                && (node_type != "directory" || !ancestor_dirs.contains(path))
-                && !is_unstaged_leaf_covered(path)
-            {
-                eligible = false;
-                break;
-            }
-        }
-        if !eligible {
+        let dir = directory.as_str();
+        if disqualified.contains(dir) {
             continue;
         }
-        // 核对不受 View 过滤的不可变基线树：若目录下存在任何 Link 或未被本次/已暂存覆盖的文件
-        // （例如被 `.lore/view` 排除的 `*.target` 文件），拒绝提升该目录，防止静默误删。
-        let mut has_baseline_entry = false;
-        for (baseline_path, kind) in baseline_subtree_entries {
-            if !is_path_strictly_under(baseline_path, directory) {
-                continue;
-            }
-            has_baseline_entry = true;
-            let covered_by_staged_delete = staged_deleted_paths
-                .iter()
-                .any(|staged_path| is_path_equal_or_under(baseline_path, staged_path));
-            if *kind != 1 || (!covered_by_staged_delete && !is_baseline_file_covered(baseline_path))
-            {
-                eligible = false;
-                break;
-            }
-        }
         let has_evidence = if require_status_entry {
-            has_tracked_entry
+            has_tracked.contains(dir)
         } else {
-            has_tracked_entry || has_baseline_entry
+            has_tracked.contains(dir) || has_baseline.contains(dir)
         };
-        if eligible && has_evidence {
+        if has_evidence {
             promotable.insert(directory.clone());
         }
     }

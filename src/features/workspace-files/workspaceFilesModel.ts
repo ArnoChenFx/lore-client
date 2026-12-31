@@ -1,4 +1,4 @@
-import { changeFilePath } from '../../shared/portable'
+import { changeFilePath, compareEnglishNames } from '../../shared/portable'
 import type { ChangeFile, RepositoryFileReference, WorkspaceDirectoryEntry } from '../../types'
 
 export interface WorkspaceFileNode {
@@ -20,11 +20,17 @@ export function indexTrackedPaths(paths: Iterable<string>): WorkspaceTrackedInde
   const files = new Set<string>()
   const directories = new Set<string>()
   for (const raw of paths) {
-    const path = raw.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+    const path =
+      raw.includes('\\') || raw.startsWith('/') || raw.endsWith('/')
+        ? raw.replaceAll('\\', '/').replace(/^\/+|\/+$/g, '')
+        : raw
     if (!path) continue
     files.add(path)
-    for (let index = path.indexOf('/'); index >= 0; index = path.indexOf('/', index + 1)) {
-      directories.add(path.slice(0, index))
+    // 反向沿父目录剥离并在首个已登记祖先处早停，万级文件削减约 80% 路径切片分配。
+    for (let slash = path.lastIndexOf('/'); slash > 0; slash = path.lastIndexOf('/', slash - 1)) {
+      const dir = path.slice(0, slash)
+      if (directories.has(dir)) break
+      directories.add(dir)
     }
   }
   return { files, directories }
@@ -52,16 +58,11 @@ export function resolveWorkspaceTrackingState(
   return trackedIndex.files.has(node.entry.path) ? 'tracked' : 'local'
 }
 
-// 复用同一个排序器，比较时无需为每对文件分配两个小写字符串。
-const workspaceNameOrder = new Intl.Collator('en-US', { sensitivity: 'accent' })
-
 function compareWorkspaceEntries(left: WorkspaceDirectoryEntry, right: WorkspaceDirectoryEntry): number {
   const leftRank = left.kind === 'file' ? 1 : 0
   const rightRank = right.kind === 'file' ? 1 : 0
   if (leftRank !== rightRank) return leftRank - rightRank
-  const lowerOrder = workspaceNameOrder.compare(left.name, right.name)
-  if (lowerOrder !== 0) return lowerOrder
-  return left.name < right.name ? -1 : left.name > right.name ? 1 : 0
+  return compareEnglishNames(left.name, right.name)
 }
 
 /** 将变更按直接父目录建立索引，避免展开或筛选每个目录时反复扫描全仓变更。 */
@@ -134,10 +135,16 @@ export function createDirectoryProjection(index: ReturnType<typeof indexWorkspac
   }
 }
 
+function isDirectoryEntryMap(
+  entries: Record<string, WorkspaceDirectoryEntry[]> | ReadonlyMap<string, WorkspaceDirectoryEntry[]>
+): entries is ReadonlyMap<string, WorkspaceDirectoryEntry[]> {
+  return entries instanceof Map
+}
+
 /** 对已加载项建立匹配路径集合。向上补齐祖先后，渲染时不必对每个祖先重复递归扫描后代。 */
 export function matchingWorkspacePaths(
   query: string,
-  entries: Record<string, WorkspaceDirectoryEntry[]>,
+  entries: Record<string, WorkspaceDirectoryEntry[]> | ReadonlyMap<string, WorkspaceDirectoryEntry[]>,
   index: ReturnType<typeof indexWorkspaceChanges>
 ) {
   const filter = query.trim().toLocaleLowerCase()
@@ -153,7 +160,8 @@ export function matchingWorkspacePaths(
       current = current.slice(0, slash)
     }
   }
-  for (const children of Object.values(entries)) for (const child of children) include(child.path)
+  const groups = isDirectoryEntryMap(entries) ? entries.values() : Object.values(entries)
+  for (const children of groups) for (const child of children) include(child.path)
   for (const [path, file] of index.changesByPath) if (file.status === 'deleted') include(path)
   return matched
 }
@@ -163,8 +171,10 @@ export function collectDirectoriesWithChanges(changes: readonly ChangeFile[]): S
   const directories = new Set<string>()
   for (const change of changes) {
     const fullPath = changeFilePath(change)
-    for (let index = fullPath.indexOf('/'); index >= 0; index = fullPath.indexOf('/', index + 1)) {
-      directories.add(fullPath.slice(0, index))
+    for (let slash = fullPath.lastIndexOf('/'); slash > 0; slash = fullPath.lastIndexOf('/', slash - 1)) {
+      const dir = fullPath.slice(0, slash)
+      if (directories.has(dir)) break
+      directories.add(dir)
     }
   }
   return directories

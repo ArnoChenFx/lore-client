@@ -23,14 +23,20 @@ const MOVE_FROM_PREFIX = 'move from '
  */
 export function readMoveSourceFromPatch(patch: string): string | undefined {
   if (!patch) return undefined
-  for (const line of patch.split('\n')) {
-    // 头部结束后正文可能包含任意内容，见到 `diff --git` 或首个 hunk 即停止扫描。
-    if (line.startsWith('diff --git ') || line.startsWith('@@')) break
-    if (line.startsWith(MOVE_FROM_PREFIX)) {
-      // 固定 Lore 使用 LF 分隔补丁头；前缀后的全部内容都是原始来源路径。
-      const source = line.slice(MOVE_FROM_PREFIX.length)
-      return source ? source.replaceAll('\\', '/') : undefined
+  // 使用游标按行扫描补丁头，避免对数 MB 补丁整段 `split('\n')` 产生数万临时字符串。
+  let cursor = 0
+  const length = patch.length
+  while (cursor <= length) {
+    const end = patch.indexOf('\n', cursor)
+    const lineEnd = end === -1 ? length : end
+    // 头部结束后正文可能包含任意内容，见到 `diff --git ` 或首个 hunk 即停止扫描。
+    if (patch.startsWith('diff --git ', cursor) || patch.startsWith('@@', cursor)) break
+    if (patch.startsWith(MOVE_FROM_PREFIX, cursor)) {
+      const source = patch.slice(cursor + MOVE_FROM_PREFIX.length, lineEnd)
+      return source ? (source.includes('\\') ? source.replaceAll('\\', '/') : source) : undefined
     }
+    if (end === -1) break
+    cursor = end + 1
   }
   return undefined
 }

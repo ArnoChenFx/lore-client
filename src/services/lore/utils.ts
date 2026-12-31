@@ -82,12 +82,27 @@ export function readKnownLoreLabel(value: unknown): string | undefined {
  */
 export function readRevisionId(value: unknown): string {
   const revision = readString(value)
-  return revision.length > 0 && /^0+$/.test(revision) ? '' : revision
+  return revision.length > 0 && ZERO_HASH_PATTERN.test(revision) ? '' : revision
 }
 
 export function readNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
+
+const ALLOWED_CONTENT_KINDS = new Set<FileContentClassification['kind']>(['text', 'binary', 'unknown'])
+const ALLOWED_CONTENT_SOURCES = new Set<FileContentClassification['source']>([
+  'empty',
+  'bom',
+  'signature',
+  'utf8',
+  'utf16',
+  'controlBytes',
+  'invalidEncoding',
+  'deferred',
+  'unavailable',
+  'changedDuringRead',
+  'loreDiff'
+])
 
 /**
  * 解析 Rust 返回的结构化内容分类；旧后端或异常字段只能降级为 unknown，不能恢复路径枚举。
@@ -99,29 +114,11 @@ export function readFileContentClassification(
   if (!isRecord(value)) {
     return { kind: 'unknown', source: fallbackSource }
   }
-  const kind = readString(value.kind)
-  const source = readString(value.source)
-  const allowedKinds: FileContentClassification['kind'][] = ['text', 'binary', 'unknown']
-  const allowedSources: FileContentClassification['source'][] = [
-    'empty',
-    'bom',
-    'signature',
-    'utf8',
-    'utf16',
-    'controlBytes',
-    'invalidEncoding',
-    'deferred',
-    'unavailable',
-    'changedDuringRead',
-    'loreDiff'
-  ]
+  const kind = readString(value.kind) as FileContentClassification['kind']
+  const source = readString(value.source) as FileContentClassification['source']
   return {
-    kind: allowedKinds.includes(kind as FileContentClassification['kind'])
-      ? (kind as FileContentClassification['kind'])
-      : 'unknown',
-    source: allowedSources.includes(source as FileContentClassification['source'])
-      ? (source as FileContentClassification['source'])
-      : fallbackSource
+    kind: ALLOWED_CONTENT_KINDS.has(kind) ? kind : 'unknown',
+    source: ALLOWED_CONTENT_SOURCES.has(source) ? source : fallbackSource
   }
 }
 
@@ -161,11 +158,12 @@ export function colorFromText(text: string): string {
   return repositoryAccentFromIndex(index)
 }
 
+const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'] as const
+
 export function formatBytes(bytes: number): string {
   if (!bytes) {
     return '0 B'
   }
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(1_024)), units.length - 1)
-  return `${(bytes / 1_024 ** unitIndex).toFixed(unitIndex ? 1 : 0)} ${units[unitIndex]}`
+  const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(1_024)), BYTE_UNITS.length - 1)
+  return `${(bytes / 1_024 ** unitIndex).toFixed(unitIndex ? 1 : 0)} ${BYTE_UNITS[unitIndex]}`
 }

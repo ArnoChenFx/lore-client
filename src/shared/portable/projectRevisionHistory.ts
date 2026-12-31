@@ -7,6 +7,7 @@ import type {
   RevisionBranchPointer
 } from '../../types'
 import { parseCommitIdentity } from './identity'
+import { compareEnglishNames } from './sidebarPathTree'
 
 /** 应用历史事实到当前界面的作者与指针投影，不再读取 Lore 原始事件。 */
 export function projectRevisionHistory(
@@ -18,16 +19,34 @@ export function projectRevisionHistory(
   const byRevision = new Map<string, (Branch | NativeReaderBranch)[]>()
   for (const branch of branches) {
     if (branch.archived || !branch.latest) continue
-    const values = byRevision.get(branch.latest) ?? []
+    let values = byRevision.get(branch.latest)
+    if (!values) {
+      values = []
+      byRevision.set(branch.latest, values)
+    }
     values.push(branch)
-    byRevision.set(branch.latest, values)
   }
-  return entries.map((entry): Revision => {
+
+  // 同一仓库数千条提交通常集中在少数作者上；缓存身份解析结果，避免重复正则与大小写转换。
+  const parsedAuthors = new Map<string, { author: string; email: string | undefined; initials: string }>()
+  const result: Revision[] = Array.from<Revision>({ length: entries.length })
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]
     const id = entry.revision
     // 作者身份只来自该历史条目，不能使用当前仓库的提交身份回填。
     const historicalIdentity = entry.authorIdentity
-    const { name, email } = parseCommitIdentity(historicalIdentity)
-    const author = name || email
+    let authorMeta = parsedAuthors.get(historicalIdentity)
+    if (!authorMeta) {
+      const { name, email } = parseCommitIdentity(historicalIdentity)
+      const author = name || email
+      authorMeta = {
+        author,
+        email: email || undefined,
+        initials: author.slice(0, 1).toLocaleUpperCase()
+      }
+      parsedAuthors.set(historicalIdentity, authorMeta)
+    }
     const parentIds = entry.parentIds
     const parentCount = parentIds.length
 
@@ -36,21 +55,25 @@ export function projectRevisionHistory(
      * Revision 精确相等的活动 Branch 附着到这一行；同名的本地/远端 Branch
      * 依靠稳定 ID 与 kind 区分，不能从名称或图谱 lane 反推。
      */
-    const branchPointers: RevisionBranchPointer[] = (byRevision.get(id) ?? [])
-      .sort((left, right) => {
-        if (Boolean(left.current) !== Boolean(right.current)) {
-          return left.current ? -1 : 1
-        }
-        if (Boolean(left.remote) !== Boolean(right.remote)) {
-          return left.remote ? 1 : -1
-        }
-        return left.name.localeCompare(right.name)
-      })
-      .map((branch) => ({
-        id: branch.id,
-        name: branch.name,
-        kind: branch.remote ? ('remote' as const) : ('local' as const)
-      }))
+    const matchingBranches = byRevision.get(id)
+    const branchPointers: RevisionBranchPointer[] = matchingBranches
+      ? matchingBranches
+          .slice()
+          .sort((left, right) => {
+            if (Boolean(left.current) !== Boolean(right.current)) {
+              return left.current ? -1 : 1
+            }
+            if (Boolean(left.remote) !== Boolean(right.remote)) {
+              return left.remote ? 1 : -1
+            }
+            return compareEnglishNames(left.name, right.name)
+          })
+          .map((branch) => ({
+            id: branch.id,
+            name: branch.name,
+            kind: branch.remote ? ('remote' as const) : ('local' as const)
+          }))
+      : []
 
     /*
      * HEAD 表示当前 Instance 的真实 Revision 锚点，不是历史首行，也不是 Branch
@@ -64,16 +87,16 @@ export function projectRevisionHistory(
       })
     }
 
-    return {
+    result[i] = {
       id,
       shortId: id.slice(0, 8),
       title: entry.message,
       revisionNumber: entry.revisionNumber,
       committedAt: entry.committedAt,
-      author,
+      author: authorMeta.author,
       authorIdentity: historicalIdentity,
-      authorEmail: email || undefined,
-      initials: author.slice(0, 1).toLocaleUpperCase(),
+      authorEmail: authorMeta.email,
+      initials: authorMeta.initials,
       branchPointers,
       parentCount,
       parentIds,
@@ -81,5 +104,6 @@ export function projectRevisionHistory(
       additions: 0,
       deletions: 0
     }
-  })
+  }
+  return result
 }

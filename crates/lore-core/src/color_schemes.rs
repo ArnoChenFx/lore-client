@@ -73,6 +73,49 @@ pub fn open_color_schemes_dir(directory: &Path) -> Result<(), LoreCommandError> 
     })
 }
 
+/// 按 `custom:<slug>` ID 精确查找并解析目标方案文件，只扫描目录文件名，不解析无关方案 JSON。
+///
+/// 匹配规则与 `list_color_schemes_in_dir` 保持一致（大小写敏感匹配磁盘真实 `file_stem`，
+/// 并兼容 `.JSON` 等大小写扩展名变体及含 `.` 的安全文件名）。
+pub fn load_color_scheme_by_id_in_dir(
+    directory: &Path,
+    id: &str,
+) -> Result<Option<CustomColorScheme>, LoreCommandError> {
+    let Some(slug) = id.strip_prefix("custom:") else {
+        return Ok(None);
+    };
+    if !is_safe_scheme_stem(slug) || !directory.exists() {
+        return Ok(None);
+    }
+    let entries = fs::read_dir(directory).map_err(|error| {
+        LoreCommandError::new(
+            "color_schemes_read_failed",
+            format!(
+                "Failed to read color schemes directory {}: {error}",
+                directory.display()
+            ),
+        )
+    })?;
+    let mut matching_paths = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_json_scheme_file(&path)
+            && path.file_stem().and_then(|stem| stem.to_str()) == Some(slug)
+        {
+            matching_paths.push(path);
+        }
+    }
+    matching_paths.sort();
+    for path in matching_paths {
+        if let Ok(scheme) = load_color_scheme_file(&path) {
+            if scheme.id == id {
+                return Ok(Some(scheme));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn list_color_schemes_in_dir(
     directory: &Path,
 ) -> Result<CustomColorSchemeListResult, LoreCommandError> {
@@ -847,5 +890,35 @@ mod tests {
 
         assert_eq!(listed.schemes.len(), MAX_COLOR_SCHEME_FILES);
         assert!(listed.warnings.is_empty());
+    }
+
+    #[test]
+    fn lookup_by_id_supports_dotted_stems_and_case_exact_matching() {
+        let store_dir = tempfile::tempdir().unwrap();
+        fs::write(
+            store_dir.path().join("tokyo.night.json"),
+            theme_json("#1a1b26"),
+        )
+        .unwrap();
+        fs::write(
+            store_dir.path().join("MixedCase.JSON"),
+            theme_json("#22242a"),
+        )
+        .unwrap();
+
+        let dotted = load_color_scheme_by_id_in_dir(store_dir.path(), "custom:tokyo.night")
+            .unwrap()
+            .expect("dotted custom scheme stem should resolve");
+        assert_eq!(dotted.id, "custom:tokyo.night");
+
+        let exact = load_color_scheme_by_id_in_dir(store_dir.path(), "custom:MixedCase")
+            .unwrap()
+            .expect("exact stem with uppercase extension should resolve");
+        assert_eq!(exact.id, "custom:MixedCase");
+
+        // 与 list_color_schemes_in_dir 保持一致：不同大小写的 stem 不得在大小写不敏感文件系统上误命中。
+        let wrong_case =
+            load_color_scheme_by_id_in_dir(store_dir.path(), "custom:mixedcase").unwrap();
+        assert!(wrong_case.is_none());
     }
 }

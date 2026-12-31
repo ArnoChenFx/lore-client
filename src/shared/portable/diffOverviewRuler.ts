@@ -192,18 +192,47 @@ export function buildDiffOverviewMarkRects(
   ]
 }
 
-/** 命中测试：在给定容差内返回中心距指针最近的差异块。 */
+/** 在按 `contentTop` 递增排列的差异块中，二分定位第一个 `contentTop > target` 的下标。 */
+function upperBoundByContentTop(marks: readonly DiffOverviewMark[], target: number): number {
+  let lo = 0
+  let hi = marks.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (marks[mid].contentTop <= target) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** 在按 `index` 递增排列的差异块中定位目标下标，未按 index 升序时自动兜底线性扫描。 */
+function findMarkPosByIndex(marks: readonly DiffOverviewMark[], targetIndex: number): number {
+  let lo = 0
+  let hi = marks.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    const idx = marks[mid].index
+    if (idx === targetIndex) return mid
+    if (idx < targetIndex) lo = mid + 1
+    else hi = mid - 1
+  }
+  return marks.findIndex((item) => item.index === targetIndex)
+}
+
+/** 命中测试：在给定容差内返回中心距指针最近的差异块（完整兼容底部贴边裁剪与等距优先前项语义）。 */
 export function hitTestDiffOverviewMark(
   marks: readonly DiffOverviewMark[],
   pointerY: number,
   tolerance = 3
 ): DiffOverviewMark | null {
+  if (!marks.length) return null
+  const minY = pointerY - tolerance
+  const maxY = pointerY + tolerance
   let best: DiffOverviewMark | null = null
   let bestDistance = Number.POSITIVE_INFINITY
-  for (const mark of marks) {
-    if (pointerY < mark.top - tolerance || pointerY > mark.top + mark.height + tolerance) continue
-    const center = mark.top + mark.height / 2
-    const distance = Math.abs(pointerY - center)
+  for (let i = 0; i < marks.length; i += 1) {
+    const mark = marks[i]
+    if (mark.top > maxY || mark.top + mark.height < minY) continue
+    const distance = Math.abs(pointerY - (mark.top + mark.height * 0.5))
     if (distance < bestDistance) {
       bestDistance = distance
       best = mark
@@ -272,24 +301,29 @@ export function resolveCurrentDiffMarkOrdinal(
 ): number {
   if (!marks.length) return 0
   if (activeMarkIndex !== null) {
-    const active = marks.find((item) => item.index === activeMarkIndex)
-    if (active && isMarkNearViewport(active, scrollY, viewportHeight, 24)) {
-      return active.ordinal
+    const pos = findMarkPosByIndex(marks, activeMarkIndex)
+    if (pos >= 0 && isMarkNearViewport(marks[pos], scrollY, viewportHeight, 24)) {
+      return marks[pos].ordinal
     }
   }
+  // 利用 `contentTop` 单调递增，先通过二分定位视口上边界附近的最后一个起始块。
+  const firstAfterTop = upperBoundByContentTop(marks, scrollY)
   if (viewportHeight > 0) {
-    const visible = marks.find(
-      (item) =>
-        item.contentTop + Math.max(1, item.contentHeight) > scrollY && item.contentTop < scrollY + viewportHeight
-    )
-    if (visible) return visible.ordinal
+    const viewportBottom = scrollY + viewportHeight
+    // 正向检查紧邻视口上方、可能跨入视口顶部的候选块，保持首个可见块的确定性顺序。
+    const windowStart = Math.max(0, firstAfterTop - 4)
+    for (let i = windowStart; i < firstAfterTop; i += 1) {
+      const item = marks[i]
+      if (item.contentTop + Math.max(1, item.contentHeight) > scrollY && item.contentTop < viewportBottom) {
+        return item.ordinal
+      }
+    }
+    // 再检查首个起点落在视口内的块。
+    if (firstAfterTop < marks.length && marks[firstAfterTop].contentTop < viewportBottom) {
+      return marks[firstAfterTop].ordinal
+    }
   }
-  let preceding: DiffOverviewMark | null = null
-  for (const mark of marks) {
-    if (mark.contentTop <= scrollY) preceding = mark
-    else break
-  }
-  return preceding?.ordinal ?? marks[0].ordinal
+  return firstAfterTop > 0 ? marks[firstAfterTop - 1].ordinal : marks[0].ordinal
 }
 
 /**
@@ -308,7 +342,7 @@ export function resolveAdjacentDiffMark(
   if (marks.length === 1) return marks[0]
 
   if (activeMarkIndex !== null) {
-    const pos = marks.findIndex((item) => item.index === activeMarkIndex)
+    const pos = findMarkPosByIndex(marks, activeMarkIndex)
     if (pos >= 0 && isMarkNearViewport(marks[pos], scrollY, viewportHeight, 40)) {
       const step = direction === 'next' ? 1 : -1
       return marks[(pos + step + marks.length) % marks.length]
@@ -317,14 +351,13 @@ export function resolveAdjacentDiffMark(
 
   const anchorY = scrollY + Math.min(Math.max(0, viewportHeight) * 0.22, 130)
   if (direction === 'next') {
-    for (const mark of marks) {
-      if (mark.contentTop > anchorY + 4) return mark
-    }
-    return marks[0]
+    const idx = upperBoundByContentTop(marks, anchorY + 4)
+    return idx < marks.length ? marks[idx] : marks[0]
   }
 
-  for (let i = marks.length - 1; i >= 0; i -= 1) {
-    if (marks[i].contentTop < anchorY - 4) return marks[i]
-  }
-  return marks[marks.length - 1]
+  // `upperBoundByContentTop(marks, anchorY - 4)` 返回第一个 `>= anchorY - 4` 或 `> anchorY - 4` 的下标，
+  // 需回退到严格 `< anchorY - 4` 的最后一个元素。
+  let idx = upperBoundByContentTop(marks, anchorY - 4) - 1
+  while (idx >= 0 && marks[idx].contentTop >= anchorY - 4) idx -= 1
+  return idx >= 0 ? marks[idx] : marks[marks.length - 1]
 }

@@ -128,19 +128,67 @@ pub fn store(faces: Vec<Triangle>, materials: Materials) -> String {
     key
 }
 
-pub fn release(key: &str) {
-    cache()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|(id, _)| id != key)
+#[derive(Default)]
+struct RenderScratch {
+    rgba: Vec<u8>,
+    depth: Vec<f32>,
+    png_buf: Vec<u8>,
 }
 
-/// 切换或关闭仓库时释放已缓存的 3D 模型场景（含解码贴图），避免切换项目后继续占满内存。
+const MAX_SCRATCH_BUFFERS: usize = 2;
+
+/// 进程级有界光栅化缓冲池（最多 2 份，支持 Before/After 并排并行渲染）。
+/// 渲染期间不持锁，避免 `release()` / `clear_scenes()` 在 UI 线程阻塞等待在途帧渲染。
+fn scratch_pool() -> &'static Mutex<Vec<RenderScratch>> {
+    static POOL: OnceLock<Mutex<Vec<RenderScratch>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn take_scratch() -> RenderScratch {
+    scratch_pool()
+        .lock()
+        .ok()
+        .and_then(|mut pool| pool.pop())
+        .unwrap_or_default()
+}
+
+fn return_scratch(buf: RenderScratch) {
+    let has_scenes = cache().lock().is_ok_and(|models| !models.is_empty());
+    if !has_scenes {
+        return;
+    }
+    if let Ok(mut pool) = scratch_pool().lock() {
+        if pool.len() < MAX_SCRATCH_BUFFERS {
+            pool.push(buf);
+        }
+    }
+}
+
+fn shrink_scratch() {
+    if let Ok(mut pool) = scratch_pool().lock() {
+        pool.clear();
+        pool.shrink_to_fit();
+    }
+}
+
+pub fn release(key: &str) {
+    let empty = {
+        let mut models = cache().lock().unwrap_or_else(|e| e.into_inner());
+        models.retain(|(id, _)| id != key);
+        models.is_empty()
+    };
+    if empty {
+        shrink_scratch();
+    }
+}
+
+/// 切换或关闭仓库时释放已缓存的 3D 模型场景（含解码贴图）与光栅化缓冲，避免切换项目后继续占满内存。
 pub fn clear_scenes() {
     if let Ok(mut models) = cache().lock() {
         models.clear();
         models.shrink_to_fit();
     }
+    shrink_scratch();
 }
 
 #[derive(Clone, Copy)]
@@ -153,16 +201,21 @@ fn edge(a: Point, b: Point, x: f32, y: f32) -> f32 {
     (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
 }
 
-fn pixels(
+fn render_into(
     scene: &Scene,
     yaw: f32,
     pitch: f32,
     zoom: f32,
     size: usize,
     wire: bool,
-) -> Result<Vec<u8>, String> {
-    let mut rgba = vec![0; size * size * 4];
-    let mut depth = vec![0f32; size * size];
+    rgba: &mut Vec<u8>,
+    depth: &mut Vec<f32>,
+) -> Result<(), String> {
+    let pixel_count = size * size;
+    rgba.clear();
+    rgba.resize(pixel_count * 4, 0);
+    depth.clear();
+    depth.resize(pixel_count, 0.0);
     let (sy, cy) = yaw.sin_cos();
     let (sx, cx) = pitch.sin_cos();
     let mid = size as f32 / 2.;
@@ -289,6 +342,21 @@ fn pixels(
             row_m += dm_dy;
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+fn pixels(
+    scene: &Scene,
+    yaw: f32,
+    pitch: f32,
+    zoom: f32,
+    size: usize,
+    wire: bool,
+) -> Result<Vec<u8>, String> {
+    let mut rgba = Vec::new();
+    let mut depth = Vec::new();
+    render_into(scene, yaw, pitch, zoom, size, wire, &mut rgba, &mut depth)?;
     Ok(rgba)
 }
 
@@ -315,19 +383,30 @@ pub fn frame(
         return Err("native_asset_invalid".into());
     }
     let size = side.clamp(128, 1280);
-    let pixels = pixels(
-        &scene,
-        (yaw % std::f64::consts::TAU) as f32,
-        (pitch % std::f64::consts::TAU) as f32,
-        zoom as f32,
-        size as usize,
-        wire,
-    )?;
-    let mut data = Vec::with_capacity((size as usize) * (size as usize));
-    PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::Sub)
-        .write_image(&pixels, size, size, image::ExtendedColorType::Rgba8)
-        .map_err(|_| "native_asset_invalid")?;
-    super::assets::png(&data)
+    let mut buf = take_scratch();
+    let result = (|| {
+        render_into(
+            &scene,
+            (yaw % std::f64::consts::TAU) as f32,
+            (pitch % std::f64::consts::TAU) as f32,
+            zoom as f32,
+            size as usize,
+            wire,
+            &mut buf.rgba,
+            &mut buf.depth,
+        )?;
+        buf.png_buf.clear();
+        let target_cap = (size as usize) * (size as usize);
+        if buf.png_buf.capacity() < target_cap {
+            buf.png_buf.reserve(target_cap);
+        }
+        PngEncoder::new_with_quality(&mut buf.png_buf, CompressionType::Fast, FilterType::Sub)
+            .write_image(&buf.rgba, size, size, image::ExtendedColorType::Rgba8)
+            .map_err(|_| "native_asset_invalid")?;
+        super::assets::png(&buf.png_buf)
+    })();
+    return_scratch(buf);
+    result
 }
 
 #[cfg(test)]

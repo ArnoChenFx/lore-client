@@ -61,14 +61,126 @@ export function nativeReader(binding: NativeModule) {
   const changeLists = new LatestTaskQueue()
   const trees = new LatestTaskQueue()
   const patches = new LatestTaskQueue()
+
+  // 不可变修订读物（修订变更清单、完整文件树与补丁）按内容寻址哈希缓存，切回刚浏览过的提交零 IPC 瞬开。
+  const changesCache = new Map<string, { root: string; value: NativeReaderChange[] }>()
+  const filesCache = new Map<string, { root: string; value: NativeReaderFile[] }>()
+  const diffCache = new Map<string, { root: string; value: NativeReaderPatch; bytes: number }>()
+  const MAX_CHANGES_CACHE = 24
+  const MAX_FILES_CACHE = 3
+  const MAX_DIFF_CACHE = 24
+  const MAX_SINGLE_CACHED_PATCH_BYTES = 512 * 1024
+  const MAX_TOTAL_CACHED_PATCH_BYTES = 6 * 1024 * 1024
+  let totalCachedPatchBytes = 0
+  let globalClearEpoch = 0
+  const rootClearEpoch = new Map<string, number>()
+
+  function cacheEpochFor(root: string): number {
+    return globalClearEpoch + (rootClearEpoch.get(root) ?? 0)
+  }
+
+  function touchLru<T>(cache: Map<string, T>, key: string): T | undefined {
+    const hit = cache.get(key)
+    if (hit !== undefined) {
+      cache.delete(key)
+      cache.set(key, hit)
+    }
+    return hit
+  }
+
+  function putLru<T>(cache: Map<string, T>, key: string, entry: T, limit: number) {
+    if (cache.has(key)) cache.delete(key)
+    else if (cache.size >= limit) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
+    cache.set(key, entry)
+  }
+
+  function putDiffCache(key: string, root: string, value: NativeReaderPatch) {
+    const bytes = value.patch.length
+    if (bytes > MAX_SINGLE_CACHED_PATCH_BYTES) return
+    const existing = diffCache.get(key)
+    if (existing) {
+      totalCachedPatchBytes -= existing.bytes
+      diffCache.delete(key)
+    }
+    while (diffCache.size >= MAX_DIFF_CACHE || totalCachedPatchBytes + bytes > MAX_TOTAL_CACHED_PATCH_BYTES) {
+      const oldestKey = diffCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = diffCache.get(oldestKey)
+      if (oldest) totalCachedPatchBytes -= oldest.bytes
+      diffCache.delete(oldestKey)
+    }
+    diffCache.set(key, { root, value, bytes })
+    totalCachedPatchBytes += bytes
+  }
+
+  function clearCache(root?: string) {
+    if (!root) {
+      globalClearEpoch += 1
+      rootClearEpoch.clear()
+      changesCache.clear()
+      filesCache.clear()
+      diffCache.clear()
+      totalCachedPatchBytes = 0
+      return
+    }
+    rootClearEpoch.set(root, (rootClearEpoch.get(root) ?? 0) + 1)
+    for (const [k, v] of changesCache) if (v.root === root) changesCache.delete(k)
+    for (const [k, v] of filesCache) if (v.root === root) filesCache.delete(k)
+    for (const [k, v] of diffCache) {
+      if (v.root === root) {
+        totalCachedPatchBytes -= v.bytes
+        diffCache.delete(k)
+      }
+    }
+  }
+
+  function cancelPending() {
+    histories.cancelPending()
+    changeLists.cancelPending()
+    trees.cancelPending()
+    patches.cancelPending()
+  }
+
   return {
     open: (path: string, limit: number) => receive<NativeReaderWorkspace>(binding.open(path, limit)),
     history: (root: string, revision: string, limit: number) =>
       histories.run(() => receive<LoreRevisionHistoryEntry[]>(binding.history(root, revision, limit))),
-    changes: (root: string, target: string, parent?: string) =>
-      changeLists.run(() => receive<NativeReaderChange[]>(binding.changes(root, target, parent))),
-    files: (root: string, target: string) => trees.run(() => receive<NativeReaderFile[]>(binding.files(root, target))),
-    diff: (
+    changes: async (root: string, target: string, parent?: string) => {
+      const key = `${root}\0${target}\0${parent ?? ''}`
+      const hit = touchLru(changesCache, key)
+      if (hit) {
+        changeLists.cancelPending()
+        return hit.value
+      }
+      const epoch = cacheEpochFor(root)
+      const value = await changeLists.run(() => receive<NativeReaderChange[]>(binding.changes(root, target, parent)))
+      // 若仓库在读取期间已关闭/清缓存，或包含瞬态分类采样失败，则不写回进程缓存。
+      if (
+        cacheEpochFor(root) === epoch &&
+        !value.some((item) => item.contentClassification?.source === 'unavailable')
+      ) {
+        putLru(changesCache, key, { root, value }, MAX_CHANGES_CACHE)
+      }
+      return value
+    },
+    files: async (root: string, target: string) => {
+      const key = `${root}\0${target}`
+      const hit = touchLru(filesCache, key)
+      if (hit) {
+        trees.cancelPending()
+        return hit.value
+      }
+      const epoch = cacheEpochFor(root)
+      const value = await trees.run(() => receive<NativeReaderFile[]>(binding.files(root, target)))
+      if (cacheEpochFor(root) === epoch) {
+        putLru(filesCache, key, { root, value }, MAX_FILES_CACHE)
+      }
+      return value
+    },
+    diff: async (
       root: string,
       target: string,
       path: string,
@@ -78,8 +190,15 @@ export function nativeReader(binding: NativeModule) {
         ignoreWhitespaceEol?: boolean
         ignoreWhitespaceInline?: boolean
       }
-    ) =>
-      patches.run(() =>
+    ) => {
+      const key = `${root}\0${target}\0${parent ?? ''}\0${path}\0${options?.contextLines ?? 3}\0${options?.ignoreWhitespaceEol ? 1 : 0}\0${options?.ignoreWhitespaceInline ? 1 : 0}`
+      const hit = touchLru(diffCache, key)
+      if (hit) {
+        patches.cancelPending()
+        return hit.value
+      }
+      const epoch = cacheEpochFor(root)
+      const value = await patches.run(() =>
         receive<NativeReaderPatch>(
           binding.diff(
             root,
@@ -91,10 +210,20 @@ export function nativeReader(binding: NativeModule) {
             options?.ignoreWhitespaceInline ?? null
           )
         )
-      ),
+      )
+      if (cacheEpochFor(root) === epoch) {
+        putDiffCache(key, root, value)
+      }
+      return value
+    },
     preferences: () => receive<NativeReaderPreferences | null>(binding.preferences()),
-    save: (value: NativeReaderPreferences) => receive<null>(binding.savePreferences(JSON.stringify(value)))
+    save: (value: NativeReaderPreferences) => receive<null>(binding.savePreferences(JSON.stringify(value))),
+    clearCache,
+    cancelPending
   }
 }
 
-export type ReaderApi = ReturnType<typeof nativeReader>
+export type ReaderApi = Omit<ReturnType<typeof nativeReader>, 'clearCache' | 'cancelPending'> & {
+  clearCache?: (root?: string) => void
+  cancelPending?: () => void
+}
