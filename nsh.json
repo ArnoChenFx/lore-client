@@ -1,7 +1,7 @@
 {
   "name": "Lore Client",
   "id": "com.arnochenfx.loreclient",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "build": 1,
   "icon": "assets/lore.png",
   "updater": {
