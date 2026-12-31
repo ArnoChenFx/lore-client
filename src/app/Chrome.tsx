@@ -1,12 +1,31 @@
 import { platform } from 'os'
 
-import { View, Text, Scroll, Overlay, signal, computed, token, setColorScheme, colorScheme, type ViewRef } from 'nsh'
+import {
+  View,
+  Text,
+  Scroll,
+  Overlay,
+  signal,
+  computed,
+  effect,
+  reduceMotion,
+  token,
+  setColorScheme,
+  colorScheme,
+  type ViewRef
+} from 'nsh'
 import { Input } from 'nsh/base'
 import { currentWindow } from 'nsh/desktop'
 
 import { pathName, rail } from '../features/native-reader/layout'
 import { reorderProjects } from '../features/native-reader/navigation'
-import { DEFAULT_REPOSITORY_ICON_ID, REPOSITORY_ICON_IDS, isRepositoryIconId } from '../shared/portable'
+import {
+  DEFAULT_REPOSITORY_ICON_ID,
+  REPOSITORY_ICON_IDS,
+  deriveProgressView,
+  describeOperationProgress,
+  isRepositoryIconId
+} from '../shared/portable'
 import { isRepositoryAccentColor, REPOSITORY_TAB_COLOR_MATRIX, repositoryAccentFromIndex } from '../shared/portable'
 import type { RepositoryIconId } from '../types'
 import { Count, Filter, Icon, Menu, Tool, type MenuItem, type Glyph } from '../ui/Surface'
@@ -1176,8 +1195,118 @@ function StatusCell(p: { icon: Glyph; text: string; action: () => void; tone?: '
   )
 }
 
+function OperationProgressCell(p: { ui: UI; pending: string }) {
+  const { desk, command, word, t, fmt } = p.ui
+  const now = signal(Date.now())
+  const pulse = signal(0)
+  // 派生布尔开关，避免每 250 ms 的进度快照重置 1 秒计时器导致不确定进度条与停滞计时不推进。
+  const hasStream = computed(() => Boolean(desk.busy() && desk.progress()))
+  effect(() => {
+    if (!hasStream()) return
+    const timer = setInterval(() => {
+      now.set(Date.now())
+      pulse.update((n) => (n + 1) % 3)
+    }, 1000)
+    return () => clearInterval(timer)
+  })
+
+  const active = () => desk.busy()
+  const stream = () => (active() ? desk.progress() : null)
+  const view = () => deriveProgressView(stream(), now())
+  const described = () => {
+    const s = stream()
+    const v = view()
+    return s && v ? describeOperationProgress(s.tagName, s.progress, v, fmt) : null
+  }
+  const label = () => {
+    const op = active()
+    if (!op) return p.pending || t('idle')
+    const d = described()
+    return d ? `${command(op)} · ${d.summary}` : `${command(op)} ${word('running')}`
+  }
+  const tooltipText = () => {
+    const op = active()
+    if (!op) return p.pending || t('idle')
+    const d = described()
+    return d ? `${command(op)} · ${d.detail}` : `${command(op)} ${word('running')}`
+  }
+  const percent = () => {
+    const fraction = view()?.fraction
+    return fraction === null || fraction === undefined ? null : Math.floor(fraction * 100)
+  }
+
+  return (
+    <View
+      testID="status-operation-progress"
+      class="gap-1.5 flex-row items-center"
+      role="button"
+      focusable
+      accessibilityLabel={tooltipText()}
+      tooltip={<Hint text={tooltipText()} />}
+      style={{ paddingHorizontal: 9, height: 24, borderRightWidth: 1, borderColor: token('lineSoft') }}
+      onPress={() => desk.popup.set({ kind: 'activity' })}
+      hoverStyle={{ backgroundColor: token('hover') }}
+      focusVisibleStyle={{ outlineWidth: 1, outlineColor: token('focus') }}
+    >
+      <Icon name="activity" size={12} tone={view()?.stalled ? 'alert' : active() ? 'brand' : 'muted-foreground'} />
+      <If
+        when={active() && described()}
+        else={<Text style={{ fontSize: 10, color: token('soft'), numberOfLines: 1, maxWidth: 295 }}>{label()}</Text>}
+      >
+        {(text) => (
+          <View class="gap-1.5 flex-row items-center">
+            <Text style={{ fontSize: 10, fontWeight: '600', color: token('foreground'), numberOfLines: 1 }}>
+              {command(active()!)}
+            </Text>
+            <View
+              testID="status-progress-track"
+              style={{
+                width: 60,
+                height: 5,
+                borderRadius: 2.5,
+                backgroundColor: token('strong'),
+                overflow: 'hidden',
+                flexShrink: 0
+              }}
+            >
+              <View
+                style={
+                  percent() !== null
+                    ? {
+                        width: `${percent() ?? 0}%`,
+                        height: 5,
+                        borderRadius: 2.5,
+                        backgroundColor: token(view()?.stalled ? 'alert' : 'primary')
+                      }
+                    : {
+                        width: 22,
+                        height: 5,
+                        borderRadius: 2.5,
+                        marginLeft: reduceMotion() || view()?.stalled ? 19 : pulse() * 19,
+                        backgroundColor: token(view()?.stalled ? 'alert' : 'primary')
+                      }
+                }
+              />
+            </View>
+            <Text
+              style={{
+                fontSize: 10,
+                color: token(view()?.stalled ? 'alert' : 'soft'),
+                numberOfLines: 1,
+                maxWidth: 340
+              }}
+            >
+              {text().summary}
+            </Text>
+          </View>
+        )}
+      </If>
+    </View>
+  )
+}
+
 export function StatusBar(p: { ui: UI; pending: string }) {
-  const { t, word, desk, state, command } = p.ui
+  const { t, desk, state } = p.ui
   const remote = () => state().workspace?.remoteState ?? 'local'
   const info = useRead(
     () => true,
@@ -1214,15 +1343,7 @@ export function StatusBar(p: { ui: UI; pending: string }) {
           action={() => desk.popup.set({ kind: 'settings', page: 'accounts' })}
         />
       </If>
-      <StatusCell
-        icon="activity"
-        text={
-          desk.busy()
-            ? command(desk.busy()!) + ' ' + word('running') + (desk.progress() ? ' · ' + desk.progress() : '')
-            : p.pending || t('idle')
-        }
-        action={() => desk.popup.set({ kind: 'activity' })}
-      />
+      <OperationProgressCell ui={p.ui} pending={p.pending} />
       <View class="flex-1" />
       <If when={!!desk.root()}>
         <StatusCell icon="lock-keyhole" text={conflictLabel()} action={() => desk.activate('changes')} />

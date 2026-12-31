@@ -5,6 +5,7 @@ import {
   reduceMotion,
   keymap,
   cleanup,
+  effect,
   List,
   Scroll,
   Text,
@@ -21,7 +22,7 @@ import { computeUpdatePercent } from '../features/native-reader/updater'
 import type { Command } from '../services/lore/nativeGateway'
 import { ClientSettings } from '../settings/ClientSettings'
 import { RepositorySettings } from '../settings/RepositorySettings'
-import { formatBytes } from '../shared/portable'
+import { deriveProgressView, describeOperationProgress, formatBytes } from '../shared/portable'
 import { Tool, Icon, type Glyph } from '../ui/Surface'
 import { Action, Note, type UI } from '../ui/ui'
 import { DependencyView } from '../views/DependencyView'
@@ -345,6 +346,33 @@ function Search(p: { ui: UI; mode: 'commands' | 'search' }) {
   )
 }
 
+/** 在会话操作历史面板内实时展示当前流式操作的本地化进度详情。 */
+function ActivityLiveProgress(p: { ui: UI }) {
+  const { desk, fmt } = p.ui
+  const now = signal(Date.now())
+  const hasStream = computed(() => Boolean(desk.busy() && desk.progress()))
+  effect(() => {
+    if (!hasStream()) return
+    const timer = setInterval(() => now.set(Date.now()), 1000)
+    return () => clearInterval(timer)
+  })
+  const detail = () => {
+    const active = desk.progress()
+    const view = deriveProgressView(active, now())
+    if (!active || !view) return ''
+    return describeOperationProgress(active.tagName, active.progress, view, fmt).detail
+  }
+  return (
+    <If when={detail()}>
+      {(text) => (
+        <Text testID="activity-live-progress" style={{ fontSize: 11, color: token('soft') }}>
+          {text()}
+        </Text>
+      )}
+    </If>
+  )
+}
+
 function Body(p: { ui: UI; panel: Popup }) {
   const { desk, command, word } = p.ui
   const panel = p.panel
@@ -461,6 +489,9 @@ function Body(p: { ui: UI; panel: Popup }) {
                       </Text>
                     </View>
                     <Text class="text-muted-foreground text-xs">{item().root}</Text>
+                    <If when={item().phase === 'streaming' && desk.busy() === item().command && desk.progress()}>
+                      <ActivityLiveProgress ui={p.ui} />
+                    </If>
                     <If when={item().detail}>
                       <Text class="text-muted-foreground text-xs">
                         {item().detail === 'conflict'

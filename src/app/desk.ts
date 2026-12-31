@@ -20,11 +20,13 @@ import {
 import { ReaderError } from '../services/lore/nativeReader'
 import { readString } from '../services/lore/utils'
 import {
+  advanceOperationProgress,
   changeFileOperationPaths,
   changeFilePath,
   EMPTY_COMMIT_MESSAGE_DRAFT,
   reconcileCommitMessageDrafts,
   updateCommitMessageDraft,
+  type ActiveOperationProgress,
   type CommitMessageDraft,
   type CommitMessageDraftStore
 } from '../shared/portable'
@@ -366,7 +368,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   const error = signal('')
   const busy = signal<Command | null>(null)
   const loading = signal(false)
-  const progress = signal('')
+  // 仅保存结构化进度快照，文案在状态栏与活动面板渲染期按当前语言实时格式化。
+  const progress = signal<ActiveOperationProgress | null>(null)
   const history = signal<Activity[]>([])
   const authUrl = signal<{ code: string; url: string } | null>(null)
   const epoch = signal(0)
@@ -495,19 +498,10 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       }
       if (name === 'operation' && busy() && payload.requestId === activeRequest && payload.phase === 'streaming') {
         const item = history()[0]
-        if (
-          !item ||
-          item.root !== root() ||
-          item.command !== busy() ||
-          !['queued', 'running', 'streaming'].includes(item.phase)
-        )
-          continue
-        const data = (payload.event as { data?: Record<string, unknown> } | undefined)?.data
-        const values = Object.entries(data ?? {})
-          .filter(([, v]) => typeof v === 'number')
-          .slice(0, 3)
-          .map(([, v]) => v)
-        progress.set(values.join(' / '))
+        if (!item || item.command !== busy() || !['queued', 'running', 'streaming'].includes(item.phase)) continue
+        const event = payload.event as { tagName?: string; data?: Record<string, unknown> } | undefined
+        const next = advanceOperationProgress(progress(), event?.tagName, event?.data, Date.now())
+        if (next !== progress()) progress.set(next)
         track(item.command, 'streaming', item.root, item.start)
       }
     }
@@ -806,7 +800,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     drain()
     error.set('')
     notify(null)
-    progress.set('')
+    progress.set(null)
     busy.set(command)
     const priorSnapshot = status()
     const prior = priorSnapshot?.conflict
@@ -977,7 +971,7 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
       activeRequest = ''
       busy.set(null)
       authUrl.set(null)
-      progress.set('')
+      progress.set(null)
       // Clone / Initialize 完成后把自动打开仓库放到清理写锁之后执行，防止 finally 覆盖并发操作状态。
       if (openAfterFinish && !disposed) {
         void open(openAfterFinish)
