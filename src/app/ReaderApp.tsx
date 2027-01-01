@@ -234,11 +234,21 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
     desk.notify(null)
   }
   const disable = () => !!busy() || state().busy === 'opening'
-  const navigate = (key: string, modifier: boolean) => {
+  const navigate = (key: string, modifier: boolean, shift: boolean) => {
     if (key === 'Escape') {
+      const previewFind = desk.activePreviewFind()
       if (desk.popup()) desk.closePanel()
       else if (switching()) switching.set(false)
+      else if (previewFind?.isOpen()) previewFind.close()
       else dismiss()
+      return
+    }
+    if (key === 'F3' && !desk.popup()) {
+      const previewFind = desk.activePreviewFind()
+      if (previewFind?.isOpen()) {
+        if (shift) previewFind.findPrevious?.()
+        else previewFind.findNext?.()
+      }
       return
     }
     // 弹层打开期间屏蔽全局工作区快捷键，防止覆盖表单草稿或误关闭底层仓库标签。
@@ -252,6 +262,13 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
         desk.popup.set({ kind: 'commands' })
         return
       case 'f':
+        if (inWorkspace && !shift) {
+          const previewFind = desk.activePreviewFind()
+          if (previewFind) {
+            previewFind.open()
+            return
+          }
+        }
         desk.popup.set({ kind: 'search' })
         return
       case 'r':
@@ -278,7 +295,7 @@ export function ReaderApp(props: { api: ReaderApi; icon: typeof icon; gateway: G
       onLayout={(e) => desk.width.set(e.bounds.size.width)}
       style={{ borderWidth: 1, borderColor: token('border') }}
       onKeyDown={(e) => {
-        if (!e.isComposing) navigate(e.key, e.modifiers.control || e.modifiers.platform)
+        if (!e.isComposing) navigate(e.key, e.modifiers.control || e.modifiers.platform, e.modifiers.shift)
       }}
     >
       <Chrome ui={ui} welcome={showWelcome()} choose={() => void choose()} />

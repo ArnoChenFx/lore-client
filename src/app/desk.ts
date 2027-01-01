@@ -226,11 +226,30 @@ function scopedStagePaths(
   return paths
 }
 
+export interface PreviewFindHandle {
+  open: (target?: 'old' | 'new') => void
+  close: () => void
+  isOpen: () => boolean
+  findNext?: () => void
+  findPrevious?: () => void
+}
+
 /** 每个原生窗口持有自己的路由、请求序号和消息流。切换仓库不改变等待确认动作的目标。 */
 export function createDesk(state: () => ReaderState, controller: ReaderController, gateway: Gateway) {
   const root = computed(() => state().workspace?.root ?? '')
   const options = computed(() => state().prefs.desktop ?? defaults)
   const status = signal<StatusSnapshot | null>(null)
+  const previewFindHandles: PreviewFindHandle[] = []
+  const activePreviewFind = signal<PreviewFindHandle | null>(null)
+  function registerPreviewFind(handle: PreviewFindHandle): () => void {
+    previewFindHandles.push(handle)
+    activePreviewFind.set(handle)
+    return () => {
+      const idx = previewFindHandles.indexOf(handle)
+      if (idx >= 0) previewFindHandles.splice(idx, 1)
+      activePreviewFind.set(previewFindHandles.length ? previewFindHandles[previewFindHandles.length - 1]! : null)
+    }
+  }
   // 外部程序只按已配置模板探测，命中记录限于本次进程，不写入偏好。切换配置时废弃旧结果。
   const detectedTools = signal<AvailableExternalTool[]>([])
   const detecting = signal(false)
@@ -1124,6 +1143,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
   function dispose() {
     disposed = true
     ++sequence
+    previewFindHandles.length = 0
+    activePreviewFind.set(null)
     const activeRoot = root()
     if (drainTimer !== undefined) {
       clearTimeout(drainTimer)
@@ -1199,6 +1220,8 @@ export function createDesk(state: () => ReaderState, controller: ReaderControlle
     run,
     stage,
     watch,
+    registerPreviewFind,
+    activePreviewFind,
     dispose
   }
 }

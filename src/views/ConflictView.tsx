@@ -7,9 +7,17 @@
  * 执行带乐观并发校验的条件写回。
  */
 import { Text, View, computed, effect, signal, token } from 'nsh'
-import { Editor, type EditorBlock, type EditorDecoration, type EditorRef } from 'nsh/base'
+import {
+  Editor,
+  type EditorBlock,
+  type EditorDecoration,
+  type EditorRef,
+  type EditorSearch,
+  type EditorSearchResult
+} from 'nsh/base'
 
 import { buildEditorStyles, spansToEditorDecorations } from '../app/colorSchemes'
+import type { PreviewFindHandle } from '../app/desk'
 import type { NativeHighlightOutput } from '../services/lore/nativeGateway'
 import {
   normalizePatchPath,
@@ -18,6 +26,7 @@ import {
   type ConflictRegionAction,
   type PortableConflictChoice
 } from '../shared/portable'
+import { FindBar } from '../ui/FindBar'
 import { Action, Note, type UI } from '../ui/ui'
 import { textSignature } from './Preview'
 
@@ -45,6 +54,29 @@ export function ConflictView(p: {
   const parsed = computed(() => parseConflictRegions(p.content))
   const cleanPath = computed(() => normalizePatchPath(p.filePath))
   const editorRef = signal<EditorRef | null>(null)
+  const findOpen = signal(false)
+  const query = signal('')
+  const caseSensitive = signal(false)
+  const focusToken = signal(0)
+  const searchResult = signal<EditorSearchResult>({ count: 0 })
+  const search = computed<EditorSearch | null>(() =>
+    findOpen() && query() ? { query: query(), caseSensitive: caseSensitive() } : null
+  )
+  effect(() => {
+    if (parsed().status !== 'ready') return
+    const handle: PreviewFindHandle = {
+      open: () => {
+        findOpen.set(true)
+        focusToken.update((n) => n + 1)
+      },
+      close: () => findOpen.set(false),
+      isOpen: () => findOpen(),
+      findNext: () => editorRef()?.run('findNext'),
+      findPrevious: () => editorRef()?.run('findPrevious')
+    }
+    const unregister = p.ui.desk.registerPreviewFind(handle)
+    return () => unregister()
+  })
   let lastResetPath = ''
   effect(() => {
     const currentPath = cleanPath()
@@ -221,53 +253,75 @@ export function ConflictView(p: {
           </View>
         }
       >
-        <Editor
-          ref={(ref) => editorRef.set(ref)}
-          value={
-            parsed().status === 'ready'
-              ? (parsed() as Extract<ReturnType<typeof parsed>, { status: 'ready' }>).normalized.contents
-              : ''
-          }
-          language={cleanPath()}
-          readOnly
-          lineNumbers
-          folding={false}
-          indentGuides={false}
-          activeLine={false}
-          scrollBeyondLastLine={false}
-          highlighting={false}
-          decorations={decorations()}
-          blocks={blocks()}
-          renderBlock={(block) => (
-            <View
-              class="gap-1 px-2 flex-row items-center"
-              style={{
-                height: 30,
-                backgroundColor: token('card'),
-                borderTopWidth: 1,
-                borderBottomWidth: 1,
-                borderColor: token('border')
-              }}
-            >
-              <Each of={CHOICES} key={(item) => item.choice}>
-                {(item) => (
-                  <Action
-                    id={`${block.id}-${item().choice}`}
-                    compact
-                    disabled={!!p.disabled}
-                    label={p.ui.t(item().labelKey)}
-                    onPress={() => applyChoice(block.id, item().choice)}
-                  />
-                )}
-              </Each>
+        <View class="flex-1">
+          <If when={findOpen()}>
+            <View style={{ borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('panel') }}>
+              <FindBar
+                ui={p.ui}
+                id="conflict-find"
+                query={query()}
+                setQuery={(next) => query.set(next)}
+                current={searchResult().current ?? -1}
+                total={searchResult().count}
+                caseSensitive={caseSensitive()}
+                setCaseSensitive={(next) => caseSensitive.set(next)}
+                previous={() => editorRef()?.run('findPrevious')}
+                next={() => editorRef()?.run('findNext')}
+                close={() => findOpen.set(false)}
+                focusToken={focusToken()}
+              />
             </View>
-          )}
-          styles={styles()}
-          fontFamily="monospace"
-          fontSize={12}
-          lineHeight={20}
-          style={{ flex: 1 }}
-        />
+          </If>
+          <Editor
+            ref={(ref) => editorRef.set(ref)}
+            value={
+              parsed().status === 'ready'
+                ? (parsed() as Extract<ReturnType<typeof parsed>, { status: 'ready' }>).normalized.contents
+                : ''
+            }
+            language={cleanPath()}
+            search={search()}
+            onSearchChange={(e) => searchResult.set(e.result)}
+            readOnly
+            lineNumbers
+            folding={false}
+            indentGuides={false}
+            activeLine={false}
+            scrollBeyondLastLine={false}
+            highlighting={false}
+            decorations={decorations()}
+            blocks={blocks()}
+            renderBlock={(block) => (
+              <View
+                class="gap-1 px-2 flex-row items-center"
+                style={{
+                  height: 30,
+                  backgroundColor: token('card'),
+                  borderTopWidth: 1,
+                  borderBottomWidth: 1,
+                  borderColor: token('border')
+                }}
+              >
+                <Each of={CHOICES} key={(item) => item.choice}>
+                  {(item) => (
+                    <Action
+                      id={`${block.id}-${item().choice}`}
+                      compact
+                      disabled={!!p.disabled}
+                      label={p.ui.t(item().labelKey)}
+                      onPress={() => applyChoice(block.id, item().choice)}
+                    />
+                  )}
+                </Each>
+              </View>
+            )}
+            styles={styles()}
+            fontFamily="monospace"
+            fontSize={12}
+            lineHeight={20}
+            style={{ flex: 1 }}
+          />
+        </View>
       </If>
     </View>
   )

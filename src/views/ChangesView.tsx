@@ -1361,7 +1361,7 @@ function LocalDiff(p: {
             />
             <View class="flex-1" onContextMenu={(e) => p.menu(e.pagePosition, undefined, current().file)}>
               <View class="gap-1.5 flex-row items-center">
-                <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1 }}>
+                <Text class="text-foreground text-xs font-semibold" style={{ numberOfLines: 1, userSelect: 'text' }}>
                   {pathName(current().path)}
                 </Text>
                 <If when={desk.locks().get(current().path)}>
@@ -1373,7 +1373,8 @@ function LocalDiff(p: {
                   fontSize: 10,
                   color: token('muted-foreground'),
                   numberOfLines: 1,
-                  textOverflow: 'ellipsis-start'
+                  textOverflow: 'ellipsis-start',
+                  userSelect: 'text'
                 }}
               >
                 {current().path +
@@ -1390,6 +1391,21 @@ function LocalDiff(p: {
                   <Text style={{ fontSize: 10, color: token('plusInk') }}>{'+' + v().additions}</Text>
                   <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + v().deletions}</Text>
                 </View>
+              )}
+            </If>
+            <If when={desk.activePreviewFind()}>
+              {(finder) => (
+                <Tool
+                  id="preview-find"
+                  icon="search"
+                  size={13}
+                  width={24}
+                  height={24}
+                  outline
+                  selected={finder().isOpen()}
+                  label={t('findInPreview')}
+                  onPress={() => finder().open()}
+                />
               )}
             </If>
             <If when={showHunkNav()}>

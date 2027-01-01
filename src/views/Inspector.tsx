@@ -878,6 +878,21 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
                 {current().selection.path}
               </Text>
             </View>
+            <If when={ui.desk.activePreviewFind()}>
+              {(finder) => (
+                <Tool
+                  id="preview-find"
+                  icon="search"
+                  size={13}
+                  width={24}
+                  height={24}
+                  outline
+                  selected={finder().isOpen()}
+                  label={t('findInPreview')}
+                  onPress={() => finder().open()}
+                />
+              )}
+            </If>
             <If when={showHunkNav()}>
               <DiffHunkNavigator ui={ui} handle={navHandle()} />
             </If>

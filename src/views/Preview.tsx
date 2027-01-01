@@ -3,7 +3,10 @@ import {
   DataTable,
   DiffView,
   Slider,
+  type DataTableCellClass,
   type DataTableColumn,
+  type DataTableRef,
+  type DiffDecoration,
   type DiffHunk,
   type DiffHunkBounds,
   type DiffStats,
@@ -11,23 +14,34 @@ import {
 } from 'nsh/base'
 
 import { buildDiffViewStyles, spansToDiffDecorations } from '../app/colorSchemes'
-import { DEFAULT_AUDIO_VOLUME, failure } from '../app/desk'
+import { DEFAULT_AUDIO_VOLUME, failure, type PreviewFindHandle } from '../app/desk'
 import type { AssetData, NativeHighlightOutput } from '../services/lore/nativeGateway'
 import {
   SupersededTaskError,
   buildDiffOverviewMarkRects,
+  buildFullFileUnifiedSearchLines,
+  buildSideSearchLines,
   computeDiffOverviewMarks,
   computeDiffOverviewViewport,
   computeScrollOffsetForMark,
   computeScrollOffsetForThumbTop,
+  extractPatchHeaderPath,
   formatBytes,
   hitTestDiffOverviewMark,
   normalizePatchPath,
   parseCsvPreview,
+  parsePatchSearchLines,
+  pickVisibleSearchIndices,
   resolveAdjacentDiffMark,
-  resolveCurrentDiffMarkOrdinal
+  resolveCurrentDiffMarkOrdinal,
+  searchCsvCells,
+  searchDiffLines,
+  stepSearchIndex,
+  type DiffSearchMatch,
+  type DiffSearchResult
 } from '../shared/portable'
 import type { StructuredAssetPreview as StructuredAssetPreviewData } from '../types'
+import { FIND_CURRENT_MATCH_BG, FIND_MATCH_BG, FindBar } from '../ui/FindBar'
 import { Icon, Tool } from '../ui/Surface'
 import { Action, Hint, Note, type Label, type UI } from '../ui/ui'
 
@@ -618,32 +632,187 @@ function AudioPreview(p: { ui: UI; src: string; mime?: string; fileName?: string
   )
 }
 
+interface CsvFindControl {
+  open: () => boolean
+  close: () => void
+  focusToken: () => number
+  sideLabel?: string
+  onFocus?: () => void
+  testID: string
+  compact?: boolean
+  registerNav?: (nav: { next: () => void; previous: () => void } | null) => void
+}
+
 /** 原生双向虚拟化 CSV 预览表格，对齐 Tauri `CsvTablePreview`。 */
-function CsvPreview(p: { ui: UI; csv: string }) {
+function CsvPreview(p: { ui: UI; csv: string; find?: CsvFindControl }) {
+  const tableRef = signal<DataTableRef | null>(null)
+  const query = signal('')
+  const caseSensitive = signal(false)
+  const matchIdx = signal(-1)
+
   const parsed = computed(() => parseCsvPreview(p.csv, 120, 30))
+  const colCount = computed(() => {
+    const content = parsed()
+    if (!content.rows.length) return 0
+    const header = content.rows[0] ?? []
+    return Math.max(header.length, ...content.rows.slice(1).map((r) => r.length))
+  })
+  const rawHeaderCells = computed(() => {
+    const header = parsed().rows[0] ?? []
+    return Array.from({ length: colCount() }, (_, index) => header[index] ?? '')
+  })
+  const bodyMatrix = computed(() => {
+    const content = parsed()
+    const count = colCount()
+    return content.rows.slice(1).map((cells) => Array.from({ length: count }, (_, i) => cells[i] ?? ''))
+  })
+  const bodyRows = computed(() => {
+    const count = colCount()
+    return bodyMatrix().map((cells) => {
+      const record: Record<string, string> = {}
+      for (let i = 0; i < count; i += 1) record[`c${i}`] = cells[i] ?? ''
+      return record
+    })
+  })
+  const findOpen = () => Boolean(p.find?.open())
+  const searchResult = computed(() =>
+    findOpen() && query()
+      ? searchCsvCells(rawHeaderCells(), bodyMatrix(), query(), { caseSensitive: caseSensitive() })
+      : { matches: [], truncated: false }
+  )
+  const activeIdx = computed(() => {
+    const total = searchResult().matches.length
+    if (total === 0) return -1
+    const idx = matchIdx()
+    return idx >= 0 && idx < total ? idx : 0
+  })
+  let lastCsv = p.csv
+  effect(() => {
+    const nextCsv = p.csv
+    if (nextCsv !== lastCsv) {
+      lastCsv = nextCsv
+      queueMicrotask(() => {
+        if (p.csv === nextCsv) matchIdx.set(0)
+      })
+    }
+  })
+  const headerMatchClasses = computed(() => {
+    const map = new Map<number, string>()
+    if (!findOpen()) return map
+    const matches = searchResult().matches
+    if (!matches.length) return map
+    const active = activeIdx()
+    for (const i of pickVisibleSearchIndices(matches.length, active)) {
+      const m = matches[i]!
+      if (m.row !== -1) continue
+      const cls = i === active ? 'bg-amber-500/55' : 'bg-amber-500/25'
+      if (i === active || !map.has(m.col)) map.set(m.col, cls)
+    }
+    return map
+  })
   const columns = computed<DataTableColumn[]>(() => {
     const content = parsed()
     if (!content.rows.length) return []
     const header = content.rows[0] ?? []
-    const colCount = Math.max(header.length, ...content.rows.slice(1).map((r) => r.length))
-    return Array.from({ length: colCount }, (_, index) => ({
-      key: `c${index}`,
-      title: header[index] || p.ui.fmt('status.columnNumber', { number: index + 1 }),
-      width: 140,
-      minWidth: 64
-    }))
-  })
-  const bodyRows = computed(() => {
-    const content = parsed()
-    const colCount = columns().length
-    return content.rows.slice(1).map((cells) => {
-      const record: Record<string, string> = {}
-      for (let i = 0; i < colCount; i += 1) record[`c${i}`] = cells[i] ?? ''
-      return record
+    const headerClasses = headerMatchClasses()
+    return Array.from({ length: colCount() }, (_, index) => {
+      const headerClass = headerClasses.get(index)
+      return {
+        key: `c${index}`,
+        title: header[index] || p.ui.fmt('status.columnNumber', { number: index + 1 }),
+        width: 140,
+        minWidth: 64,
+        ...(headerClass ? { headerClass } : {})
+      }
     })
   })
+  const cellClasses = computed<DataTableCellClass[]>(() => {
+    if (!findOpen()) return []
+    const matches = searchResult().matches
+    if (!matches.length) return []
+    const active = activeIdx()
+    const classes: DataTableCellClass[] = []
+    for (const i of pickVisibleSearchIndices(matches.length, active)) {
+      const m = matches[i]!
+      if (m.row < 0) continue
+      classes.push({
+        row: m.row,
+        column: m.col,
+        class: i === active ? 'bg-amber-500/55' : 'bg-amber-500/25'
+      })
+    }
+    return classes
+  })
+
+  function revealMatch(index: number) {
+    const ref = tableRef()
+    const match = searchResult().matches[index]
+    const col = match ? columns()[match.col] : undefined
+    if (!ref || !match || !col) return
+    if (match.row >= 0) ref.scrollToRow(match.row, false)
+    ref.scrollToColumn(col.key, false)
+  }
+  function step(direction: 'next' | 'previous') {
+    const total = searchResult().matches.length
+    if (total === 0) return
+    const nextIdx = stepSearchIndex(activeIdx(), total, direction)
+    matchIdx.set(nextIdx)
+    revealMatch(nextIdx)
+  }
+  function applyQuery(next: string) {
+    query.set(next)
+    if (!next) {
+      matchIdx.set(-1)
+      return
+    }
+    const total = searchResult().matches.length
+    matchIdx.set(total > 0 ? 0 : -1)
+    if (total > 0) revealMatch(0)
+  }
+  function applyCase(next: boolean) {
+    caseSensitive.set(next)
+    const total = searchResult().matches.length
+    matchIdx.set(total > 0 ? 0 : -1)
+    if (total > 0) revealMatch(0)
+  }
+
+  effect(() => {
+    const register = p.find?.registerNav
+    if (!register) return
+    const nav = {
+      next: () => step('next'),
+      previous: () => step('previous')
+    }
+    register(nav)
+    return () => register(null)
+  })
+
   return (
     <View class="flex-1">
+      <If when={findOpen() && p.find}>
+        {(ctrl) => (
+          <View style={{ borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('panel') }}>
+            <FindBar
+              ui={p.ui}
+              id={ctrl().testID}
+              sideLabel={ctrl().sideLabel}
+              compact={ctrl().compact}
+              query={query()}
+              setQuery={applyQuery}
+              current={activeIdx()}
+              total={searchResult().matches.length}
+              truncated={searchResult().truncated}
+              caseSensitive={caseSensitive()}
+              setCaseSensitive={applyCase}
+              previous={() => step('previous')}
+              next={() => step('next')}
+              close={() => ctrl().close()}
+              focusToken={ctrl().focusToken()}
+              onFocus={() => ctrl().onFocus?.()}
+            />
+          </View>
+        )}
+      </If>
       <If
         when={parsed().rows.length === 0}
         else={
@@ -660,8 +829,10 @@ function CsvPreview(p: { ui: UI; csv: string }) {
               </Text>
             </If>
             <DataTable
+              ref={(ref) => tableRef.set(ref)}
               data={bodyRows()}
               columns={columns()}
+              cellClasses={cellClasses()}
               rowHeader
               stripe
               rowHeight={26}
@@ -809,7 +980,7 @@ function isStructuredPreview(details: unknown): details is StructuredAssetPrevie
   )
 }
 
-function AssetBody(p: { data: AssetData; ui: UI; fileName: string }) {
+function AssetBody(p: { data: AssetData; ui: UI; fileName: string; csvFind?: CsvFindControl }) {
   // 音频与 3D 模型必须按实际 src / model ID keyed 挂载：当工作区刷新生成新的 Rust 模型句柄时，
   // 销毁旧组件触发 releaseModel / AudioPlayer.dispose，避免原生句柄泄漏并确保展示最新版本。
   return (
@@ -824,7 +995,7 @@ function AssetBody(p: { data: AssetData; ui: UI; fileName: string }) {
         {(model) => <ModelPreview ui={p.ui} model={model()} truncated={p.data.truncated} />}
       </Each>
       <If when={p.data.csv !== undefined}>
-        <CsvPreview ui={p.ui} csv={p.data.csv ?? ''} />
+        <CsvPreview ui={p.ui} csv={p.data.csv ?? ''} find={p.csvFind} />
       </If>
       <If when={isStructuredPreview(p.data.details)}>
         <StructuredDetails
@@ -958,6 +1129,7 @@ function AssetSidePane(p: {
   label?: string
   standalone?: boolean
   noRightBorder?: boolean
+  csvFind?: CsvFindControl
 }) {
   const sideKey = computed(() => JSON.stringify([p.pairKey, p.base.side.path, p.base.side.revision ?? '']))
   // 工作区 PDF 刷新后需使页缓存失效，同时保持 sideKey 不变以留住用户当前翻到的页码。
@@ -1039,7 +1211,7 @@ function AssetSidePane(p: {
       <If when={!error() ? data() : null}>
         {(value) => (
           <View class="flex-1">
-            <AssetBody ui={p.ui} data={value()} fileName={fileName()} />
+            <AssetBody ui={p.ui} data={value()} fileName={fileName()} csvFind={p.csvFind} />
             <If when={totalPages() > 1}>
               <View class="gap-1 px-2 py-1 flex-row items-center">
                 <Action
@@ -1184,6 +1356,96 @@ export function AssetComparison(p: {
   )
 
   const snapshot = computed(() => (p.preloaded !== undefined ? p.preloaded : (request.value() ?? null)))
+  const csvFindOpen = signal(false)
+  const csvFocusSide = signal<'before' | 'after'>('after')
+  const beforeCsvFocus = signal(0)
+  const afterCsvFocus = signal(0)
+  let beforeCsvNav: { next: () => void; previous: () => void } | null = null
+  let afterCsvNav: { next: () => void; previous: () => void } | null = null
+
+  const hasBeforeCsv = computed(() => snapshot()?.before?.data?.csv !== undefined)
+  const hasAfterCsv = computed(() => snapshot()?.after?.data?.csv !== undefined)
+  const hasBothCsv = computed(() => hasBeforeCsv() && hasAfterCsv())
+  const hasAnyCsv = computed(() => hasBeforeCsv() || hasAfterCsv())
+
+  effect(() => {
+    const hasAny = hasAnyCsv()
+    const hasBefore = hasBeforeCsv()
+    const hasAfter = hasAfterCsv()
+    if (!hasAny) {
+      queueMicrotask(() => {
+        if (!hasAnyCsv() && csvFindOpen()) csvFindOpen.set(false)
+      })
+      return
+    }
+    if ((!hasBefore && hasAfter) || (hasBefore && !hasAfter)) {
+      const only = hasAfter ? 'after' : 'before'
+      queueMicrotask(() => {
+        if (csvFocusSide() !== only) csvFocusSide.set(only)
+      })
+    }
+    const handle: PreviewFindHandle = {
+      open: (target) => {
+        csvFindOpen.set(true)
+        const preferred =
+          target === 'old'
+            ? hasBeforeCsv()
+              ? 'before'
+              : 'after'
+            : target === 'new'
+              ? hasAfterCsv()
+                ? 'after'
+                : 'before'
+              : hasBothCsv()
+                ? csvFocusSide()
+                : hasAfterCsv()
+                  ? 'after'
+                  : 'before'
+        csvFocusSide.set(preferred)
+        if (preferred === 'before') beforeCsvFocus.update((n) => n + 1)
+        else afterCsvFocus.update((n) => n + 1)
+      },
+      close: () => csvFindOpen.set(false),
+      isOpen: () => csvFindOpen(),
+      findNext: () => (csvFocusSide() === 'before' ? beforeCsvNav?.next() : afterCsvNav?.next()),
+      findPrevious: () => (csvFocusSide() === 'before' ? beforeCsvNav?.previous() : afterCsvNav?.previous())
+    }
+    const unregister = p.ui.desk.registerPreviewFind(handle)
+    return () => unregister()
+  })
+
+  const beforeCsvFind: CsvFindControl = {
+    open: () => csvFindOpen(),
+    close: () => csvFindOpen.set(false),
+    focusToken: () => beforeCsvFocus(),
+    get sideLabel() {
+      return hasBothCsv() ? p.ui.t('findSideBefore') : undefined
+    },
+    get compact() {
+      return hasBothCsv()
+    },
+    onFocus: () => csvFocusSide.set('before'),
+    testID: 'csv-find-old',
+    registerNav: (nav) => {
+      beforeCsvNav = nav
+    }
+  }
+  const afterCsvFind: CsvFindControl = {
+    open: () => csvFindOpen(),
+    close: () => csvFindOpen.set(false),
+    focusToken: () => afterCsvFocus(),
+    get sideLabel() {
+      return hasBothCsv() ? p.ui.t('findSideAfter') : undefined
+    },
+    get compact() {
+      return hasBothCsv()
+    },
+    onFocus: () => csvFocusSide.set('after'),
+    testID: 'csv-find-new',
+    registerNav: (nav) => {
+      afterCsvNav = nav
+    }
+  }
 
   const summarize = (res?: AssetSideResult) => {
     const d = res?.data
@@ -1235,6 +1497,7 @@ export function AssetComparison(p: {
                     base={before()}
                     label={p.ui.word('before')}
                     noRightBorder={!current().after}
+                    csvFind={beforeCsvFind}
                   />
                 )}
               </If>
@@ -1247,6 +1510,7 @@ export function AssetComparison(p: {
                     label={current().standalone ? undefined : p.ui.word('after')}
                     standalone={current().standalone}
                     noRightBorder
+                    csvFind={afterCsvFind}
                   />
                 )}
               </If>
@@ -1330,35 +1594,7 @@ export function DiffHunkNavigator(p: { ui: UI; handle: TextPatchNavigationHandle
  * - 支持展开全文（按需加载真实前后正文，失败时保留部分 patch 视图并提示）；
  * - 启用 `inline="wordAlt"`、`softWrap`、交互式 `renderSeparator` 与 `onStatsChange`。
  */
-/** 剥离 unified diff 头部的可选制表符时间戳（如 `+++ b/file.ts\t2026-...`）。 */
-function stripPatchHeaderField(raw: string): string {
-  const tab = raw.indexOf('\t')
-  return (tab >= 0 ? raw.slice(0, tab) : raw).trim()
-}
-
-/** 从 unified patch 头部同步提取目标文件路径，避免先以 null 渲染一次 decorations 再重算。 */
-function extractPatchHeaderFile(patch: string): string | null {
-  let cursor = 0
-  let lines = 0
-  let fallbackFrom: string | null = null
-  while (cursor < patch.length && lines < 8) {
-    let end = patch.indexOf('\n', cursor)
-    if (end < 0) end = patch.length
-    const line = patch.slice(cursor, end > cursor && patch.charCodeAt(end - 1) === 13 ? end - 1 : end)
-    if (line.startsWith('@@ ')) break
-    if (line.startsWith('--- ')) {
-      const source = stripPatchHeaderField(line.slice(4))
-      if (source && source !== '/dev/null') fallbackFrom = source.replace(/^[ab]\//, '')
-    } else if (line.startsWith('+++ ')) {
-      const target = stripPatchHeaderField(line.slice(4))
-      if (target && target !== '/dev/null') return target.replace(/^[ab]\//, '')
-      if (fallbackFrom) return fallbackFrom
-    }
-    cursor = end + 1
-    lines += 1
-  }
-  return fallbackFrom
-}
+/** 剥离/解码补丁头路径已统一收口到 shared/portable/textSearch.ts 的 `extractPatchHeaderPath`。 */
 
 export function formatExpandFullFileError(ui: UI, err: unknown): string {
   const code = failure(err)
@@ -1535,9 +1771,9 @@ export function TextPatch(p: {
     }
   })
 
-  const headerFileKey = computed(() => (activeFull()?.value ? null : extractPatchHeaderFile(p.patch)))
+  const headerFileKey = computed(() => (activeFull()?.value ? null : extractPatchHeaderPath(p.patch)))
 
-  // 仅当 patch 头部无法直接提取路径时，再异步向 DiffView 询问识别到的 file.path。
+  // 仅当 patch 头部无法直接提取路径时，再异步向 DiffView 询问识别到的 file.path，并先清掉上一文件的旧键。
   effect(() => {
     const ref = diffRef()
     const patchText = p.patch
@@ -1547,6 +1783,7 @@ export function TextPatch(p: {
       if (patchFileKey() !== fallback) patchFileKey.set(fallback)
       return
     }
+    if (patchFileKey() !== null) patchFileKey.set(null)
     let disposed = false
     void ref.files().then((list) => {
       if (!disposed) patchFileKey.set(list[0]?.path ?? null)
@@ -1577,9 +1814,246 @@ export function TextPatch(p: {
     if (state && state.schemeKey === schemeKey() && state.output) return state.output.palette
     return p.ui.gateway.peekThemePalette(p.ui.colorSchemes.activeSchemeId(), p.ui.colorSchemes.resolvedAppearance())
   })
-  const decorations = computed(() =>
-    spansToDiffDecorations(activeHighlight(), activeFull()?.value ? null : (headerFileKey() ?? patchFileKey()))
+  const findOpen = signal(false)
+  const activeFindSide = signal<'old' | 'new'>('new')
+  const oldQuery = signal('')
+  const oldCase = signal(false)
+  const oldMatchIdx = signal(-1)
+  const oldFocusToken = signal(0)
+  const newQuery = signal('')
+  const newCase = signal(false)
+  const newMatchIdx = signal(-1)
+  const newFocusToken = signal(0)
+  const unifiedQuery = signal('')
+  const unifiedCase = signal(false)
+  const unifiedMatchIdx = signal(-1)
+  const unifiedFocusToken = signal(0)
+
+  const EMPTY_DIFF_SEARCH: DiffSearchResult = { matches: [], truncated: false }
+  const parsedPatchSearchLines = computed(() =>
+    !findOpen() || activeFull()?.value ? null : parsePatchSearchLines(p.patch)
   )
+  const oldSearchLines = computed(() => {
+    if (!findOpen() || layoutMode() !== 'split') return []
+    const full = activeFull()?.value
+    return full ? buildSideSearchLines('old', full.oldText) : (parsedPatchSearchLines()?.oldLines ?? [])
+  })
+  const newSearchLines = computed(() => {
+    if (!findOpen() || layoutMode() !== 'split') return []
+    const full = activeFull()?.value
+    return full ? buildSideSearchLines('new', full.newText) : (parsedPatchSearchLines()?.newLines ?? [])
+  })
+  const unifiedSearchLines = computed(() => {
+    if (!findOpen() || layoutMode() !== 'unified') return []
+    const full = activeFull()?.value
+    return full
+      ? buildFullFileUnifiedSearchLines(full.oldText, full.newText, ignoreAnyWhitespace())
+      : (parsedPatchSearchLines()?.unifiedLines ?? [])
+  })
+
+  const oldSearchResult = computed(() =>
+    findOpen() && layoutMode() === 'split' && oldQuery()
+      ? searchDiffLines(oldSearchLines(), oldQuery(), { caseSensitive: oldCase() })
+      : EMPTY_DIFF_SEARCH
+  )
+  const newSearchResult = computed(() =>
+    findOpen() && layoutMode() === 'split' && newQuery()
+      ? searchDiffLines(newSearchLines(), newQuery(), { caseSensitive: newCase() })
+      : EMPTY_DIFF_SEARCH
+  )
+  const unifiedSearchResult = computed(() =>
+    findOpen() && layoutMode() === 'unified' && unifiedQuery()
+      ? searchDiffLines(unifiedSearchLines(), unifiedQuery(), { caseSensitive: unifiedCase() })
+      : EMPTY_DIFF_SEARCH
+  )
+
+  const clampIdx = (idx: number, total: number) => (total === 0 ? -1 : idx >= 0 && idx < total ? idx : 0)
+  const oldActiveIdx = computed(() => clampIdx(oldMatchIdx(), oldSearchResult().matches.length))
+  const newActiveIdx = computed(() => clampIdx(newMatchIdx(), newSearchResult().matches.length))
+  const unifiedActiveIdx = computed(() => clampIdx(unifiedMatchIdx(), unifiedSearchResult().matches.length))
+
+  // 在单栏与双栏之间切换时同步最近编辑的关键字，并重置匹配游标避免落到旧文件/旧布局索引。
+  let lastSearchLayout: 'split' | 'unified' = layoutMode()
+  let lastSearchFileKey = fileKey()
+  let unifiedDirty = false
+  let splitDirty = false
+  effect(() => {
+    const curFile = fileKey()
+    if (curFile !== lastSearchFileKey) {
+      lastSearchFileKey = curFile
+      queueMicrotask(() => {
+        if (fileKey() !== curFile) return
+        oldMatchIdx.set(0)
+        newMatchIdx.set(0)
+        unifiedMatchIdx.set(0)
+      })
+    }
+  })
+  effect(() => {
+    const mode = layoutMode()
+    if (mode === lastSearchLayout) return
+    const prevMode = lastSearchLayout
+    lastSearchLayout = mode
+    if (mode === 'split' && prevMode === 'unified') {
+      if ((unifiedDirty || (!oldQuery() && !newQuery())) && unifiedQuery()) {
+        oldQuery.set(unifiedQuery())
+        newQuery.set(unifiedQuery())
+        oldCase.set(unifiedCase())
+        newCase.set(unifiedCase())
+      }
+      unifiedDirty = false
+      oldMatchIdx.set(0)
+      newMatchIdx.set(0)
+    } else if (mode === 'unified' && prevMode === 'split') {
+      if (splitDirty || !unifiedQuery()) {
+        const preferred = activeFindSide() === 'old' ? oldQuery() : newQuery()
+        const fallback = activeFindSide() === 'old' ? newQuery() : oldQuery()
+        if (preferred) {
+          unifiedQuery.set(preferred)
+          unifiedCase.set(activeFindSide() === 'old' ? oldCase() : newCase())
+        } else if (fallback) {
+          unifiedQuery.set(fallback)
+          unifiedCase.set(activeFindSide() === 'old' ? newCase() : oldCase())
+        }
+      }
+      splitDirty = false
+      unifiedMatchIdx.set(0)
+    }
+  })
+
+  function revealDiffMatch(match: DiffSearchMatch | undefined) {
+    const ref = diffRef()
+    if (!ref || !match) return
+    const path = activeFull()?.value ? undefined : (headerFileKey() ?? patchFileKey() ?? undefined)
+    if (!activeFull()?.value && !path) return
+    ref.revealLine(match.side, match.line, {
+      ...(path ? { path } : {}),
+      vertical: 'center',
+      animated: false
+    })
+  }
+  function stepSide(side: 'old' | 'new', direction: 'next' | 'previous') {
+    const matches = side === 'old' ? oldSearchResult().matches : newSearchResult().matches
+    if (!matches.length) return
+    const current = side === 'old' ? oldActiveIdx() : newActiveIdx()
+    const nextIdx = stepSearchIndex(current, matches.length, direction)
+    if (side === 'old') oldMatchIdx.set(nextIdx)
+    else newMatchIdx.set(nextIdx)
+    revealDiffMatch(matches[nextIdx])
+  }
+  function stepUnified(direction: 'next' | 'previous') {
+    const matches = unifiedSearchResult().matches
+    if (!matches.length) return
+    const nextIdx = stepSearchIndex(unifiedActiveIdx(), matches.length, direction)
+    unifiedMatchIdx.set(nextIdx)
+    revealDiffMatch(matches[nextIdx])
+  }
+  function applyOldQuery(next: string) {
+    splitDirty = true
+    oldQuery.set(next)
+    const matches = oldSearchResult().matches
+    oldMatchIdx.set(next && matches.length ? 0 : -1)
+    if (next && matches.length) revealDiffMatch(matches[0])
+  }
+  function applyNewQuery(next: string) {
+    splitDirty = true
+    newQuery.set(next)
+    const matches = newSearchResult().matches
+    newMatchIdx.set(next && matches.length ? 0 : -1)
+    if (next && matches.length) revealDiffMatch(matches[0])
+  }
+  function applyUnifiedQuery(next: string) {
+    unifiedDirty = true
+    unifiedQuery.set(next)
+    const matches = unifiedSearchResult().matches
+    unifiedMatchIdx.set(next && matches.length ? 0 : -1)
+    if (next && matches.length) revealDiffMatch(matches[0])
+  }
+  function applyOldCase(next: boolean) {
+    splitDirty = true
+    oldCase.set(next)
+    const matches = oldSearchResult().matches
+    oldMatchIdx.set(matches.length ? 0 : -1)
+    if (matches.length) revealDiffMatch(matches[0])
+  }
+  function applyNewCase(next: boolean) {
+    splitDirty = true
+    newCase.set(next)
+    const matches = newSearchResult().matches
+    newMatchIdx.set(matches.length ? 0 : -1)
+    if (matches.length) revealDiffMatch(matches[0])
+  }
+  function applyUnifiedCase(next: boolean) {
+    unifiedDirty = true
+    unifiedCase.set(next)
+    const matches = unifiedSearchResult().matches
+    unifiedMatchIdx.set(matches.length ? 0 : -1)
+    if (matches.length) revealDiffMatch(matches[0])
+  }
+
+  const hasDiffContent = computed(() => !waitingForFull() && Boolean(p.patch || activeFull()?.value))
+  effect(() => {
+    if (!hasDiffContent()) return
+    const handle: PreviewFindHandle = {
+      open: (target) => {
+        findOpen.set(true)
+        if (layoutMode() === 'split') {
+          const side = target ?? activeFindSide()
+          activeFindSide.set(side)
+          if (side === 'old') oldFocusToken.update((n) => n + 1)
+          else newFocusToken.update((n) => n + 1)
+        } else {
+          unifiedFocusToken.update((n) => n + 1)
+        }
+      },
+      close: () => findOpen.set(false),
+      isOpen: () => findOpen(),
+      findNext: () => {
+        if (layoutMode() === 'split') stepSide(activeFindSide(), 'next')
+        else stepUnified('next')
+      },
+      findPrevious: () => {
+        if (layoutMode() === 'split') stepSide(activeFindSide(), 'previous')
+        else stepUnified('previous')
+      }
+    }
+    const unregister = p.ui.desk.registerPreviewFind(handle)
+    return () => unregister()
+  })
+
+  const searchDecorations = computed<DiffDecoration[]>(() => {
+    if (!findOpen()) return []
+    const patchPath = activeFull()?.value ? null : (headerFileKey() ?? patchFileKey())
+    const out: DiffDecoration[] = []
+    const pushFor = (matches: readonly DiffSearchMatch[], activeIdx: number) => {
+      if (!matches.length) return
+      for (const i of pickVisibleSearchIndices(matches.length, activeIdx)) {
+        const m = matches[i]!
+        const entry: DiffDecoration = {
+          side: m.side,
+          range: { start: { line: m.line, column: m.startCol }, end: { line: m.line, column: m.endCol } },
+          style: { backgroundColor: i === activeIdx ? FIND_CURRENT_MATCH_BG : FIND_MATCH_BG }
+        }
+        if (patchPath) entry.path = patchPath
+        out.push(entry)
+      }
+    }
+    if (layoutMode() === 'split') {
+      pushFor(oldSearchResult().matches, oldActiveIdx())
+      pushFor(newSearchResult().matches, newActiveIdx())
+    } else {
+      pushFor(unifiedSearchResult().matches, unifiedActiveIdx())
+    }
+    return out
+  })
+  const decorations = computed(() => {
+    const base = spansToDiffDecorations(
+      activeHighlight(),
+      activeFull()?.value ? null : (headerFileKey() ?? patchFileKey())
+    )
+    const search = searchDecorations()
+    return search.length ? [...base, ...search] : base
+  })
   const styles = computed(() => buildDiffViewStyles(activePalette()))
 
   const overviewContentKey = computed(() => {
@@ -1984,255 +2458,327 @@ export function TextPatch(p: {
           when={p.patch || activeFull()?.value}
           else={p.patchLoading ? <View class="flex-1" /> : <Note text={p.ui.word('noDiff')} />}
         >
-          <View class="flex-1" style={{ position: 'relative' }}>
-            <DiffView
-              ref={(ref) => diffRef.set(ref)}
-              testID="text-diff"
-              oldValue={activeFull()?.value?.oldText}
-              newValue={activeFull()?.value?.newText}
-              patch={activeFull()?.value ? undefined : p.patch}
-              expandAll={!!activeFull()?.value}
-              contextLines={contextLines()}
-              ignoreWhitespace={ignoreAnyWhitespace()}
-              indicators="bars"
-              inline="wordAlt"
-              softWrap
-              highlighting={false}
-              decorations={decorations()}
-              language={cleanPath()}
-              fontFamily="monospace"
-              contentInset={{ top: 7, right: showOverviewRuler() ? 14 : 0 }}
-              styles={styles()}
-              renderSeparator={(sep) => (
-                <View
-                  role="button"
-                  focusable
-                  onPress={() => diffRef()?.expand(sep.gap, 'all')}
-                  class="gap-2 px-3 flex-row items-center"
-                  style={{
-                    height: 24,
-                    backgroundColor: token('subtle'),
-                    borderTopWidth: 1,
-                    borderBottomWidth: 1,
-                    borderColor: token('lineSoft')
-                  }}
-                  hoverStyle={{ backgroundColor: token('hover') }}
-                >
-                  <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
-                    {sep.lines > 0 ? p.ui.fmt('status.diffUnmodifiedLines', { count: sep.lines }) : sep.header || '⋯'}
-                  </Text>
-                  <If when={sep.lines > 0}>
-                    <Text style={{ fontSize: 10, color: token('brand') }}>{p.ui.t('diffExpandAll')}</Text>
-                  </If>
-                </View>
-              )}
-              onStatsChange={(e) => {
-                diffStats.set(e.stats)
-                p.onStats?.({ additions: e.stats.added, deletions: e.stats.deleted })
-                refreshHunks()
-              }}
-              onScroll={(e) => {
-                const prev = layoutMetrics()
-                if (
-                  Math.abs(prev.contentHeight - e.contentSize.height) >= 0.5 ||
-                  Math.abs(prev.viewportHeight - e.size.height) >= 0.5
-                ) {
-                  layoutMetrics.set({
-                    contentHeight: e.contentSize.height,
-                    viewportHeight: e.size.height
-                  })
+          <View class="flex-1">
+            <If when={findOpen()}>
+              <If
+                when={layoutMode() === 'split'}
+                else={
+                  <View style={{ borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('panel') }}>
+                    <FindBar
+                      ui={p.ui}
+                      id="diff-find"
+                      query={unifiedQuery()}
+                      setQuery={applyUnifiedQuery}
+                      current={unifiedActiveIdx()}
+                      total={unifiedSearchResult().matches.length}
+                      truncated={unifiedSearchResult().truncated}
+                      caseSensitive={unifiedCase()}
+                      setCaseSensitive={applyUnifiedCase}
+                      previous={() => stepUnified('previous')}
+                      next={() => stepUnified('next')}
+                      close={() => findOpen.set(false)}
+                      focusToken={unifiedFocusToken()}
+                    />
+                  </View>
                 }
-                // 拖拽期间由局部 dragThumbTop 独占滑块位置，避免异步 onScroll 回声触发二次计算。
-                if (!isDraggingRuler() && Math.abs(scrollY() - e.offset.y) >= 0.5) {
-                  scrollY.set(e.offset.y)
-                }
-              }}
-              onHunkBoundsChange={(e) => {
-                hunkBounds.set(e.hunkBounds)
-                const currentHunks = hunks()
-                if (hunksStale || e.hunkBounds.length !== currentHunks.length) {
-                  refreshHunks()
-                }
-              }}
-              layout={layoutMode()}
-              lineNumbers
-              fontSize={12}
-              lineHeight={20}
-              style={{ flex: 1 }}
-            />
-            <If when={showOverviewRuler()}>
-              {/* 差异概览标尺覆盖 DiffView 右侧 14px 默认滚动条轨道（配合 contentInset.right 避让正文）；
-                  静态差异格子 Canvas 在下，移动中的视口滑块 View 在上，滚动/拖拽期间零 Canvas 重绘且滑块不被大片变更遮挡。 */}
-              <View
-                testID="diff-overview-ruler"
-                accessibilityLabel={p.ui.t('diffOverviewRuler')}
-                tooltip={isDraggingRuler() ? undefined : <Hint text={overviewTooltip()} />}
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  bottom: 0,
-                  right: 0,
-                  width: 14,
-                  zIndex: 2,
-                  backgroundColor: overviewPalette().trackBg,
-                  borderLeftWidth: 1,
-                  borderColor: token('lineSoft')
-                }}
-                onLayout={(e) => {
-                  const nextHeight = e.bounds.size.height
-                  if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
-                }}
-                onStartShouldSetResponder={() => true}
-                onResponderTerminationRequest={() => false}
-                onResponderGrant={(e) => {
-                  startRulerDrag(e.locationY, e.pageY)
-                  return true
-                }}
-                onResponderMove={(e) => {
-                  moveRulerDrag(e.pageY)
-                }}
-                onResponderRelease={() => finishRulerDrag()}
-                onResponderTerminate={() => finishRulerDrag()}
-                onMouseMove={(e) => {
-                  if (isDraggingRuler()) return
-                  const key = overviewContentKey()
-                  const y = Math.round(e.position.y)
-                  const prev = hoveredRuler()
-                  if (prev && prev.key === key && prev.y === y) return
-                  hoveredRuler.set({ key, y })
-                }}
-                onMouseLeave={() => {
-                  hoveredRuler.set(null)
-                }}
-                onWheel={(e) => {
-                  if (isDraggingRuler()) return
-                  const ref = diffRef()
-                  const metrics = layoutMetrics()
-                  const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
-                  if (!ref || maxScroll <= 0) return
-                  const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
-                  const nextY = Math.max(0, Math.min(maxScroll, scrollY() + delta))
-                  scrollY.set(nextY)
-                  ref.setScrollOffset({ x: 0, y: nextY })
-                }}
               >
-                <Canvas
+                <View
+                  class="flex-row items-center"
+                  style={{ borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('panel') }}
+                >
+                  <View class="flex-1" style={{ minWidth: 0, borderRightWidth: 1, borderColor: token('border') }}>
+                    <FindBar
+                      ui={p.ui}
+                      id="diff-find-old"
+                      sideLabel={p.ui.t('findSideBefore')}
+                      compact
+                      query={oldQuery()}
+                      setQuery={applyOldQuery}
+                      current={oldActiveIdx()}
+                      total={oldSearchResult().matches.length}
+                      truncated={oldSearchResult().truncated}
+                      caseSensitive={oldCase()}
+                      setCaseSensitive={applyOldCase}
+                      previous={() => stepSide('old', 'previous')}
+                      next={() => stepSide('old', 'next')}
+                      close={() => findOpen.set(false)}
+                      focusToken={oldFocusToken()}
+                      onFocus={() => activeFindSide.set('old')}
+                    />
+                  </View>
+                  <View class="flex-1" style={{ minWidth: 0 }}>
+                    <FindBar
+                      ui={p.ui}
+                      id="diff-find-new"
+                      sideLabel={p.ui.t('findSideAfter')}
+                      compact
+                      query={newQuery()}
+                      setQuery={applyNewQuery}
+                      current={newActiveIdx()}
+                      total={newSearchResult().matches.length}
+                      truncated={newSearchResult().truncated}
+                      caseSensitive={newCase()}
+                      setCaseSensitive={applyNewCase}
+                      previous={() => stepSide('new', 'previous')}
+                      next={() => stepSide('new', 'next')}
+                      close={() => findOpen.set(false)}
+                      focusToken={newFocusToken()}
+                      onFocus={() => activeFindSide.set('new')}
+                    />
+                  </View>
+                </View>
+              </If>
+            </If>
+            <View class="flex-1" style={{ position: 'relative' }}>
+              <DiffView
+                ref={(ref) => diffRef.set(ref)}
+                testID="text-diff"
+                oldValue={activeFull()?.value?.oldText}
+                newValue={activeFull()?.value?.newText}
+                patch={activeFull()?.value ? undefined : p.patch}
+                expandAll={!!activeFull()?.value}
+                contextLines={contextLines()}
+                ignoreWhitespace={ignoreAnyWhitespace()}
+                indicators="bars"
+                inline="wordAlt"
+                softWrap
+                highlighting={false}
+                decorations={decorations()}
+                language={cleanPath()}
+                fontFamily="monospace"
+                contentInset={{ top: 7, right: showOverviewRuler() ? 14 : 0 }}
+                styles={styles()}
+                renderSeparator={(sep) => (
+                  <View
+                    role="button"
+                    focusable
+                    onPress={() => diffRef()?.expand(sep.gap, 'all')}
+                    class="gap-2 px-3 flex-row items-center"
+                    style={{
+                      height: 24,
+                      backgroundColor: token('subtle'),
+                      borderTopWidth: 1,
+                      borderBottomWidth: 1,
+                      borderColor: token('lineSoft')
+                    }}
+                    hoverStyle={{ backgroundColor: token('hover') }}
+                  >
+                    <Text style={{ fontSize: 11, color: token('muted-foreground'), fontFamily: 'monospace' }}>
+                      {sep.lines > 0 ? p.ui.fmt('status.diffUnmodifiedLines', { count: sep.lines }) : sep.header || '⋯'}
+                    </Text>
+                    <If when={sep.lines > 0}>
+                      <Text style={{ fontSize: 10, color: token('brand') }}>{p.ui.t('diffExpandAll')}</Text>
+                    </If>
+                  </View>
+                )}
+                onStatsChange={(e) => {
+                  diffStats.set(e.stats)
+                  p.onStats?.({ additions: e.stats.added, deletions: e.stats.deleted })
+                  refreshHunks()
+                }}
+                onScroll={(e) => {
+                  const prev = layoutMetrics()
+                  if (
+                    Math.abs(prev.contentHeight - e.contentSize.height) >= 0.5 ||
+                    Math.abs(prev.viewportHeight - e.size.height) >= 0.5
+                  ) {
+                    layoutMetrics.set({
+                      contentHeight: e.contentSize.height,
+                      viewportHeight: e.size.height
+                    })
+                  }
+                  // 拖拽期间由局部 dragThumbTop 独占滑块位置，避免异步 onScroll 回声触发二次计算。
+                  if (!isDraggingRuler() && Math.abs(scrollY() - e.offset.y) >= 0.5) {
+                    scrollY.set(e.offset.y)
+                  }
+                }}
+                onHunkBoundsChange={(e) => {
+                  hunkBounds.set(e.hunkBounds)
+                  const currentHunks = hunks()
+                  if (hunksStale || e.hunkBounds.length !== currentHunks.length) {
+                    refreshHunks()
+                  }
+                }}
+                layout={layoutMode()}
+                lineNumbers
+                fontSize={12}
+                lineHeight={20}
+                style={{ flex: 1 }}
+              />
+              <If when={showOverviewRuler()}>
+                {/* 差异概览标尺覆盖 DiffView 右侧 14px 默认滚动条轨道（配合 contentInset.right 避让正文）；
+                    静态差异格子 Canvas 在下，移动中的视口滑块 View 在上，滚动/拖拽期间零 Canvas 重绘且滑块不被大片变更遮挡。 */}
+                <View
+                  testID="diff-overview-ruler"
+                  accessibilityLabel={p.ui.t('diffOverviewRuler')}
+                  tooltip={isDraggingRuler() ? undefined : <Hint text={overviewTooltip()} />}
                   style={{
                     position: 'absolute',
                     top: 0,
                     bottom: 0,
-                    left: 0,
                     right: 0,
-                    pointerEvents: 'none'
+                    width: 14,
+                    zIndex: 2,
+                    backgroundColor: overviewPalette().trackBg,
+                    borderLeftWidth: 1,
+                    borderColor: token('lineSoft')
                   }}
-                  draw={(cx, size) => {
-                    if (size.width <= 0 || size.height <= 0) return
-                    const marks = overviewMarks()
-                    const palette = overviewPalette()
-                    const layout = layoutMode()
-                    const activeHover = hoveredMark()
-                    const currentActive = activeHunkIndex()
-
-                    if (marks.length > 200) {
-                      // 超大差异存在数百个差异块时按像素行合并同色区间，避免单帧执行上千次重叠 fillRect。
-                      const rows = Math.max(1, Math.ceil(size.height))
-                      const mask = new Uint8Array(rows)
-                      for (const mark of marks) {
-                        const bit = mark.kind === 'added' ? 1 : mark.kind === 'deleted' ? 2 : 3
-                        const y0 = Math.max(0, Math.min(rows - 1, Math.floor(mark.top)))
-                        const y1 = Math.max(y0 + 1, Math.min(rows, Math.ceil(mark.top + mark.height)))
-                        for (let y = y0; y < y1; y += 1) mask[y] |= bit
-                      }
-                      const innerWidth = Math.max(2, size.width - 4)
-                      const gap = innerWidth >= 5 ? 1 : 0
-                      const leftWidth = Math.max(1, Math.floor((innerWidth - gap) / 2))
-                      const rightWidth = Math.max(1, innerWidth - gap - leftWidth)
-                      cx.globalAlpha = 0.72
-                      for (let y = 0; y < rows;) {
-                        const bits = mask[y]
-                        if (bits === 0) {
-                          y += 1
-                          continue
-                        }
-                        let end = y + 1
-                        while (end < rows && mask[end] === bits) end += 1
-                        const h = end - y
-                        if (bits === 3) {
-                          if (layout === 'unified' && h >= 6) {
-                            const topH = Math.floor(h / 2)
-                            cx.fillStyle = palette.deleted
-                            cx.fillRect(2, y, innerWidth, topH)
-                            cx.fillStyle = palette.added
-                            cx.fillRect(2, y + topH, innerWidth, h - topH)
-                          } else {
-                            // 紧凑区间与 split 模式均采用左右分列（左红删、右绿增），避免 h=1 时向下越界 1px。
-                            cx.fillStyle = palette.deleted
-                            cx.fillRect(2, y, leftWidth, h)
-                            cx.fillStyle = palette.added
-                            cx.fillRect(2 + leftWidth + gap, y, rightWidth, h)
-                          }
-                        } else {
-                          cx.fillStyle = bits === 1 ? palette.added : palette.deleted
-                          cx.fillRect(2, y, innerWidth, h)
-                        }
-                        y = end
-                      }
-                      for (const focus of [
-                        activeHover ? { mark: activeHover, alpha: 0.22 } : null,
-                        currentActive !== null
-                          ? (() => {
-                              const found = marks.find((m) => m.index === currentActive)
-                              return found && found.index !== activeHover?.index ? { mark: found, alpha: 0.14 } : null
-                            })()
-                          : null
-                      ]) {
-                        if (!focus) continue
-                        cx.globalAlpha = focus.alpha
-                        cx.fillStyle = token('foreground')
-                        cx.fillRect(0, Math.max(0, focus.mark.top - 1), size.width, focus.mark.height + 2)
-                      }
-                      cx.globalAlpha = 1
-                      return
-                    }
-
-                    for (const mark of marks) {
-                      const isHovered = activeHover?.index === mark.index
-                      const isActive = currentActive === mark.index
-                      if (isHovered || isActive) {
-                        cx.globalAlpha = isHovered ? 0.22 : 0.14
-                        cx.fillStyle = token('foreground')
-                        cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
-                      }
-                      cx.globalAlpha = isHovered || isActive ? 0.92 : 0.72
-                      const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
-                      for (const rect of rects) {
-                        cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
-                        cx.fillRect(rect.x, rect.y, rect.width, rect.height)
-                      }
-                    }
-                    cx.globalAlpha = 1
+                  onLayout={(e) => {
+                    const nextHeight = e.bounds.size.height
+                    if (nextHeight > 0 && nextHeight !== rulerHeight()) rulerHeight.set(nextHeight)
                   }}
-                />
-                <If when={overviewViewport().scrollable}>
-                  <View
+                  onStartShouldSetResponder={() => true}
+                  onResponderTerminationRequest={() => false}
+                  onResponderGrant={(e) => {
+                    startRulerDrag(e.locationY, e.pageY)
+                    return true
+                  }}
+                  onResponderMove={(e) => {
+                    moveRulerDrag(e.pageY)
+                  }}
+                  onResponderRelease={() => finishRulerDrag()}
+                  onResponderTerminate={() => finishRulerDrag()}
+                  onMouseMove={(e) => {
+                    if (isDraggingRuler()) return
+                    const key = overviewContentKey()
+                    const y = Math.round(e.position.y)
+                    const prev = hoveredRuler()
+                    if (prev && prev.key === key && prev.y === y) return
+                    hoveredRuler.set({ key, y })
+                  }}
+                  onMouseLeave={() => {
+                    hoveredRuler.set(null)
+                  }}
+                  onWheel={(e) => {
+                    if (isDraggingRuler()) return
+                    const ref = diffRef()
+                    const metrics = layoutMetrics()
+                    const maxScroll = Math.max(0, metrics.contentHeight - metrics.viewportHeight)
+                    if (!ref || maxScroll <= 0) return
+                    const delta = e.deltaMode === 'lines' ? e.delta.y * 20 : e.delta.y
+                    const nextY = Math.max(0, Math.min(maxScroll, scrollY() + delta))
+                    scrollY.set(nextY)
+                    ref.setScrollOffset({ x: 0, y: nextY })
+                  }}
+                >
+                  <Canvas
                     style={{
                       position: 'absolute',
-                      left: 1,
-                      right: 1,
-                      top: overviewViewport().top,
-                      height: overviewViewport().height,
-                      borderRadius: 2,
-                      backgroundColor:
-                        token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? '48' : '2e'),
-                      borderWidth: 1,
-                      borderColor:
-                        token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? 'c0' : '80'),
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      right: 0,
                       pointerEvents: 'none'
                     }}
+                    draw={(cx, size) => {
+                      if (size.width <= 0 || size.height <= 0) return
+                      const marks = overviewMarks()
+                      const palette = overviewPalette()
+                      const layout = layoutMode()
+                      const activeHover = hoveredMark()
+                      const currentActive = activeHunkIndex()
+
+                      if (marks.length > 200) {
+                        // 超大差异存在数百个差异块时按像素行合并同色区间，避免单帧执行上千次重叠 fillRect。
+                        const rows = Math.max(1, Math.ceil(size.height))
+                        const mask = new Uint8Array(rows)
+                        for (const mark of marks) {
+                          const bit = mark.kind === 'added' ? 1 : mark.kind === 'deleted' ? 2 : 3
+                          const y0 = Math.max(0, Math.min(rows - 1, Math.floor(mark.top)))
+                          const y1 = Math.max(y0 + 1, Math.min(rows, Math.ceil(mark.top + mark.height)))
+                          for (let y = y0; y < y1; y += 1) mask[y] |= bit
+                        }
+                        const innerWidth = Math.max(2, size.width - 4)
+                        const gap = innerWidth >= 5 ? 1 : 0
+                        const leftWidth = Math.max(1, Math.floor((innerWidth - gap) / 2))
+                        const rightWidth = Math.max(1, innerWidth - gap - leftWidth)
+                        cx.globalAlpha = 0.72
+                        for (let y = 0; y < rows;) {
+                          const bits = mask[y]
+                          if (bits === 0) {
+                            y += 1
+                            continue
+                          }
+                          let end = y + 1
+                          while (end < rows && mask[end] === bits) end += 1
+                          const h = end - y
+                          if (bits === 3) {
+                            if (layout === 'unified' && h >= 6) {
+                              const topH = Math.floor(h / 2)
+                              cx.fillStyle = palette.deleted
+                              cx.fillRect(2, y, innerWidth, topH)
+                              cx.fillStyle = palette.added
+                              cx.fillRect(2, y + topH, innerWidth, h - topH)
+                            } else {
+                              // 紧凑区间与 split 模式均采用左右分列（左红删、右绿增），避免 h=1 时向下越界 1px。
+                              cx.fillStyle = palette.deleted
+                              cx.fillRect(2, y, leftWidth, h)
+                              cx.fillStyle = palette.added
+                              cx.fillRect(2 + leftWidth + gap, y, rightWidth, h)
+                            }
+                          } else {
+                            cx.fillStyle = bits === 1 ? palette.added : palette.deleted
+                            cx.fillRect(2, y, innerWidth, h)
+                          }
+                          y = end
+                        }
+                        for (const focus of [
+                          activeHover ? { mark: activeHover, alpha: 0.22 } : null,
+                          currentActive !== null
+                            ? (() => {
+                                const found = marks.find((m) => m.index === currentActive)
+                                return found && found.index !== activeHover?.index ? { mark: found, alpha: 0.14 } : null
+                              })()
+                            : null
+                        ]) {
+                          if (!focus) continue
+                          cx.globalAlpha = focus.alpha
+                          cx.fillStyle = token('foreground')
+                          cx.fillRect(0, Math.max(0, focus.mark.top - 1), size.width, focus.mark.height + 2)
+                        }
+                        cx.globalAlpha = 1
+                        return
+                      }
+
+                      for (const mark of marks) {
+                        const isHovered = activeHover?.index === mark.index
+                        const isActive = currentActive === mark.index
+                        if (isHovered || isActive) {
+                          cx.globalAlpha = isHovered ? 0.22 : 0.14
+                          cx.fillStyle = token('foreground')
+                          cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
+                        }
+                        cx.globalAlpha = isHovered || isActive ? 0.92 : 0.72
+                        const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
+                        for (const rect of rects) {
+                          cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
+                          cx.fillRect(rect.x, rect.y, rect.width, rect.height)
+                        }
+                      }
+                      cx.globalAlpha = 1
+                    }}
                   />
-                </If>
-              </View>
-            </If>
+                  <If when={overviewViewport().scrollable}>
+                    <View
+                      style={{
+                        position: 'absolute',
+                        left: 1,
+                        right: 1,
+                        top: overviewViewport().top,
+                        height: overviewViewport().height,
+                        borderRadius: 2,
+                        backgroundColor:
+                          token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? '48' : '2e'),
+                        borderWidth: 1,
+                        borderColor:
+                          token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? 'c0' : '80'),
+                        pointerEvents: 'none'
+                      }}
+                    />
+                  </If>
+                </View>
+              </If>
+            </View>
           </View>
         </If>
       </If>

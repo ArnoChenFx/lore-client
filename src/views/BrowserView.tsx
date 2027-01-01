@@ -12,9 +12,9 @@ import {
   type ScrollRef,
   type ViewRef
 } from 'nsh'
-import { TextView } from 'nsh/base'
+import { TextView, type TextViewRange, type TextViewRef } from 'nsh/base'
 
-import { failure, type MenuAnchor } from '../app/desk'
+import { failure, type MenuAnchor, type PreviewFindHandle } from '../app/desk'
 import { Split, Reveal } from '../app/Workspace'
 import {
   collectDirectoriesWithChanges,
@@ -27,8 +27,15 @@ import {
   type WorkspaceFileNode,
   type WorkspaceTrackedIndex
 } from '../features/workspace-files/workspaceFilesModel'
-import { SupersededTaskError, binaryPreviewKind, formatBytes } from '../shared/portable'
+import {
+  SupersededTaskError,
+  binaryPreviewKind,
+  findTextRangesResult,
+  formatBytes,
+  stepSearchIndex
+} from '../shared/portable'
 import type { ChangeFile, NativeReaderFile, WorkspaceDirectoryEntry } from '../types'
+import { FindBar } from '../ui/FindBar'
 import { Icon, Tool, Filter, Badge, LockBadge, type Glyph, type Tone } from '../ui/Surface'
 import { Action, Hint, Note, type UI } from '../ui/ui'
 import { CodeView } from './CodeView'
@@ -67,6 +74,153 @@ function sameDirectoryMap(
   }
   return true
 }
+
+/** 可搜索的 Markdown 渲染预览，复用 NSH `TextView.parse` / `plainText` / `searchMatches` / `revealRange`。 */
+function MarkdownPreview(p: {
+  ui: UI
+  filePath: string
+  content: string
+  onScrollRef: (ref: ScrollRef | null) => void
+}) {
+  const textViewRef = signal<TextViewRef | null>(null)
+  const findOpen = signal(false)
+  const query = signal('')
+  const caseSensitive = signal(false)
+  const matchIdx = signal(-1)
+  const focusToken = signal(0)
+
+  const parsedDoc = computed(() => TextView.parse(p.content))
+  const plainText = computed(() => (findOpen() ? TextView.plainText(parsedDoc()) : ''))
+  const searchResult = computed(() =>
+    findOpen() && query()
+      ? findTextRangesResult(plainText(), query(), { caseSensitive: caseSensitive() })
+      : { ranges: [] as TextViewRange[], truncated: false }
+  )
+  const matches = computed<TextViewRange[]>(() => searchResult().ranges)
+  const activeIdx = computed(() => {
+    const total = matches().length
+    if (total === 0) return -1
+    const idx = matchIdx()
+    return idx >= 0 && idx < total ? idx : 0
+  })
+
+  let lastFilePath = p.filePath
+  effect(() => {
+    const nextPath = p.filePath
+    if (nextPath !== lastFilePath) {
+      lastFilePath = nextPath
+      queueMicrotask(() => {
+        if (p.filePath === nextPath) matchIdx.set(0)
+      })
+    }
+  })
+
+  function reveal(index: number) {
+    const ref = textViewRef()
+    const range = matches()[index]
+    if (!ref || !range) return
+    ref.revealRange(range)
+  }
+  function step(direction: 'next' | 'previous') {
+    const total = matches().length
+    if (total === 0) return
+    const nextIdx = stepSearchIndex(activeIdx(), total, direction)
+    matchIdx.set(nextIdx)
+    reveal(nextIdx)
+  }
+  function applyQuery(next: string) {
+    query.set(next)
+    const total = matches().length
+    matchIdx.set(next && total > 0 ? 0 : -1)
+    if (next && total > 0) reveal(0)
+  }
+  function applyCase(next: boolean) {
+    caseSensitive.set(next)
+    const total = matches().length
+    matchIdx.set(total > 0 ? 0 : -1)
+    if (total > 0) reveal(0)
+  }
+
+  effect(() => {
+    const handle: PreviewFindHandle = {
+      open: () => {
+        findOpen.set(true)
+        focusToken.update((n) => n + 1)
+      },
+      close: () => findOpen.set(false),
+      isOpen: () => findOpen(),
+      findNext: () => step('next'),
+      findPrevious: () => step('previous')
+    }
+    const unregister = p.ui.desk.registerPreviewFind(handle)
+    return () => unregister()
+  })
+
+  return (
+    <View class="flex-1">
+      <If when={findOpen()}>
+        <View style={{ borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('panel') }}>
+          <FindBar
+            ui={p.ui}
+            id="markdown-find"
+            query={query()}
+            setQuery={applyQuery}
+            current={activeIdx()}
+            total={matches().length}
+            truncated={searchResult().truncated}
+            caseSensitive={caseSensitive()}
+            setCaseSensitive={applyCase}
+            previous={() => step('previous')}
+            next={() => step('next')}
+            close={() => findOpen.set(false)}
+            focusToken={focusToken()}
+          />
+        </View>
+      </If>
+      <Scroll
+        ref={(node) => p.onScrollRef(node)}
+        style={{ flex: 1, backgroundColor: token('panel') }}
+        contentStyle={{ paddingHorizontal: 24, paddingVertical: 18 }}
+      >
+        {/* 切换 Markdown 文件时重建 TextView，避免 NSH 仅按 ranges 引用相等跳过文档缓存刷新。 */}
+        <Each of={[p.filePath]} key={(path) => path}>
+          {() => (
+            <TextView
+              ref={(node) => textViewRef.set(node)}
+              testID="markdown-preview"
+              document={parsedDoc()}
+              searchMatches={matches()}
+              currentSearchMatch={activeIdx() >= 0 ? activeIdx() : null}
+              selectable
+              links="report"
+              renderImage={(img) => (
+                <Text style={{ fontSize: 12, color: token('muted-foreground') }}>{img.alt ? `[${img.alt}]` : ''}</Text>
+              )}
+              styles={{
+                root: { fontSize: 13, lineHeight: 22, color: token('foreground') },
+                paragraph: { fontSize: 13, lineHeight: 22, color: token('soft') },
+                heading: { color: token('foreground'), fontWeight: '600' },
+                code: {
+                  fontFamily: 'monospace',
+                  fontSize: 12,
+                  backgroundColor: token('subtle')
+                },
+                codeBlock: {
+                  backgroundColor: token('subtle'),
+                  borderColor: token('border')
+                },
+                codeBlockCode: { fontFamily: 'monospace', fontSize: 12 },
+                link: { color: token('brand') },
+                blockquote: { borderColor: token('lineStrong') }
+              }}
+            />
+          )}
+        </Each>
+      </Scroll>
+    </View>
+  )
+}
+
 /** 原生文件树只在展开时读取一层。磁盘已删除的路径来自当前 Status，同名的真实目录优先。
  * 展开、筛选、选择分别保存；折叠目录不会关闭右侧预览，刷新时旧请求不能写进新快照。
  */
@@ -643,7 +797,15 @@ export function BrowserView(p: { ui: UI }) {
                   >
                     <View class="flex-1">
                       <View class="gap-1.5 flex-row items-center">
-                        <Text style={{ fontSize: 13, color: token('foreground'), fontWeight: '600', numberOfLines: 1 }}>
+                        <Text
+                          style={{
+                            fontSize: 13,
+                            color: token('foreground'),
+                            fontWeight: '600',
+                            numberOfLines: 1,
+                            userSelect: 'text'
+                          }}
+                        >
                           {file().entry.name}
                         </Text>
                         <If when={file().change}>
@@ -688,13 +850,29 @@ export function BrowserView(p: { ui: UI }) {
                           fontSize: 10,
                           color: token('muted-foreground'),
                           numberOfLines: 1,
-                          textOverflow: 'ellipsis-start'
+                          textOverflow: 'ellipsis-start',
+                          userSelect: 'text'
                         }}
                       >
                         {file().deletedOnly ? filePath() : `${filePath()} · ${formatBytes(file().entry.size)}`}
                       </Text>
                     </View>
                     <View class="gap-1 flex-row items-center">
+                      <If when={desk.activePreviewFind()}>
+                        {(finder) => (
+                          <Tool
+                            id="preview-find"
+                            icon="search"
+                            size={13}
+                            width={24}
+                            height={24}
+                            outline
+                            selected={finder().isOpen()}
+                            label={t('findInPreview')}
+                            onPress={() => finder().open()}
+                          />
+                        )}
+                      </If>
                       <If when={isMarkdownFilePath(filePath()) && current().kind === 'text'}>
                         <Action
                           id="toggle-markdown-mode"
@@ -816,40 +994,12 @@ export function BrowserView(p: { ui: UI }) {
                           />
                         }
                       >
-                        <Scroll
-                          ref={(node) => markdownScrollRef.set(node)}
-                          style={{ flex: 1, backgroundColor: token('panel') }}
-                          contentStyle={{ paddingHorizontal: 24, paddingVertical: 18 }}
-                        >
-                          <TextView
-                            testID="markdown-preview"
-                            markdown={(current() as Extract<BrowserPreviewPayload, { kind: 'text' }>).content}
-                            selectable
-                            links="report"
-                            renderImage={(img) => (
-                              <Text style={{ fontSize: 12, color: token('muted-foreground') }}>
-                                {img.alt ? `[${img.alt}]` : ''}
-                              </Text>
-                            )}
-                            styles={{
-                              root: { fontSize: 13, lineHeight: 22, color: token('foreground') },
-                              paragraph: { fontSize: 13, lineHeight: 22, color: token('soft') },
-                              heading: { color: token('foreground'), fontWeight: '600' },
-                              code: {
-                                fontFamily: 'monospace',
-                                fontSize: 12,
-                                backgroundColor: token('subtle')
-                              },
-                              codeBlock: {
-                                backgroundColor: token('subtle'),
-                                borderColor: token('border')
-                              },
-                              codeBlockCode: { fontFamily: 'monospace', fontSize: 12 },
-                              link: { color: token('brand') },
-                              blockquote: { borderColor: token('lineStrong') }
-                            }}
-                          />
-                        </Scroll>
+                        <MarkdownPreview
+                          ui={ui}
+                          filePath={filePath()}
+                          content={(current() as Extract<BrowserPreviewPayload, { kind: 'text' }>).content}
+                          onScrollRef={(node) => markdownScrollRef.set(node)}
+                        />
                       </If>
                     </View>
                   </If>
