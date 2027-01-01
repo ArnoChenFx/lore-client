@@ -1781,6 +1781,7 @@ export function TextPatch(p: {
   })
 
   const showOverviewRuler = computed(() => {
+    if (!overviewViewport().scrollable) return false
     const stats = diffStats()
     if (hunkBounds().length > 0) return true
     if (stats !== null && stats.hunks === 0) return false
@@ -2046,7 +2047,7 @@ export function TextPatch(p: {
             />
             <If when={showOverviewRuler()}>
               {/* 差异概览标尺覆盖 DiffView 右侧 14px 默认滚动条轨道（配合 contentInset.right 避让正文）；
-                  将移动中的视口滑块 View 与静态差异格子 Canvas 分层，滚动/拖拽期间零 Canvas 重绘。 */}
+                  静态差异格子 Canvas 在下，移动中的视口滑块 View 在上，滚动/拖拽期间零 Canvas 重绘且滑块不被大片变更遮挡。 */}
               <View
                 testID="diff-overview-ruler"
                 accessibilityLabel={p.ui.t('diffOverviewRuler')}
@@ -2100,24 +2101,6 @@ export function TextPatch(p: {
                   ref.setScrollOffset({ x: 0, y: nextY })
                 }}
               >
-                <If when={overviewViewport().scrollable}>
-                  <View
-                    style={{
-                      position: 'absolute',
-                      left: 0,
-                      right: 0,
-                      top: overviewViewport().top,
-                      height: overviewViewport().height,
-                      backgroundColor:
-                        token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? '26' : '16'),
-                      borderTopWidth: 1,
-                      borderBottomWidth: 1,
-                      borderColor:
-                        token('muted-foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? '78' : '4a'),
-                      pointerEvents: 'none'
-                    }}
-                  />
-                </If>
                 <Canvas
                   style={{
                     position: 'absolute',
@@ -2149,7 +2132,7 @@ export function TextPatch(p: {
                       const gap = innerWidth >= 5 ? 1 : 0
                       const leftWidth = Math.max(1, Math.floor((innerWidth - gap) / 2))
                       const rightWidth = Math.max(1, innerWidth - gap - leftWidth)
-                      cx.globalAlpha = 0.88
+                      cx.globalAlpha = 0.72
                       for (let y = 0; y < rows;) {
                         const bits = mask[y]
                         if (bits === 0) {
@@ -2205,7 +2188,7 @@ export function TextPatch(p: {
                         cx.fillStyle = token('foreground')
                         cx.fillRect(0, Math.max(0, mark.top - 1), size.width, mark.height + 2)
                       }
-                      cx.globalAlpha = isHovered || isActive ? 1 : 0.88
+                      cx.globalAlpha = isHovered || isActive ? 0.92 : 0.72
                       const rects = buildDiffOverviewMarkRects(mark, size.width, layout, 2)
                       for (const rect of rects) {
                         cx.fillStyle = rect.tone === 'added' ? palette.added : palette.deleted
@@ -2215,6 +2198,24 @@ export function TextPatch(p: {
                     cx.globalAlpha = 1
                   }}
                 />
+                <If when={overviewViewport().scrollable}>
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: 1,
+                      right: 1,
+                      top: overviewViewport().top,
+                      height: overviewViewport().height,
+                      borderRadius: 2,
+                      backgroundColor:
+                        token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? '48' : '2e'),
+                      borderWidth: 1,
+                      borderColor:
+                        token('foreground').slice(0, 7) + (isDraggingRuler() || isRulerHovered() ? 'c0' : '80'),
+                      pointerEvents: 'none'
+                    }}
+                  />
+                </If>
               </View>
             </If>
           </View>
