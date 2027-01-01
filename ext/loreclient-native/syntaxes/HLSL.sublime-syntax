@@ -1,0 +1,144 @@
+%YAML 1.2
+---
+# HLSL / Unreal Shader (.usf / .ush) TextMate / Sublime syntax definition for syntect.
+name: HLSL
+file_extensions:
+  - hlsl
+  - hlsli
+  - fx
+  - fxh
+  - usf
+  - ush
+  - cginc
+  - compute
+scope: source.hlsl
+
+contexts:
+  main:
+    - include: comments
+    - include: preprocessor
+    - include: strings
+    - include: attributes
+    - include: structs
+    - include: semantics
+    - include: keywords
+    - include: types
+    - include: constants
+    - include: numbers
+    - include: functions
+    - include: macros
+    - include: swizzling
+    - include: operators
+    - include: punctuation
+
+  comments:
+    - match: '//.*$'
+      scope: comment.line.double-slash.hlsl
+    - match: '/\*'
+      scope: punctuation.definition.comment.begin.hlsl
+      push:
+        - meta_scope: comment.block.hlsl
+        - match: '\*/'
+          scope: punctuation.definition.comment.end.hlsl
+          pop: true
+
+  preprocessor:
+    - match: '^\s*(#\s*include)\s*(<[^>]+>)'
+      captures:
+        1: keyword.control.directive.hlsl
+        2: string.quoted.other.lt-gt.include.hlsl
+    - match: '^\s*(#\s*(?:include|define|undef|ifdef|ifndef|if|elif|else|endif|pragma|error|warning|line))\b'
+      captures:
+        1: keyword.control.directive.hlsl
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.hlsl
+      push:
+        - meta_scope: string.quoted.double.hlsl
+        - match: '\\.'
+          scope: constant.character.escape.hlsl
+        - match: '"'
+          scope: punctuation.definition.string.end.hlsl
+          pop: true
+        - match: '$'
+          pop: true
+
+  attributes:
+    - match: '(\[)\s*(numthreads|branch|flatten|unroll|loop|fastopt|allow_uav_condition|earlydepthstencil|maxvertexcount|domain|partitioning|outputtopology|outputcontrolpoints|patchconstantfunc|maxtessfactor|instance|shader|WaveSize)\b'
+      captures:
+        1: punctuation.section.brackets.begin.hlsl
+        2: support.type.annotation.hlsl
+
+  structs:
+    - match: '\b(struct|cbuffer|tbuffer|interface|class|namespace)\s+([A-Za-z_][A-Za-z0-9_]*)\b'
+      captures:
+        1: storage.type.struct.hlsl
+        2: entity.name.type.struct.hlsl
+
+  semantics:
+    - match: '(:)\s*(SV_[A-Za-z0-9_]+|(?:POSITION|NORMAL|TANGENT|BINORMAL|COLOR|TEXCOORD|BLENDINDICES|BLENDWEIGHT|PSIZE|FOG|TESSFACTOR|DEPTH)[0-9]*|VFACE|VPOS)\b'
+      captures:
+        1: punctuation.separator.hlsl
+        2: support.type.annotation.hlsl
+
+  keywords:
+    - match: '\b(?:if|else|do|while|for|continue|break|switch|case|default|return|discard)\b'
+      scope: keyword.control.hlsl
+    - match: '\b(?:const|static|extern|uniform|groupshared|shared|volatile|inline|in|out|inout|nointerpolation|linear|centroid|noperspective|sample|row_major|column_major|precise|globallycoherent|snorm|unorm|export|packoffset|register|typedef|template|typename|compile|pass|technique|technique10|technique11)\b'
+      scope: storage.modifier.hlsl
+    - match: '\b(?:struct|cbuffer|tbuffer|interface|class|namespace)\b'
+      scope: storage.type.struct.hlsl
+
+  types:
+    - match: '\b(?:void|bool|int|uint|dword|half|float|double|fixed|string|int16_t|uint16_t|int64_t|uint64_t|float16_t|min16float|min10float|min16int|min12int|min16uint|(?:bool|int|uint|half|float|double|fixed|min16float|min10float|min16int|min12int|min16uint)[1-4](?:x[1-4])?|vector|matrix)\b'
+      scope: support.type.hlsl
+    - match: '\b(?:SamplerState|SamplerComparisonState|sampler(?:1D|2D|3D|CUBE)?|(?:RW)?Texture(?:1D|1DArray|2D|2DArray|2DMS|2DMSArray|3D|Cube|CubeArray)|(?:RW|Append|Consume|RasterizerOrdered)?(?:Structured|ByteAddress|Typed)?Buffer|ConstantBuffer|RaytracingAccelerationStructure|RayDesc|RayQuery|BuiltInTriangleIntersectionAttributes|InputPatch|OutputPatch|PointStream|LineStream|TriangleStream)\b'
+      scope: support.type.hlsl
+
+  constants:
+    - match: '\b(?:true|false|NULL)\b'
+      scope: constant.language.boolean.hlsl
+
+  numbers:
+    - match: '\b0[xX][0-9a-fA-F]+[uUlL]*\b'
+      scope: constant.numeric.integer.hexadecimal.hlsl
+    - match: '\b(?:[0-9]+[eE][+-]?[0-9]+|(?:[0-9]*\.[0-9]+|[0-9]+\.)(?:[eE][+-]?[0-9]+)?)[fFhHlL]?\b'
+      scope: constant.numeric.float.hlsl
+    - match: '\b[0-9]+[uUlL]*\b'
+      scope: constant.numeric.integer.hlsl
+
+  functions:
+    # HLSL 内置数学、采样、同步与 Wave 函数
+    - match: '\b(?:abs|acos|all|AllMemoryBarrier|AllMemoryBarrierWithGroupSync|any|asdouble|asfloat|asin|asint|asuint|atan|atan2|ceil|clamp|clip|cos|cosh|countbits|cross|ddx|ddx_coarse|ddx_fine|ddy|ddy_coarse|ddy_fine|degrees|determinant|DeviceMemoryBarrier|DeviceMemoryBarrierWithGroupSync|distance|dot|dst|exp|exp2|f16tof32|f32tof16|faceforward|firstbithigh|firstbitlow|floor|fma|fmod|frac|frexp|fwidth|GroupMemoryBarrier|GroupMemoryBarrierWithGroupSync|InterlockedAdd|InterlockedAnd|InterlockedCompareExchange|InterlockedCompareStore|InterlockedExchange|InterlockedMax|InterlockedMin|InterlockedOr|InterlockedXor|isfinite|isinf|isnan|ldexp|length|lerp|lit|log|log10|log2|mad|max|min|modf|mul|noise|normalize|pow|radians|rcp|reflect|refract|reversebits|round|rsqrt|saturate|sign|sin|sincos|sinh|smoothstep|sqrt|step|tan|tanh|tex1D|tex2D|tex3D|texCUBE|TraceRay|transpose|trunc|WaveActiveAllEqual|WaveActiveAllTrue|WaveActiveAnyTrue|WaveActiveBallot|WaveActiveBitAnd|WaveActiveBitOr|WaveActiveBitXor|WaveActiveCountBits|WaveActiveMax|WaveActiveMin|WaveActiveProduct|WaveActiveSum|WaveGetLaneCount|WaveGetLaneIndex|WaveIsFirstLane|WavePrefixCountBits|WavePrefixProduct|WavePrefixSum|WaveReadLaneAt|WaveReadLaneFirst)\b(?=\s*\()'
+      scope: support.function.builtin.hlsl
+    # 其他函数调用或声明
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)\b(?=\s*\()'
+      scope: entity.name.function.hlsl
+
+  macros:
+    # 全大写着色器常量与 Unreal 着色器宏（BRANCH, FLATTEN, UNROLL, SHADER_PARAMETER 等）
+    - match: '\b[A-Z][A-Z0-9_]{2,}\b'
+      scope: variable.language.hlsl
+
+  swizzling:
+    - match: '(\.)\s*([xyzw]{1,4}|[rgba]{1,4})\b(?!\s*\()'
+      captures:
+        1: punctuation.accessor.hlsl
+        2: variable.other.property.hlsl
+    - match: '(\.)\s*([A-Za-z_][A-Za-z0-9_]*)\b(?!\s*\()'
+      captures:
+        1: punctuation.accessor.hlsl
+        2: variable.other.member.hlsl
+
+  operators:
+    - match: '<<=|>>=|[+\-*/%&|\^!=<>]=|&&|\|\||<<|>>|\+\+|--|::'
+      scope: keyword.operator.hlsl
+    - match: '[+\-*/%&|\^~!=<>?:]'
+      scope: keyword.operator.hlsl
+
+  punctuation:
+    - match: '[()\[\]{}]'
+      scope: punctuation.section.hlsl
+    - match: '[;,.:]'
+      scope: punctuation.separator.hlsl

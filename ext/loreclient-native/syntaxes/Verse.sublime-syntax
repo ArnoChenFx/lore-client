@@ -1,0 +1,129 @@
+%YAML 1.2
+---
+# Unreal Verse (.verse) TextMate / Sublime syntax definition for syntect.
+name: Verse
+file_extensions:
+  - verse
+scope: source.verse
+
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: attributes
+    - include: specifiers
+    - include: declarations
+    - include: keywords
+    - include: constants
+    - include: numbers
+    - include: types
+    - include: functions
+    - include: operators
+    - include: punctuation
+
+  comments:
+    - match: '<#'
+      scope: punctuation.definition.comment.begin.verse
+      push: block-comment
+    - match: '#.*$'
+      scope: comment.line.number-sign.verse
+
+  block-comment:
+    - meta_scope: comment.block.verse
+    - match: '<#'
+      scope: punctuation.definition.comment.begin.verse
+      push: block-comment
+    - match: '#>'
+      scope: punctuation.definition.comment.end.verse
+      pop: true
+
+  strings:
+    - match: '"'
+      scope: punctuation.definition.string.begin.verse
+      push:
+        - meta_scope: string.quoted.double.verse
+        - match: '\\(?:[ntrbf"\\{}<>]|0[xX][0-9a-fA-F]+|.)'
+          scope: constant.character.escape.verse
+        - match: '\{'
+          scope: punctuation.section.interpolation.begin.verse
+          push:
+            - meta_scope: meta.interpolation.verse
+            - match: '\}'
+              scope: punctuation.section.interpolation.end.verse
+              pop: true
+            - include: main
+        - match: '"'
+          scope: punctuation.definition.string.end.verse
+          pop: true
+        - match: '$'
+          pop: true
+    - match: "'"
+      scope: punctuation.definition.string.begin.verse
+      push:
+        - meta_scope: string.quoted.single.verse
+        - match: '\\.'
+          scope: constant.character.escape.verse
+        - match: "'"
+          scope: punctuation.definition.string.end.verse
+          pop: true
+        - match: '$'
+          pop: true
+
+  attributes:
+    - match: '(@)([A-Za-z_][A-Za-z0-9_]*)\b'
+      captures:
+        1: punctuation.definition.decorator.verse
+        2: entity.name.function.decorator.verse
+
+  specifiers:
+    - match: '(<)(public|internal|protected|private|scoped|epic_internal|abstract|concrete|final|unique|native|native_callable|override|suspends|decides|transacts|varies|computes|converges|reads|writes|allocates|constructor|castable|persistable|localizes|open|closed|module_scoped_var_weak_map_key)(>)'
+      captures:
+        1: punctuation.definition.tag.begin.verse
+        2: storage.modifier.verse
+        3: punctuation.definition.tag.end.verse
+
+  declarations:
+    - match: '\b(class|struct|interface|enum|module)\b'
+      scope: storage.type.verse
+
+  keywords:
+    - match: '\b(?:if|then|else|for|loop|break|return|block|case|of|do|defer|yield|branch|spawn|sync|race|rush)\b'
+      scope: keyword.control.verse
+    - match: '\b(?:using|var|set|where|option|external)\b'
+      scope: keyword.language.verse
+    - match: '\b(?:and|or|not)\b'
+      scope: keyword.operator.logical.verse
+    - match: '\b(?:Self|super)\b'
+      scope: variable.language.verse
+
+  constants:
+    - match: '\b(?:true|false|nan|Inf)\b'
+      scope: constant.language.boolean.verse
+
+  numbers:
+    - match: '\b0[xX][0-9a-fA-F]+\b'
+      scope: constant.numeric.integer.hexadecimal.verse
+    - match: '\b(?:[0-9]+[eE][+-]?[0-9]+|(?:[0-9]*\.[0-9]+|[0-9]+\.)(?:[eE][+-]?[0-9]+)?)\b'
+      scope: constant.numeric.float.verse
+    - match: '\b[0-9]+\b'
+      scope: constant.numeric.integer.verse
+
+  types:
+    - match: '\b(?:int|float|logic|string|char|char32|void|any|comparable|rational|type|subtype|tuple|array|map|weak_map|agent|player|vector2|vector3|rotation|transform|color|message|cancelable|listenable|subscribable|creative_device|creative_prop|creative_object)\b'
+      scope: support.type.verse
+
+  functions:
+    - match: '\b([A-Za-z_][A-Za-z0-9_]*)\b(?=\s*(?:<[A-Za-z_][A-Za-z0-9_]*>\s*)*\()'
+      scope: entity.name.function.verse
+
+  operators:
+    - match: ':=|\+=|-=|\*=|/=|=>|->|\.\.|<=|>=|<>'
+      scope: keyword.operator.verse
+    - match: '[=<>+\-*/?^]'
+      scope: keyword.operator.verse
+
+  punctuation:
+    - match: '[()\[\]{}]'
+      scope: punctuation.section.verse
+    - match: '[;,.:]'
+      scope: punctuation.separator.verse
