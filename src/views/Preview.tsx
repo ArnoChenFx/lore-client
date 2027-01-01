@@ -789,7 +789,7 @@ function CsvPreview(p: { ui: UI; csv: string; find?: CsvFindControl }) {
 
   return (
     <View class="flex-1">
-      <If when={findOpen() && p.find}>
+      <If when={findOpen() ? p.find : null}>
         {(ctrl) => (
           <View style={{ borderBottomWidth: 1, borderColor: token('border'), backgroundColor: token('panel') }}>
             <FindBar
