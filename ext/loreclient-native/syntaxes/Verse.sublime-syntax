@@ -46,12 +46,7 @@ contexts:
           scope: constant.character.escape.verse
         - match: '\{'
           scope: punctuation.section.interpolation.begin.verse
-          push:
-            - meta_scope: meta.interpolation.verse
-            - match: '\}'
-              scope: punctuation.section.interpolation.end.verse
-              pop: true
-            - include: main
+          push: interpolation
         - match: '"'
           scope: punctuation.definition.string.end.verse
           pop: true
@@ -68,6 +63,25 @@ contexts:
           pop: true
         - match: '$'
           pop: true
+
+  interpolation:
+    - meta_scope: meta.interpolation.verse
+    - match: '\{'
+      scope: punctuation.section.verse
+      push: interpolation-brace
+    - match: '\}'
+      scope: punctuation.section.interpolation.end.verse
+      pop: true
+    - include: main
+
+  interpolation-brace:
+    - match: '\{'
+      scope: punctuation.section.verse
+      push: interpolation-brace
+    - match: '\}'
+      scope: punctuation.section.verse
+      pop: true
+    - include: main
 
   attributes:
     - match: '(@)([A-Za-z_][A-Za-z0-9_]*)\b'

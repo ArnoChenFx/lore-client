@@ -1455,6 +1455,29 @@ mod tests {
         );
         assert!(diff_output.spans.iter().any(|s| s[0] == 0 && s[1] == 3));
         assert!(diff_output.spans.iter().any(|s| s[0] == 1 && s[1] == 3));
+
+        // 嵌套花括号插值（如 map{1 => 2}）不得提前闭合插值上下文：
+        // 内层 `}` 后、外层 `}` 之前的表达式/括号仍位于插值内，且尾随文本仍为字符串色。
+        let nested = "Print(\"Map = {map{1 => 2} + 3} tail\")\n";
+        let nested_out = highlight_code("Content/nested.verse", "dark-plus", "dark", nested);
+        let tail_start = nested.find(" tail").unwrap() as u32;
+        let string_start = nested.find("\"Map").unwrap() as u32;
+        let trailing_expr = nested.find("+ 3").unwrap() as u32 + 2;
+        let color_at = |col: u32| {
+            nested_out
+                .spans
+                .iter()
+                .find(|s| s[0] == 0 && s[1] == 0 && s[2] <= col && col < s[3])
+                .map(|s| s[4])
+        };
+        assert_eq!(color_at(string_start), color_at(tail_start));
+        assert_ne!(
+            color_at(trailing_expr),
+            color_at(tail_start),
+            "expected numeric token after inner brace to stay in interpolation, spans={:?} colors={:?}",
+            nested_out.spans,
+            nested_out.colors
+        );
     }
 
     #[test]

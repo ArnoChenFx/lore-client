@@ -1788,6 +1788,12 @@ export function TextPatch(p: {
     return Boolean(p.patch || activeFull()?.value)
   })
 
+  effect(() => {
+    if (showOverviewRuler()) return
+    if (hoveredRuler() !== null) hoveredRuler.set(null)
+    if (rulerHeight() !== 0) rulerHeight.set(0)
+  })
+
   const overviewPalette = computed(() => {
     const palette = activePalette()
     const customSurface = Boolean(palette && !palette.isDefault)
