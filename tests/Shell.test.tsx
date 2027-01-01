@@ -176,8 +176,7 @@ test('restores repository tab context actions and persists its display color', a
 })
 test('hides the inspector and restores the selected patch and diff layout', async () => {
   const app = await open('./fixtures/Parity.tsx', { width: 1280, height: 720 })
-  await app.waitFor('id:diff-options')
-  await app.press('id:diff-options')
+  await app.waitFor('id:diff-split')
   await app.press('id:diff-split')
   await app.waitFor('id:text-diff')
   await app.press('id:toggle-inspector')
