@@ -523,7 +523,7 @@ export function TagForm(p: { ui: UI; form: Form }) {
   )
 }
 
-function normalizePathList(raw: unknown): string[] {
+export function normalizePathList(raw: unknown): string[] {
   if (Array.isArray(raw)) {
     return raw.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
   }
@@ -536,17 +536,17 @@ function normalizePathList(raw: unknown): string[] {
   return []
 }
 
-function TargetFilesCard(p: { id: string; paths: string[]; header: string }) {
+export function TargetFilesCard(p: { id: string; paths: string[]; header: string }) {
   const rows = () => (
     <Each of={p.paths} key="index">
-      {(filePath) => (
+      {(filePath, i) => (
         <View
           class="gap-2 flex-row items-center"
           style={{
             minHeight: 30,
             paddingHorizontal: 12,
             paddingVertical: 5,
-            borderBottomWidth: 1,
+            borderBottomWidth: i() < p.paths.length - 1 ? 1 : 0,
             borderColor: token('lineSoft')
           }}
         >

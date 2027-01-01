@@ -19,24 +19,26 @@ import { Dialog, Input, TextView } from 'nsh/base'
 
 import icon from '../../assets/lore.png'
 import { computeUpdatePercent } from '../features/native-reader/updater'
+import { publicFields } from '../features/native-reader/forms'
 import type { Command } from '../services/lore/nativeGateway'
 import { ClientSettings } from '../settings/ClientSettings'
 import { RepositorySettings } from '../settings/RepositorySettings'
 import { deriveProgressView, describeOperationProgress, formatBytes } from '../shared/portable'
 import { Tool, Icon, type Glyph } from '../ui/Surface'
-import { Action, Note, type UI } from '../ui/ui'
+import { Action, Hint, Note, type UI } from '../ui/ui'
 import { DependencyView } from '../views/DependencyView'
 import { useRead } from '../views/Preview'
-import type { Word, Popup } from './desk'
+import type { Field, Word, Popup } from './desk'
 import {
   BranchCreateForm,
   CloneForm,
-  Details,
   FileMergeabilityForm,
   FormPanel,
   LockFilesForm,
   ResultRows,
-  TagForm
+  TagForm,
+  TargetFilesCard,
+  normalizePathList
 } from './Forms'
 import { FileLog, ObjectActions } from './Objects'
 import { ServerDialog } from './ServerDialog'
@@ -574,48 +576,248 @@ function Body(p: { ui: UI; panel: Popup }) {
       </Scroll>
     )
   if (panel.kind === 'confirm') {
-    const destructive = new Set<Command>([
-      'lore_auth_clear',
-      'lore_branch_reset',
-      'lore_branch_archive',
-      'lore_discard_workspace_files',
-      'lore_file_reset',
-      'lore_tag_delete',
-      'lore_revision_restore',
-      'lore_conflict_action',
-      'lore_layer_remove',
-      'lore_link_remove',
-      'lore_repository_instance_prune',
-      'lore_repository_verify',
-      'lore_repository_verify_fragment'
-    ]).has(panel.action.command)
-    return (
-      <View class="gap-3 flex-1">
-        <Text class="text-foreground text-sm">{word(panel.impact)}</Text>
+    return <ConfirmPanel ui={p.ui} panel={panel} />
+  }
+  return <Note text={word('about')} />
+}
+
+const DESTRUCTIVE_CONFIRM_COMMANDS = new Set<Command>([
+  'lore_auth_clear',
+  'lore_branch_reset',
+  'lore_branch_archive',
+  'lore_discard_workspace_files',
+  'lore_file_reset',
+  'lore_tag_delete',
+  'lore_revision_restore',
+  'lore_conflict_action',
+  'lore_layer_remove',
+  'lore_link_remove',
+  'lore_repository_instance_prune',
+  'lore_repository_verify',
+  'lore_repository_verify_fragment'
+])
+
+const REMOVE_CONFIRM_COMMANDS = new Set<Command>([
+  'lore_discard_workspace_files',
+  'lore_tag_delete',
+  'lore_layer_remove',
+  'lore_link_remove',
+  'lore_repository_instance_prune'
+])
+
+function confirmIconFor(command: Command, destructive: boolean): Glyph {
+  if (REMOVE_CONFIRM_COMMANDS.has(command)) return 'trash-2'
+  if (destructive) return 'triangle-alert'
+  return 'info'
+}
+
+function isHashValue(key: string, value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  if (/^[0-9a-f]{24,}$/i.test(value)) return true
+  return (
+    /^(revision|sourceRevision|targetRevision|incomingRevision|baseRevision|head|tagId|commit)$/i.test(key) &&
+    /^[0-9a-f]{16,}$/i.test(value)
+  )
+}
+
+function isPathField(key: string, value: unknown): value is string {
+  return typeof value === 'string' && /(path|root)$/i.test(key)
+}
+
+function formatConfirmScalar(value: unknown): string {
+  if (value == null) return '—'
+  if (typeof value === 'string') return value
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value) && value.every((item) => typeof item === 'string')) return value.join(', ')
+  return JSON.stringify(
+    value,
+    (key, v: unknown): unknown => (/token|authorization|password|secret|cookie/i.test(key) ? undefined : v),
+    2
+  ).slice(0, 4000)
+}
+
+function ConfirmPanel(p: { ui: UI; panel: Extract<Popup, { kind: 'confirm' }> }) {
+  const { desk, word, field } = p.ui
+  const { panel } = p
+  const destructive = DESTRUCTIVE_CONFIRM_COMMANDS.has(panel.action.command)
+  const fields = publicFields(panel.action.args)
+  const pathsEntry = fields.find(([key, value]) => key === 'paths' && Array.isArray(value))
+  const targetPaths = pathsEntry ? normalizePathList(pathsEntry[1]) : []
+  const metaRows = fields.filter(([key]) => !(key === 'paths' && targetPaths.length > 0))
+  const confirmGlyph: Glyph = REMOVE_CONFIRM_COMMANDS.has(panel.action.command)
+    ? 'trash-2'
+    : destructive
+      ? 'triangle-alert'
+      : 'check'
+
+  const renderMetaRows = () => (
+    <Each of={metaRows} key="index">
+      {(entry, i) => {
+        const key = () => entry()[0]
+        const value = () => entry()[1]
+        return (
+          <View
+            class="gap-3 flex-row items-center"
+            style={{
+              minHeight: 34,
+              paddingHorizontal: 12,
+              paddingVertical: 7,
+              borderBottomWidth: i() < metaRows.length - 1 ? 1 : 0,
+              borderColor: token('lineSoft')
+            }}
+          >
+            <Text style={{ width: 96, flexShrink: 0, fontSize: 11, color: token('muted-foreground') }}>
+              {field(key() as Field)}
+            </Text>
+            <If
+              when={isHashValue(key(), value())}
+              else={
+                <If
+                  when={isPathField(key(), value())}
+                  else={
+                    <Text
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 12,
+                        color: token('foreground'),
+                        userSelect: 'text'
+                      }}
+                    >
+                      {formatConfirmScalar(value())}
+                    </Text>
+                  }
+                >
+                  <Text
+                    tooltip={<Hint text={value() as string} />}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                      color: token('foreground'),
+                      numberOfLines: 1,
+                      textOverflow: 'ellipsis-start',
+                      userSelect: 'text'
+                    }}
+                  >
+                    {value() as string}
+                  </Text>
+                </If>
+              }
+            >
+              <View class="gap-1.5 flex-1 flex-row items-center" style={{ minWidth: 0 }}>
+                <View
+                  tooltip={<Hint text={value() as string} />}
+                  style={{
+                    paddingHorizontal: 7,
+                    paddingVertical: 2,
+                    borderRadius: 4,
+                    borderWidth: 1,
+                    borderColor: token('border'),
+                    backgroundColor: token('background')
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontFamily: 'monospace', color: token('brand'), userSelect: 'text' }}>
+                    {(value() as string).slice(0, 12)}
+                  </Text>
+                </View>
+                <Tool
+                  id={'confirm-copy-' + key()}
+                  icon="copy"
+                  size={12}
+                  width={22}
+                  height={22}
+                  label={word('copy')}
+                  onPress={() => void Clipboard.writeText(value() as string)}
+                />
+              </View>
+            </If>
+          </View>
+        )
+      }}
+    </Each>
+  )
+
+  return (
+    <View testID="confirm-dialog">
+      <View style={{ padding: 18, gap: 14 }}>
+        <View
+          class="gap-2.5 flex-row items-start"
+          style={{
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderWidth: 1,
+            borderColor: token('border'),
+            borderLeftWidth: 3,
+            borderLeftColor: token(destructive ? 'destructive' : 'primary'),
+            borderRadius: 6,
+            backgroundColor: token(destructive ? 'red' : 'brandSurface')
+          }}
+        >
+          <View style={{ marginTop: 2, flexShrink: 0 }}>
+            <Icon
+              name={destructive ? 'triangle-alert' : 'info'}
+              size={14}
+              tone={destructive ? 'destructive' : 'brand'}
+            />
+          </View>
+          <Text style={{ flex: 1, fontSize: 12, lineHeight: 18, color: token('foreground') }}>
+            {word(panel.impact)}
+          </Text>
+        </View>
+
         <If when={panel.pushBranch}>
           <Text class="text-muted-foreground text-xs">{word('askPush') + ' · ' + panel.pushBranch}</Text>
         </If>
-        <Scroll style={{ flex: 1 }}>
-          <Details ui={p.ui} values={panel.action.args} />
-        </Scroll>
-        <View class="gap-2 pt-3 flex-row items-center" style={{ borderTopWidth: 1, borderColor: token('border') }}>
-          <View class="flex-1" />
-          <Action id="cancel" label={word('cancel')} onPress={() => desk.closePanel(panel)} />
-          <Action
-            id="confirm"
-            primary={!destructive}
-            danger={destructive}
-            label={word('confirm')}
-            disabled={!!desk.busy()}
-            onPress={() => {
-              void desk.confirm(panel)
+
+        <If when={targetPaths.length > 0}>
+          <TargetFilesCard id="confirm-paths" paths={targetPaths} header={field('paths')} />
+        </If>
+
+        <If when={metaRows.length > 0}>
+          <View
+            testID="confirm-metadata"
+            style={{
+              borderWidth: 1,
+              borderColor: token('border'),
+              borderRadius: 6,
+              overflow: 'hidden',
+              backgroundColor: token('subtle')
             }}
-          />
-        </View>
+          >
+            <If when={metaRows.length > 6} else={<View>{renderMetaRows()}</View>}>
+              <Scroll style={{ maxHeight: 220 }}>{renderMetaRows()}</Scroll>
+            </If>
+          </View>
+        </If>
       </View>
-    )
-  }
-  return <Note text={word('about')} />
+
+      <View
+        class="gap-2 flex-row items-center justify-end"
+        style={{
+          paddingHorizontal: 18,
+          paddingVertical: 12,
+          borderTopWidth: 1,
+          borderColor: token('border'),
+          backgroundColor: token('subtle')
+        }}
+      >
+        <Action id="cancel" label={word('cancel')} onPress={() => desk.closePanel(panel)} />
+        <Action
+          id="confirm"
+          primary={!destructive}
+          danger={destructive}
+          glyph={confirmGlyph}
+          label={word('confirm')}
+          disabled={!!desk.busy()}
+          onPress={() => {
+            void desk.confirm(panel)
+          }}
+        />
+      </View>
+    </View>
+  )
 }
 
 interface PanelChrome {
@@ -625,6 +827,7 @@ interface PanelChrome {
   maxHeight: number | `${number}%`
   wide: boolean
   icon?: Glyph
+  iconTone?: 'destructive'
   eyebrow?: string
   flushBody: boolean
   bareHeader?: boolean
@@ -764,15 +967,19 @@ function describePanel(ui: UI, panel: Popup): PanelChrome {
       return { title: t('viewTagDetails'), width: 480, height: 360, maxHeight: 800, wide: false, flushBody: false }
     case 'result':
       return { title: command(panel.command), width: 630, height: 534, maxHeight: 800, wide: false, flushBody: false }
-    case 'confirm':
+    case 'confirm': {
+      const destructive = DESTRUCTIVE_CONFIRM_COMMANDS.has(panel.action.command)
       return {
         title: command(panel.action.command),
-        width: 630,
-        height: 534,
-        maxHeight: 800,
-        wide: false,
-        flushBody: false
+        width: 500,
+        maxHeight: '85%',
+        wide: true,
+        icon: confirmIconFor(panel.action.command, destructive),
+        iconTone: destructive ? 'destructive' : undefined,
+        eyebrow: word('expected').toUpperCase(),
+        flushBody: true
       }
+    }
     case 'activity':
       return {
         title: word('operations'),
@@ -879,12 +1086,16 @@ export function Panels(p: { ui: UI }) {
                                   height: 36,
                                   width: 36,
                                   borderRadius: 5,
-                                  backgroundColor: token('secondary'),
+                                  backgroundColor: token(
+                                    chrome().iconTone === 'destructive' ? 'red' : 'secondary'
+                                  ),
                                   borderWidth: 1,
-                                  borderColor: token('lineStrong')
+                                  borderColor: token(
+                                    chrome().iconTone === 'destructive' ? 'destructive' : 'lineStrong'
+                                  )
                                 }}
                               >
-                                <Icon name={iconName()} size={18} />
+                                <Icon name={iconName()} size={18} tone={chrome().iconTone} />
                               </View>
                             )}
                           </If>
