@@ -11,6 +11,16 @@ on:
         description: 'Release tag to build and publish (e.g. v0.3.3)'
         required: true
         type: string
+      skip_macos:
+        description: 'Skip macOS build and publish remaining platforms only'
+        required: false
+        default: false
+        type: boolean
+      artifacts_run_id:
+        description: 'Optional run ID to reuse already-built release-* artifacts without rebuilding'
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -64,24 +74,13 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: verify
+    if: github.event_name != 'workflow_dispatch' || !inputs.artifacts_run_id
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Windows x64
-            platform: windows-latest
-            target: windows
-            outDir: artifacts/native-windows
-          - name: Linux x64
-            platform: ubuntu-latest
-            target: linux
-            outDir: artifacts/native-linux
-          - name: macOS arm64
-            platform: macos-latest
-            target: macos
-            outDir: artifacts/native-macos
+        include: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.skip_macos && '[{"name":"Windows x64","platform":"windows-latest","target":"windows","outDir":"artifacts/native-windows"},{"name":"Linux x64","platform":"ubuntu-latest","target":"linux","outDir":"artifacts/native-linux"}]' || '[{"name":"Windows x64","platform":"windows-latest","target":"windows","outDir":"artifacts/native-windows"},{"name":"Linux x64","platform":"ubuntu-latest","target":"linux","outDir":"artifacts/native-linux"},{"name":"macOS arm64","platform":"macos-latest","target":"macos","outDir":"artifacts/native-macos"}]') }}
     runs-on: ${{ matrix.platform }}
     env:
       SCCACHE_GHA_ENABLED: "true"
@@ -243,9 +242,11 @@ jobs:
     needs:
       - verify
       - build
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Check out release history
         uses: actions/checkout@v4
@@ -262,11 +263,39 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Download built platform artifacts
+        if: github.event_name != 'workflow_dispatch' || !inputs.artifacts_run_id
         uses: actions/download-artifact@v4
         with:
           pattern: release-*
           path: release-assets
           merge-multiple: true
+
+      - name: Download built platform artifacts from prior run
+        if: github.event_name == 'workflow_dispatch' && inputs.artifacts_run_id
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.artifacts_run_id }}
+          CURRENT_TAG: ${{ needs.verify.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! [[ "$RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "Invalid artifacts_run_id: $RUN_ID" >&2
+            exit 1
+          fi
+          expected_sha="$(git rev-parse "${CURRENT_TAG}^{commit}")"
+          run_sha="$(gh run view "$RUN_ID" --json headSha --jq '.headSha')"
+          if [ "$run_sha" != "$expected_sha" ]; then
+            echo "Artifact run SHA ($run_sha) does not match ${CURRENT_TAG} ($expected_sha)." >&2
+            exit 1
+          fi
+          rm -rf tmp-assets release-assets
+          mkdir -p tmp-assets release-assets
+          gh run download "$RUN_ID" --pattern 'release-*' --dir tmp-assets
+          find tmp-assets -mindepth 2 -type f -exec cp {} release-assets/ \;
+          rm -rf tmp-assets
+          ls -lh release-assets
 
       - name: Generate release notes from commits
         env:
