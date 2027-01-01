@@ -110,6 +110,25 @@ fn godot_syntax_set() -> &'static SyntaxSet {
     })
 }
 
+/// 仅包含 Unreal 专有/着色器语法（HLSL / `.usf` / `.ush` / Verse）的轻量级语法集（< 200 KiB）。
+/// 与 `two-face` 全量语法集彻底分离，避免为 `two-face` 缺失的 HLSL 与 Verse 重建全量语法集，
+/// 也让查看 `.usf`/`.ush`/`.hlsl`/`.verse` 时无需解压 `two-face`。
+fn unreal_syntax_set() -> &'static SyntaxSet {
+    static SET: OnceLock<SyntaxSet> = OnceLock::new();
+    SET.get_or_init(|| {
+        let mut builder = syntect::parsing::SyntaxSetBuilder::new();
+        for (label, source) in [
+            ("HLSL", include_str!("../syntaxes/HLSL.sublime-syntax")),
+            ("Verse", include_str!("../syntaxes/Verse.sublime-syntax")),
+        ] {
+            let syntax = SyntaxDefinition::load_from_str(source, true, None)
+                .unwrap_or_else(|err| panic!("failed to load bundled {label} syntax: {err}"));
+            builder.add(syntax);
+        }
+        builder.build()
+    })
+}
+
 /// 直接复用 `two-face` 预链接的语法二进制转储，不再调用 `.into_builder().build()` 全量反解与重建。
 fn extra_syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
@@ -703,6 +722,23 @@ fn resolve_syntax(
             return Some((godot, found));
         }
     }
+    if matches!(
+        lower_token.as_str(),
+        "hlsl" | "hlsli" | "fx" | "fxh" | "usf" | "ush" | "cginc" | "compute" | "verse"
+    ) {
+        let unreal = unreal_syntax_set();
+        let ext = if lower_token == "verse" {
+            "verse"
+        } else {
+            "hlsl"
+        };
+        if let Some(found) = unreal
+            .find_syntax_by_extension(ext)
+            .or_else(|| unreal.find_syntax_by_token(ext))
+        {
+            return Some((unreal, found));
+        }
+    }
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
         let ext_lower = ext.to_ascii_lowercase();
         // 纯文本/无语法文件直接跳过，不触发全量 two-face 语法集解压。
@@ -726,6 +762,23 @@ fn resolve_syntax(
                 return Some((godot, found));
             }
         }
+        if matches!(
+            ext_lower.as_str(),
+            "hlsl" | "hlsli" | "fx" | "fxh" | "usf" | "ush" | "cginc" | "compute" | "verse"
+        ) {
+            let unreal = unreal_syntax_set();
+            let mapped = if ext_lower == "verse" {
+                "verse"
+            } else {
+                "hlsl"
+            };
+            if let Some(found) = unreal
+                .find_syntax_by_extension(mapped)
+                .or_else(|| unreal.find_syntax_by_token(mapped))
+            {
+                return Some((unreal, found));
+            }
+        }
     }
 
     let set = extra_syntax_set();
@@ -740,9 +793,10 @@ fn resolve_syntax(
             "mts" | "cts" => "ts",
             "mjs" | "cjs" => "js",
             "inl" | "ipp" => "cpp",
-            "hlsl" | "fx" | "ush" | "usf" => "hlsl",
             "glsl" | "vert" | "frag" | "comp" => "glsl",
-            "uproject" | "uplugin" => "json",
+            "uproject" | "uplugin" | "upluginmanifest" | "uhtmanifest" | "uclasses" | "modules"
+            | "target" | "version" => "json",
+            "natvis" | "props" | "targets" | "dotsettings" => "xml",
             "meta" | "asset" | "prefab" | "unity" | "mat" => "yaml",
             "tscn" | "tres" | "cfg" | "ini" => "ini",
             _ => ext,
@@ -1335,6 +1389,105 @@ mod tests {
         );
         assert!(diff_output.spans.iter().any(|s| s[0] == 0 && s[1] == 2));
         assert!(diff_output.spans.iter().any(|s| s[0] == 1 && s[1] == 2));
+    }
+
+    #[test]
+    fn highlights_hlsl_and_unreal_shader_files_and_diffs() {
+        let shader = "#include \"/Engine/Private/Common.ush\"\nTexture2D SceneTex;\nSamplerState SceneSampler;\n[numthreads(8, 8, 1)]\nvoid MainPS(float2 UV : TEXCOORD0, out float4 OutColor : SV_Target0) {\n\t// Sample tint\n\tOutColor = saturate(SceneTex.Sample(SceneSampler, UV) * 0.5f);\n}\n";
+        let output = highlight_code(
+            "Shaders/PostProcess.usf@12",
+            "lore-diff-dark",
+            "dark",
+            shader,
+        );
+        assert!(
+            output.colors.len() >= 4,
+            "expected multi-color HLSL tokens, got {:?}",
+            output.colors
+        );
+        // .ush 头文件与 .hlsl 也应命中 HLSL 语法
+        let ush_output = highlight_code(
+            "Shaders/Common.ush",
+            "dark-plus",
+            "dark",
+            "float3 CalcNormal(float3 N) { return normalize(N); }\n",
+        );
+        assert!(
+            !ush_output.spans.is_empty(),
+            "expected syntax tokens for .ush"
+        );
+        let by_name = highlight_code("hlsl", "dark-plus", "dark", shader);
+        assert!(!by_name.spans.is_empty());
+
+        let patch = "--- a/Shaders/PostProcess.usf@1\n+++ b/Shaders/PostProcess.usf@2\n@@ -6,2 +6,2 @@\n-\tOutColor = saturate(SceneTex.Sample(SceneSampler, UV) * 0.5f);\n+\tOutColor = saturate(SceneTex.Sample(SceneSampler, UV) * 1.0f);\n }\n";
+        let diff_output = highlight_diff(
+            "Shaders/PostProcess.usf@2",
+            "one-dark-pro",
+            "dark",
+            None,
+            None,
+            Some(patch),
+        );
+        assert!(diff_output.spans.iter().any(|s| s[0] == 0 && s[1] == 5));
+        assert!(diff_output.spans.iter().any(|s| s[0] == 1 && s[1] == 5));
+    }
+
+    #[test]
+    fn highlights_verse_files_and_diffs() {
+        let code = "using { /Fortnite.com/Devices }\n<# Nested <# block #> comment #>\nmy_device := class(creative_device):\n    @editable\n    Count:int = 3\n    OnBegin<override>()<suspends>:void =\n        # Line comment\n        Print(\"Count = {Count}\")\n";
+        let output = highlight_code("Content/my_device.verse@4", "lore-diff-dark", "dark", code);
+        assert!(
+            output.colors.len() >= 4,
+            "expected multi-color Verse tokens, got {:?}",
+            output.colors
+        );
+        let by_name = highlight_code("verse", "dark-plus", "dark", code);
+        assert!(!by_name.spans.is_empty());
+
+        let patch = "--- a/Content/my_device.verse@1\n+++ b/Content/my_device.verse@2\n@@ -4,2 +4,2 @@\n-    Count:int = 3\n+    Count:int = 5\n     OnBegin<override>()<suspends>:void =\n";
+        let diff_output = highlight_diff(
+            "Content/my_device.verse@2",
+            "one-dark-pro",
+            "dark",
+            None,
+            None,
+            Some(patch),
+        );
+        assert!(diff_output.spans.iter().any(|s| s[0] == 0 && s[1] == 3));
+        assert!(diff_output.spans.iter().any(|s| s[0] == 1 && s[1] == 3));
+    }
+
+    #[test]
+    fn highlights_unreal_metadata_json_and_xml_files() {
+        let json = "{\n  \"BuildId\": \"12345678\",\n  \"Modules\": { \"MyGame\": \"UnrealEditor-MyGame.dll\" }\n}\n";
+        for path in [
+            "Binaries/Win64/UnrealEditor.modules",
+            "Binaries/Win64/MyGameEditor.target",
+            "Engine/Build/Build.version",
+            "Plugins/Demo/Demo.upluginmanifest",
+            "Intermediate/Build/MyGame.uhtmanifest",
+            "Binaries/Win64/MyGame.uclasses",
+        ] {
+            let output = highlight_code(path, "dark-plus", "dark", json);
+            assert!(
+                !output.spans.is_empty(),
+                "expected JSON syntax tokens for {path}"
+            );
+        }
+
+        let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<AutoVisualizer>\n  <Type Name=\"FVector\" />\n</AutoVisualizer>\n";
+        for path in [
+            "Engine/Extras/VisualStudioDebugging/UE5.natvis",
+            "Source/Directory.Build.props",
+            "Source/Directory.Build.targets",
+            "MyGame.sln.DotSettings",
+        ] {
+            let output = highlight_code(path, "dark-plus", "dark", xml);
+            assert!(
+                !output.spans.is_empty(),
+                "expected XML syntax tokens for {path}"
+            );
+        }
     }
 
     #[test]
