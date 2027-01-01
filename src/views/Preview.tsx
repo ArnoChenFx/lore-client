@@ -1380,6 +1380,8 @@ export function TextPatch(p: {
   loadFullFiles?: () => Promise<FullFileDiffSource>
   /** 若外层已原子加载前后全文（含失败回退信息），直接复用而不在内部重复读取。 */
   preloadedFull?: { value?: FullFileDiffSource; error?: string } | null
+  /** 若一侧无文件（如新增或删除），双栏模式下自动回退为单栏展示且不改动用户偏好。 */
+  singleSided?: boolean
   onStats?: (stats: { additions: number; deletions: number }) => void
   onNavigationReady?: (handle: TextPatchNavigationHandle | null) => void
 }) {
@@ -1413,7 +1415,14 @@ export function TextPatch(p: {
   const hasPreloadedFull = computed(() => p.preloadedFull !== undefined)
   const wantExpand = computed(() => !!p.ui.desk.options().expandFullFile && (hasPreloadedFull() || !!p.loadFullFiles))
   const contextLines = computed(() => p.ui.desk.options().contextLines)
-  const layoutMode = computed<'split' | 'unified'>(() => (p.ui.state().prefs.split ? 'split' : 'unified'))
+  const singleSided = computed(() => {
+    if (p.singleSided !== undefined) return p.singleSided
+    if (!p.patch) return false
+    return /^---\s+\/dev\/null$/m.test(p.patch) || /^\+\+\+\s+\/dev\/null$/m.test(p.patch)
+  })
+  const layoutMode = computed<'split' | 'unified'>(() =>
+    p.ui.state().prefs.split && !singleSided() ? 'split' : 'unified'
+  )
   const fileKey = computed(() => JSON.stringify([cleanPath(), p.contextKey ?? '']))
   const patchSig = computed(() => textSignature(p.patch))
   // 全文加载仅依赖文件身份与工作区版本，不绑定 patchSig，避免调整上下文行数或补丁晚到时重复读取全文。

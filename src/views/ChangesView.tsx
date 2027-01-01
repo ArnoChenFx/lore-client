@@ -1446,6 +1446,7 @@ function LocalDiff(p: {
               ])}
               patch={(current() as Extract<LocalDiffPayload, { kind: 'text' }>).patch}
               preloadedFull={(current() as Extract<LocalDiffPayload, { kind: 'text' }>).full}
+              singleSided={current().file.status === 'added' || current().file.status === 'deleted'}
               onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
               onNavigationReady={(handle) => navHandle.set(handle)}
             />

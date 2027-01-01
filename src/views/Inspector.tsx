@@ -923,6 +923,7 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
               path={current().selection.path}
               contextKey={JSON.stringify([current().revision.revision, current().compareParent ?? ''])}
               preloadedFull={(current() as Extract<InspectorPatchPayload, { kind: 'text' }>).full}
+              singleSided={current().selection.action === 'add' || current().selection.action === 'delete'}
               onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
               onNavigationReady={(handle) => navHandle.set(handle)}
             />
