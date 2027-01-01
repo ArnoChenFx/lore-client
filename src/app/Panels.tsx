@@ -18,8 +18,8 @@ import {
 import { Dialog, Input, TextView } from 'nsh/base'
 
 import icon from '../../assets/lore.png'
-import { computeUpdatePercent } from '../features/native-reader/updater'
 import { publicFields } from '../features/native-reader/forms'
+import { computeUpdatePercent } from '../features/native-reader/updater'
 import type { Command } from '../services/lore/nativeGateway'
 import { ClientSettings } from '../settings/ClientSettings'
 import { RepositorySettings } from '../settings/RepositorySettings'
@@ -1086,13 +1086,9 @@ export function Panels(p: { ui: UI }) {
                                   height: 36,
                                   width: 36,
                                   borderRadius: 5,
-                                  backgroundColor: token(
-                                    chrome().iconTone === 'destructive' ? 'red' : 'secondary'
-                                  ),
+                                  backgroundColor: token(chrome().iconTone === 'destructive' ? 'red' : 'secondary'),
                                   borderWidth: 1,
-                                  borderColor: token(
-                                    chrome().iconTone === 'destructive' ? 'destructive' : 'lineStrong'
-                                  )
+                                  borderColor: token(chrome().iconTone === 'destructive' ? 'destructive' : 'lineStrong')
                                 }}
                               >
                                 <Icon name={iconName()} size={18} tone={chrome().iconTone} />
