@@ -15,6 +15,7 @@ import {
 
 import { buildDiffViewStyles, spansToDiffDecorations } from '../app/colorSchemes'
 import { DEFAULT_AUDIO_VOLUME, failure, type PreviewFindHandle } from '../app/desk'
+import { isMarkdownFilePath } from '../features/workspace-files/workspaceFilesModel'
 import type { AssetData, NativeHighlightOutput } from '../services/lore/nativeGateway'
 import {
   SupersededTaskError,
@@ -44,6 +45,7 @@ import type { StructuredAssetPreview as StructuredAssetPreviewData } from '../ty
 import { FIND_CURRENT_MATCH_BG, FIND_MATCH_BG, FindBar } from '../ui/FindBar'
 import { Icon, Tool } from '../ui/Surface'
 import { Action, Hint, Note, type Label, type UI } from '../ui/ui'
+import { MarkdownDiffPreview } from './MarkdownPreview'
 
 /** 快速 32 位 FNV-1a 内容签名，用于精准判断文本/补丁正文是否变化，避免仅截前缀漏判或内容未变时误重算高亮。 */
 export function textSignature(text: string): string {
@@ -1618,6 +1620,12 @@ export function TextPatch(p: {
   preloadedFull?: { value?: FullFileDiffSource; error?: string } | null
   /** 若一侧无文件（如新增或删除），双栏模式下自动回退为单栏展示且不改动用户偏好。 */
   singleSided?: boolean
+  /** 手动开启 Markdown 渲染模式（默认关闭，仅对 Markdown 文件生效）。 */
+  markdownRendered?: boolean
+  /** 新增或删除文件时直接单栏渲染对应一侧正文。 */
+  diffAction?: 'added' | 'deleted'
+  /** 通知外层当前是否实际渲染 Markdown（加载失败回退原始 diff 时为 false）。 */
+  onMarkdownShowingChange?: (showing: boolean) => void
   onStats?: (stats: { additions: number; deletions: number }) => void
   onNavigationReady?: (handle: TextPatchNavigationHandle | null) => void
 }) {
@@ -1648,8 +1656,12 @@ export function TextPatch(p: {
   let dragRafId: number | null = null
 
   const cleanPath = computed(() => normalizePatchPath(p.path ?? ''))
-  const hasPreloadedFull = computed(() => p.preloadedFull !== undefined)
+  const hasPreloadedFull = computed(() => p.preloadedFull !== undefined && p.preloadedFull !== null)
   const wantExpand = computed(() => !!p.ui.desk.options().expandFullFile && (hasPreloadedFull() || !!p.loadFullFiles))
+  const wantMarkdown = computed(() =>
+    Boolean(p.markdownRendered && isMarkdownFilePath(cleanPath()) && (hasPreloadedFull() || !!p.loadFullFiles))
+  )
+  const wantFull = computed(() => wantExpand() || wantMarkdown())
   const contextLines = computed(() => p.ui.desk.options().contextLines)
   const singleSided = computed(() => {
     if (p.singleSided !== undefined) return p.singleSided
@@ -1662,55 +1674,68 @@ export function TextPatch(p: {
   const fileKey = computed(() => JSON.stringify([cleanPath(), p.contextKey ?? '']))
   const patchSig = computed(() => textSignature(p.patch))
   // 全文加载仅依赖文件身份与工作区版本，不绑定 patchSig，避免调整上下文行数或补丁晚到时重复读取全文。
-  const loadKey = computed(() => JSON.stringify([fileKey(), wantExpand(), p.watchEpoch ? p.ui.desk.epoch() : 0]))
+  const loadKey = computed(() => JSON.stringify([fileKey(), wantFull(), p.watchEpoch ? p.ui.desk.epoch() : 0]))
 
   let fullTicket = 0
   effect(() => {
     if (hasPreloadedFull()) return
     const key = loadKey()
     const currentFileKey = fileKey()
-    if (!wantExpand() || !p.loadFullFiles) {
+    const loader = p.loadFullFiles
+    if (!wantFull() || !loader) {
       let disposed = false
       queueMicrotask(() => {
-        if (!disposed && !wantExpand() && fullFiles() !== null) fullFiles.set(null)
+        if (!disposed && !wantFull() && fullFiles() !== null) fullFiles.set(null)
       })
       return () => {
         disposed = true
       }
     }
     let disposed = false
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
     const current = ++fullTicket
-    void p.loadFullFiles().then(
-      (value) => {
-        if (disposed || current !== fullTicket) return
-        const prev = fullFiles()
-        if (
-          prev &&
-          prev.fileKey === currentFileKey &&
-          prev.value &&
-          prev.value.oldText === value.oldText &&
-          prev.value.newText === value.newText
-        ) {
-          fullFiles.set({ key, fileKey: currentFileKey, value: prev.value })
-          return
+    let retries = 0
+    const startLoad = () => {
+      if (disposed || current !== fullTicket) return
+      void loader().then(
+        (value) => {
+          if (disposed || current !== fullTicket) return
+          const prev = fullFiles()
+          if (
+            prev &&
+            prev.fileKey === currentFileKey &&
+            prev.value &&
+            prev.value.oldText === value.oldText &&
+            prev.value.newText === value.newText
+          ) {
+            fullFiles.set({ key, fileKey: currentFileKey, value: prev.value })
+            return
+          }
+          fullFiles.set({ key, fileKey: currentFileKey, value })
+        },
+        (err) => {
+          if (disposed || current !== fullTicket) return
+          // 同通道后台读取抢占时短暂重试，避免一直停留在空白等待态；仍被淘汰则回退到补丁并展示原因。
+          if ((err instanceof SupersededTaskError || failure(err) === 'heavy_read_superseded') && retries < 2) {
+            retries += 1
+            retryTimer = setTimeout(startLoad, 120)
+            return
+          }
+          fullFiles.set({ key, fileKey: currentFileKey, error: formatExpandFullFileError(p.ui, err) })
         }
-        fullFiles.set({ key, fileKey: currentFileKey, value })
-      },
-      (err) => {
-        if (disposed || current !== fullTicket) return
-        // 被更新的文件选择或后台文本读取淘汰时属于正常控制流，不应误报“无法展开全文”。
-        if (err instanceof SupersededTaskError || failure(err) === 'heavy_read_superseded') return
-        fullFiles.set({ key, fileKey: currentFileKey, error: formatExpandFullFileError(p.ui, err) })
-      }
-    )
+      )
+    }
+    // 在微任务中发起读取，避免 loadFullFiles 内部访问的外层载荷信号把 patchSig 变更绑进全文重载。
+    queueMicrotask(startLoad)
     return () => {
       disposed = true
+      if (retryTimer !== undefined) clearTimeout(retryTimer)
     }
   })
 
   const activeFull = computed(() => {
     if (hasPreloadedFull()) return p.preloadedFull ?? null
-    if (!wantExpand()) return null
+    if (!wantFull()) return null
     const loaded = fullFiles()
     if (!loaded) return null
     if (loaded.key === loadKey()) return loaded
@@ -1718,8 +1743,31 @@ export function TextPatch(p: {
     if (loaded.value && !loaded.error) return loaded
     return null
   })
-  /** 展开全文模式下首次加载期间，等待前后全文就绪再挂载 DiffView，避免先闪出折叠补丁再突然展开。 */
-  const waitingForFull = computed(() => !hasPreloadedFull() && wantExpand() && !activeFull())
+  const markdownFull = computed<FullFileDiffSource | null>(() => {
+    if (!wantMarkdown()) return null
+    if (hasPreloadedFull()) return p.preloadedFull?.value ?? null
+    const loaded = fullFiles()
+    // Markdown 渲染严格匹配当前文件键，避免切文件加载期间将上一份文档渲染到新标题下。
+    if (!loaded || loaded.fileKey !== fileKey()) return null
+    return loaded.value ?? null
+  })
+  const showingMarkdown = computed(() => Boolean(wantMarkdown() && markdownFull()))
+  effect(() => {
+    p.onMarkdownShowingChange?.(showingMarkdown())
+  })
+  cleanup(() => {
+    p.onMarkdownShowingChange?.(false)
+  })
+  /** 展开全文或渲染 Markdown 首次加载期间等待对应全文就绪，避免先闪出折叠补丁或上一文件正文。 */
+  const waitingForFull = computed(() => {
+    if (hasPreloadedFull()) return false
+    if (wantMarkdown()) {
+      const loaded = fullFiles()
+      const currentFailed = Boolean(loaded && loaded.fileKey === fileKey() && loaded.error)
+      return !markdownFull() && !currentFailed
+    }
+    return wantExpand() && !activeFull()
+  })
 
   const ignoreAnyWhitespace = computed(() => {
     const o = p.ui.desk.options()
@@ -1747,7 +1795,7 @@ export function TextPatch(p: {
 
   let hlTicket = 0
   effect(() => {
-    if (waitingForFull()) return
+    if (waitingForFull() || showingMarkdown()) return
     const key = hlKey()
     const currentSchemeKey = schemeKey()
     const path = cleanPath()
@@ -1777,7 +1825,7 @@ export function TextPatch(p: {
   effect(() => {
     const ref = diffRef()
     const patchText = p.patch
-    if (!ref || !patchText || activeFull()?.value) return
+    if (!ref || !patchText || activeFull()?.value || showingMarkdown()) return
     const fallback = headerFileKey()
     if (fallback) {
       if (patchFileKey() !== fallback) patchFileKey.set(fallback)
@@ -1991,7 +2039,9 @@ export function TextPatch(p: {
     if (matches.length) revealDiffMatch(matches[0])
   }
 
-  const hasDiffContent = computed(() => !waitingForFull() && Boolean(p.patch || activeFull()?.value))
+  const hasDiffContent = computed(
+    () => !waitingForFull() && !showingMarkdown() && Boolean(p.patch || activeFull()?.value)
+  )
   effect(() => {
     if (!hasDiffContent()) return
     const handle: PreviewFindHandle = {
@@ -2425,7 +2475,7 @@ export function TextPatch(p: {
     <View
       class="flex-1"
       onKeyDown={(e) => {
-        if (e.isComposing || totalHunkCount() === 0) return
+        if (e.isComposing || showingMarkdown() || totalHunkCount() === 0) return
         if (e.key === 'F7') {
           navigateHunk(e.modifiers.shift ? 'previous' : 'next')
           return
@@ -2453,7 +2503,22 @@ export function TextPatch(p: {
           </View>
         )}
       </If>
-      <If when={!waitingForFull()} else={<View class="flex-1" />}>
+      <If when={waitingForFull()}>
+        <View class="flex-1" />
+      </If>
+      <If when={!waitingForFull() && showingMarkdown() ? markdownFull() : null}>
+        {(md) => (
+          <MarkdownDiffPreview
+            ui={p.ui}
+            filePath={cleanPath()}
+            oldText={md().oldText}
+            newText={md().newText}
+            layout={layoutMode()}
+            diffAction={p.diffAction}
+          />
+        )}
+      </If>
+      <If when={!waitingForFull() && !showingMarkdown()}>
         <If
           when={p.patch || activeFull()?.value}
           else={p.patchLoading ? <View class="flex-1" /> : <Note text={p.ui.word('noDiff')} />}

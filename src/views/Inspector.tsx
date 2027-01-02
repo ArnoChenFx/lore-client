@@ -6,6 +6,7 @@ import type { MenuAnchor } from '../app/desk'
 import { Reveal } from '../app/Workspace'
 import { canReadPatch, makeReaderPatchKey } from '../features/native-reader'
 import { nativeTimestamp, pathName } from '../features/native-reader/layout'
+import { isMarkdownFilePath } from '../features/workspace-files/workspaceFilesModel'
 import { Choice } from '../settings/Shared'
 import {
   SupersededTaskError,
@@ -623,6 +624,20 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
     return key && state().patchKey === key ? state().patch : null
   })
 
+  const loadRevisionContentPair = (
+    root: string,
+    revision: LoreRevisionHistoryEntry,
+    compareParent: string | undefined,
+    selection: NativeReaderChange
+  ): Promise<FullFileDiffSource> =>
+    gateway.contentPair(
+      root,
+      selection.action === 'add' || !compareParent
+        ? null
+        : { path: selection.sourcePath ?? selection.path, revision: compareParent },
+      selection.action === 'delete' ? null : { path: selection.path, revision: revision.revision }
+    )
+
   const patchQuery = useRead<string, InspectorPatchPayload>(
     () => {
       const root = desk.root()
@@ -704,13 +719,7 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
       }
       if (mode === 'full') {
         try {
-          const full = await gateway.contentPair(
-            root,
-            selection.action === 'add' || !compareParent
-              ? null
-              : { path: selection.sourcePath ?? selection.path, revision: compareParent },
-            selection.action === 'delete' ? null : { path: selection.path, revision: revision.revision }
-          )
+          const full = await loadRevisionContentPair(root, revision, compareParent, selection)
           return {
             kind: 'text',
             revision,
@@ -795,9 +804,15 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
       !exactPatch()
     )
   })
+  const markdownRendered = signal(false)
+  const markdownShowing = signal(false)
+  const isMarkdown = computed(() => {
+    const cur = shown()
+    return Boolean(cur && cur.kind === 'text' && isMarkdownFilePath(cur.selection.path))
+  })
   const showHunkNav = computed(() => {
     const cur = shown()
-    return Boolean(cur && cur.kind === 'text' && (cur.full?.value || fallbackPatch()))
+    return Boolean(cur && cur.kind === 'text' && !markdownShowing() && (cur.full?.value || fallbackPatch()))
   })
   const showTextLayout = computed(() => {
     const cur = shown()
@@ -878,6 +893,19 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
                 {current().selection.path}
               </Text>
             </View>
+            <If when={isMarkdown()}>
+              <Tool
+                id="toggle-markdown-mode"
+                icon={markdownRendered() ? 'code' : 'eye'}
+                size={13}
+                width={24}
+                height={24}
+                outline
+                selected={markdownRendered()}
+                label={t(markdownRendered() ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
+                onPress={() => markdownRendered.set(!markdownRendered())}
+              />
+            </If>
             <If when={ui.desk.activePreviewFind()}>
               {(finder) => (
                 <Tool
@@ -938,7 +966,25 @@ function Patch(props: { ui: UI; revision: LoreRevisionHistoryEntry; compareParen
               path={current().selection.path}
               contextKey={JSON.stringify([current().revision.revision, current().compareParent ?? ''])}
               preloadedFull={(current() as Extract<InspectorPatchPayload, { kind: 'text' }>).full}
-              singleSided={current().selection.action === 'add' || current().selection.action === 'delete'}
+              loadFullFiles={() => {
+                const cur = current()
+                if (cur.kind !== 'text') return Promise.reject(new SupersededTaskError())
+                return loadRevisionContentPair(desk.root(), cur.revision, cur.compareParent, cur.selection)
+              }}
+              singleSided={
+                current().selection.action === 'add' ||
+                current().selection.action === 'delete' ||
+                !current().compareParent
+              }
+              markdownRendered={markdownRendered()}
+              onMarkdownShowingChange={(showing) => markdownShowing.set(showing)}
+              diffAction={
+                current().selection.action === 'delete'
+                  ? 'deleted'
+                  : current().selection.action === 'add' || !current().compareParent
+                    ? 'added'
+                    : undefined
+              }
               onStats={(s) => liveStats.set({ key: statsKey(), stats: s })}
               onNavigationReady={(handle) => navHandle.set(handle)}
             />

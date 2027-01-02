@@ -5,6 +5,7 @@ import { ResizablePanel, ResizablePanelGroup } from 'nsh/base'
 import type { MenuAnchor } from '../app/desk'
 import { Reveal, Split } from '../app/Workspace'
 import { pathName } from '../features/native-reader/layout'
+import { isMarkdownFilePath } from '../features/workspace-files/workspaceFilesModel'
 import {
   SupersededTaskError,
   buildChangeTreeRows,
@@ -1201,6 +1202,21 @@ function LocalDiff(p: {
     )
   const binary = () => !inlineConflict() && !shouldLoadRepositoryTextDiff(p.file, path(), opts().binaryDiff)
 
+  const loadFullContentPair = async (
+    file: ChangeFile,
+    filePath: string,
+    head: string,
+    root: string
+  ): Promise<FullFileDiffSource> => {
+    const oldPath = file.previousPath ?? filePath
+    if (file.status !== 'added' && !head) throw new Error('missing_head')
+    return gateway.contentPair(
+      root,
+      file.status === 'added' ? null : { path: oldPath, revision: head },
+      file.status === 'deleted' ? null : { path: filePath }
+    )
+  }
+
   // 将工作区文本、全文展开、二进制资产与冲突内容统一为一次原子快照加载；
   // 切换文件或刷新期间按仓库根保活上一份完整画面（标题、统计与内容同步），加载完成后再整体切换。
   const query = useRead<string, LocalDiffPayload>(
@@ -1255,15 +1271,7 @@ function LocalDiff(p: {
 
       if (isBinary) return loadAsset()
 
-      const loadFull = async (): Promise<FullFileDiffSource> => {
-        const oldPath = file.previousPath ?? filePath
-        if (file.status !== 'added' && !head) throw new Error('missing_head')
-        return gateway.contentPair(
-          root,
-          file.status === 'added' ? null : { path: oldPath, revision: head },
-          file.status === 'deleted' ? null : { path: filePath }
-        )
-      }
+      const loadFull = () => loadFullContentPair(file, filePath, head, root)
 
       if (o.expandFullFile && file.contentClassification?.kind === 'text') {
         try {
@@ -1334,7 +1342,13 @@ function LocalDiff(p: {
   })
   const diffStats = signal<{ key: string; stats: { additions: number; deletions: number } } | null>(null)
   const navHandle = signal<TextPatchNavigationHandle | null>(null)
-  const showHunkNav = computed(() => shown()?.kind === 'text')
+  const markdownRendered = signal(false)
+  const markdownShowing = signal(false)
+  const isMarkdown = computed(() => {
+    const cur = shown()
+    return Boolean(cur && cur.kind === 'text' && isMarkdownFilePath(cur.path))
+  })
+  const showHunkNav = computed(() => shown()?.kind === 'text' && !markdownShowing())
   const counts = computed(() => {
     const cur = shown()
     if (!cur || cur.kind !== 'text') return null
@@ -1392,6 +1406,19 @@ function LocalDiff(p: {
                   <Text style={{ fontSize: 10, color: token('minusInk') }}>{'−' + v().deletions}</Text>
                 </View>
               )}
+            </If>
+            <If when={isMarkdown()}>
+              <Tool
+                id="toggle-markdown-mode"
+                icon={markdownRendered() ? 'code' : 'eye'}
+                size={13}
+                width={24}
+                height={24}
+                outline
+                selected={markdownRendered()}
+                label={t(markdownRendered() ? 'switchToMarkdownSource' : 'switchToMarkdownPreview')}
+                onPress={() => markdownRendered.set(!markdownRendered())}
+              />
             </If>
             <If when={desk.activePreviewFind()}>
               {(finder) => (
@@ -1461,8 +1488,23 @@ function LocalDiff(p: {
                 current().file.status
               ])}
               patch={(current() as Extract<LocalDiffPayload, { kind: 'text' }>).patch}
+              watchEpoch
               preloadedFull={(current() as Extract<LocalDiffPayload, { kind: 'text' }>).full}
+              loadFullFiles={() => {
+                const cur = current()
+                if (cur.kind !== 'text') return Promise.reject(new SupersededTaskError())
+                return loadFullContentPair(cur.file, cur.path, cur.head, desk.root())
+              }}
               singleSided={current().file.status === 'added' || current().file.status === 'deleted'}
+              markdownRendered={markdownRendered()}
+              onMarkdownShowingChange={(showing) => markdownShowing.set(showing)}
+              diffAction={
+                current().file.status === 'added'
+                  ? 'added'
+                  : current().file.status === 'deleted'
+                    ? 'deleted'
+                    : undefined
+              }
               onStats={(s) => diffStats.set({ key: statsKey(), stats: s })}
               onNavigationReady={(handle) => navHandle.set(handle)}
             />
