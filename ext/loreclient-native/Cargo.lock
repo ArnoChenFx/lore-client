@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "lore-core"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "directories",
  "exr",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "loreclient-native"
-version = "0.3.5"
+version = "0.3.6"
 dependencies = [
  "base64 0.22.1",
  "gltf",
